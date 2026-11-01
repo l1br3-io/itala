@@ -80,7 +80,9 @@ next one starts.
 
 ## Beyond the launch core
 
-- **Platform phasing.** MVP-α (CLI) → MVP-β (Desktop, Tauri) → Post-MVP (Web, then Mobile).
+- **Platform phasing.** MVP-α (CLI) → MVP-β (Desktop, native Rust UI — iced or
+  GPUI chosen at kickoff per ADR-0008, webview as recorded fallback) →
+  Post-MVP (Web, then Mobile).
   MVP-β begins only after MVP-α is green.
 - **Studio** *(post-launch-core direction).* A workspace surface where any note-acting plugin
   becomes an invokable, composable **tool**. Deterministic-first (offline); AI is an opt-in

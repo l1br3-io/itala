@@ -86,7 +86,7 @@ crates/
 
 apps/
   itala-cli/             # shell: CLI entry point (clap) — MVP-α (shipped in M1)
-  itala-desktop/         # shell (target): Tauri — MVP-β
+  itala-desktop/         # shell (target): native Rust UI — MVP-β (iced or GPUI chosen at kickoff; ADR-0008)
   itala-web/             # shell (target): WASM — post-MVP
 ```
 

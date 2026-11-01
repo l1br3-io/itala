@@ -1,8 +1,10 @@
 //! Bounded context for the note data model.
 //!
-//! Holds the plain-Markdown-with-frontmatter representation used by M1.
-//! The CRDT body field lands with the editor milestone (M2); see the
-//! M1 plan, AD-1.
+//! Holds the plain-Markdown-with-frontmatter representation used by M1 and,
+//! from M2, the document engine beneath it: revisions, the delta algebra,
+//! and undo/redo history ([`model`]). CRDT-based collaboration is deferred
+//! (see ARCHITECTURE, Status); M2 delivers the delta/buffer/parse engine
+//! the editor surface will consume.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
