@@ -8,8 +8,10 @@
 #![warn(missing_docs)]
 
 pub mod frontmatter;
+pub mod model;
 pub mod note;
 pub mod split;
 
 pub use frontmatter::{Frontmatter, FrontmatterError};
+pub use model::{DocumentDelta, Edit, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
