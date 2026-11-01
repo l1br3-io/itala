@@ -1,7 +1,7 @@
 //! Property tests for the doc-model (M2): serde round-trips here, delta
 //! laws as the module grows. See SPEC-doc-model.md.
 
-use itala_note::model::{DocumentDelta, Edit, Revision, Span};
+use itala_note::model::{DocumentDelta, Edit, ModelError, Revision, Span, apply, invert};
 use proptest::prelude::*;
 
 proptest! {
@@ -38,6 +38,62 @@ proptest! {
         let json = serde_json::to_string(&delta).unwrap();
         let back: DocumentDelta = serde_json::from_str(&json).unwrap();
         prop_assert_eq!(delta, back);
+    }
+
+    #[test]
+    fn undo_law_roundtrips((doc, delta) in doc_and_delta()) {
+        let applied = apply(&delta, &doc).expect("delta is valid for its doc");
+        let inverted = invert(&delta, &doc).expect("invert of a valid delta");
+        let undone = apply(&inverted, &applied).expect("inverse applies to the applied doc");
+        prop_assert_eq!(undone, doc);
+    }
+
+    #[test]
+    fn invert_preserves_delta_invariants((doc, delta) in doc_and_delta()) {
+        let inverted = invert(&delta, &doc).expect("invert of a valid delta");
+        prop_assert!(DocumentDelta::new(delta.base_rev, inverted.edits).is_ok());
+    }
+
+    #[test]
+    fn apply_arbitrary_raw_edits_never_panics(
+        doc in any_doc(),
+        raw in proptest::collection::vec((any::<u32>(), any::<u32>(), ".{0,12}"), 0..8)
+    ) {
+        // Raw pairs may be inverted, unordered, overlapping, or out of
+        // bounds: apply must classify, never panic.
+        let edits: Vec<Edit> = raw
+            .into_iter()
+            .map(|(a, b, text)| Edit {
+                span: Span { start: a.min(b) as usize, end: a.max(b) as usize },
+                text: text.into(),
+            })
+            .collect();
+        let delta = DocumentDelta {
+            base_rev: Revision { num: 0, checksum: [0; 32] },
+            edits,
+        };
+        let _result = apply(&delta, &doc);
+    }
+
+    #[test]
+    fn apply_rejects_span_past_eof(doc in any_doc()) {
+        let len = doc.chars().count();
+        let edits = vec![Edit {
+            span: Span { start: len, end: len + 1 },
+            text: "".into(),
+        }];
+        let delta = DocumentDelta {
+            base_rev: Revision { num: 0, checksum: [0; 32] },
+            edits,
+        };
+        let err = apply(&delta, &doc).expect_err("span past EOF is rejected");
+        match err {
+            ModelError::SpanOutOfBounds { span_end, char_len } => {
+                prop_assert_eq!(span_end, len + 1);
+                prop_assert_eq!(char_len, len);
+            }
+            other => panic!("expected SpanOutOfBounds, got {other:?}"),
+        }
     }
 }
 
@@ -88,6 +144,27 @@ fn ordered_edits(max: u32) -> impl Strategy<Value = Vec<Edit>> {
 fn any_delta() -> impl Strategy<Value = DocumentDelta> {
     (any_revision(), ordered_edits(1024)).prop_map(|(base_rev, edits)| {
         DocumentDelta::new(base_rev, edits).expect("strategy builds valid deltas")
+    })
+}
+
+/// Documents mixing ASCII with multibyte chars (2-, 3-, and 4-byte) so char
+/// (not byte) offset semantics are exercised.
+fn any_doc() -> impl Strategy<Value = String> {
+    "[a-z äöüßé漢字かな𠮷]{0,150}"
+}
+
+/// A delta whose spans are valid and in bounds for the paired document.
+fn delta_for(doc_len: usize) -> impl Strategy<Value = DocumentDelta> {
+    let max = u32::try_from(doc_len).expect("test docs are short");
+    (any_revision(), ordered_edits(max)).prop_map(|(base_rev, edits)| {
+        DocumentDelta::new(base_rev, edits).expect("strategy builds valid deltas")
+    })
+}
+
+fn doc_and_delta() -> impl Strategy<Value = (String, DocumentDelta)> {
+    any_doc().prop_flat_map(|doc| {
+        let len = doc.chars().count();
+        (Just(doc), delta_for(len))
     })
 }
 

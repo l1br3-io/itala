@@ -10,7 +10,7 @@
 pub mod delta;
 pub mod revision;
 
-pub use delta::{DocumentDelta, Edit, Span};
+pub use delta::{DocumentDelta, Edit, Span, apply, invert};
 pub use revision::Revision;
 
 use thiserror::Error as ThisError;
@@ -65,5 +65,14 @@ pub enum ModelError {
         start: usize,
         /// End offset of the previous edit's span.
         prev_end: usize,
+    },
+
+    /// An edit's span extended past the end of the content it was applied to.
+    #[error("span end {span_end} is past the end of the {char_len}-char content")]
+    SpanOutOfBounds {
+        /// The offending span end (char position).
+        span_end: usize,
+        /// The char length of the content being edited.
+        char_len: usize,
     },
 }
