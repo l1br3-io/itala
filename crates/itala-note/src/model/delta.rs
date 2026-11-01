@@ -225,6 +225,217 @@ pub fn invert(delta: &DocumentDelta, original: &str) -> Result<DocumentDelta, Mo
     })
 }
 
+/// Collapses two sequential deltas into one.
+///
+/// `next` must be expressed against the document that results from applying
+/// `base`; compose cannot check that (a delta carries its base revision,
+/// not its chain), so sequencing is the caller's guarantee. The composed
+/// delta is anchored at `base`'s revision and applies to the same original
+/// content `base` does:
+///
+/// ```text
+/// apply(&compose(a, b)?, doc) == apply(&b, &apply(&a, doc)?)
+/// ```
+///
+/// # Errors
+///
+/// Same as [`apply`] for either input batch; the composed batch is
+/// re-validated before it is returned.
+pub fn compose(base: &DocumentDelta, next: &DocumentDelta) -> Result<DocumentDelta, ModelError> {
+    validate_edits(&base.edits)?;
+    validate_edits(&next.edits)?;
+
+    let mut segments = segments_of(base);
+    // `next`'s edits all live in the post-`base` frame; each splice changes
+    // lengths before later edits, so translate every span by the length
+    // changes of the edits already spliced — the same fixed-frame,
+    // left-to-right semantics `apply` uses within a batch.
+    let mut removed = 0; // chars consumed by spliced edits
+    let mut added = 0; //   chars their texts contributed
+    for edit in &next.edits {
+        let bs = edit.span.start - removed + added;
+        let be = edit.span.end - removed + added;
+        splice(&mut segments, bs, be, &edit.text);
+        removed += edit.span.len();
+        added += edit.text.chars().count();
+    }
+
+    DocumentDelta::new(base.base_rev, edits_from(segments))
+}
+
+/// A piece of the original document in the composed frame.
+#[derive(Debug, Clone)]
+enum Segment {
+    /// Original chars `[start, end)` copied through. `end == usize::MAX`
+    /// means "through the end of the document" (the trailing keep).
+    Keep { start: usize, end: usize },
+    /// Original span `[start, end)` replaced by `text`.
+    Replace {
+        start: usize,
+        end: usize,
+        text: String,
+    },
+}
+
+impl Segment {
+    /// Output length in chars; the trailing keep is effectively infinite.
+    fn out_len(&self) -> usize {
+        match *self {
+            Self::Keep { start, end } => {
+                if end == usize::MAX {
+                    usize::MAX
+                } else {
+                    end - start
+                }
+            }
+            Self::Replace { ref text, .. } => text.chars().count(),
+        }
+    }
+}
+
+/// Splits `delta`'s span into the segments it implies over the original.
+fn segments_of(delta: &DocumentDelta) -> Vec<Segment> {
+    let mut segments = Vec::with_capacity(delta.edits.len() + 1);
+    let mut pos = 0;
+    for edit in &delta.edits {
+        if edit.span.start > pos {
+            segments.push(Segment::Keep {
+                start: pos,
+                end: edit.span.start,
+            });
+        }
+        segments.push(Segment::Replace {
+            start: edit.span.start,
+            end: edit.span.end,
+            text: edit.text.to_string(),
+        });
+        pos = edit.span.end;
+    }
+    // Trailing keep: through end-of-document.
+    segments.push(Segment::Keep {
+        start: pos,
+        end: usize::MAX,
+    });
+    segments
+}
+
+/// Applies one edit — `[bs, be)` becomes `bt`, in the segment list's
+/// current frame — by splitting keeps and splicing replacement texts.
+///
+/// An edit that crosses several segments places `bt` once, at its first
+/// touch. Insertions (`bs == be`) attach to the first segment whose output
+/// range starts at or after `bs`, which reproduces `apply`'s left-to-right
+/// semantics at equal positions.
+fn splice(segments: &mut Vec<Segment>, bs: usize, be: usize, bt: &str) {
+    let insertion = bs == be;
+    let mut out = Vec::with_capacity(segments.len() + 4);
+    let mut op = 0usize; // frame position where the current segment starts
+    let mut emitted = false; // bt placed into `out`
+    let mut finished = false; // edit fully handled; copy the rest verbatim
+
+    for seg in segments.drain(..) {
+        if finished {
+            out.push(seg);
+            continue;
+        }
+        let s_start = op;
+        let s_end = op.saturating_add(seg.out_len()); // trailing keep saturates
+
+        let before = if insertion {
+            bs < s_start
+        } else {
+            be <= s_start
+        };
+        let after = bs >= s_end;
+        if before || after {
+            out.push(seg);
+            op = s_end;
+            continue;
+        }
+
+        // The edit touches this segment. A crossing edit may already begin
+        // before it; clamp to the segment's start.
+        let eff_bs = bs.max(s_start);
+        match seg {
+            Segment::Keep { start, end } => {
+                let cut = eff_bs - s_start; // kept prefix, in chars
+                let stop = be.min(s_end); // where the edit's reach ends here
+                let consumed = stop - eff_bs; // original chars covered
+                if cut > 0 {
+                    out.push(Segment::Keep {
+                        start,
+                        end: start + cut,
+                    });
+                }
+                // First touch places the edit's text here; a crossing
+                // continuation instead records the covered chars as a pure
+                // deletion (the text already landed in an earlier segment).
+                if !emitted || consumed > 0 {
+                    out.push(Segment::Replace {
+                        start: start + cut,
+                        end: start + cut + consumed,
+                        text: if emitted {
+                            String::new()
+                        } else {
+                            bt.to_string()
+                        },
+                    });
+                    emitted = true;
+                }
+                if stop < s_end {
+                    out.push(Segment::Keep {
+                        start: start + cut + consumed,
+                        end,
+                    });
+                }
+                if be <= s_end {
+                    finished = true;
+                }
+            }
+            Segment::Replace { start, end, text } => {
+                let tlen = text.chars().count();
+                let head = eff_bs - s_start; // chars of text before the edit
+                let tail = (be - s_start).min(tlen); // chars from here on kept
+                let mut new_text = String::with_capacity(text.len() + bt.len());
+                new_text.extend(text.chars().take(head));
+                if !emitted {
+                    new_text.push_str(bt);
+                    emitted = true;
+                }
+                new_text.extend(text.chars().skip(tail));
+                out.push(Segment::Replace {
+                    start,
+                    end,
+                    text: new_text,
+                });
+                if be <= s_end {
+                    finished = true;
+                }
+            }
+        }
+        op = s_end;
+    }
+    *segments = out;
+}
+
+/// Rebuilds the edit batch from spliced segments: keeps contribute nothing,
+/// no-op replaces are dropped.
+fn edits_from(segments: Vec<Segment>) -> Vec<Edit> {
+    segments
+        .into_iter()
+        .filter_map(|seg| match seg {
+            Segment::Keep { .. } => None,
+            Segment::Replace { start, end, text } => {
+                let text: SmolStr = text.into();
+                (start != end || !text.is_empty()).then_some(Edit {
+                    span: Span { start, end },
+                    text,
+                })
+            }
+        })
+        .collect()
+}
+
 /// Checks the batch invariants: well-formed spans, ascending starts,
 /// non-overlap (`prev.end <= next.start`).
 fn validate_edits(edits: &[Edit]) -> Result<(), ModelError> {

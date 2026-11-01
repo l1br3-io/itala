@@ -1,7 +1,9 @@
 //! Property tests for the doc-model (M2): serde round-trips here, delta
 //! laws as the module grows. See SPEC-doc-model.md.
 
-use itala_note::model::{DocumentDelta, Edit, ModelError, Revision, Span, apply, invert};
+use itala_note::model::{
+    DocumentDelta, Edit, History, ModelError, Revision, Span, apply, compose, invert,
+};
 use proptest::prelude::*;
 
 proptest! {
@@ -95,6 +97,43 @@ proptest! {
             other => panic!("expected SpanOutOfBounds, got {other:?}"),
         }
     }
+
+    #[test]
+    fn compose_law_matches_sequential_application((doc, first, second) in doc_and_sequential_deltas()) {
+        let composed = compose(&first, &second).expect("sequential deltas compose");
+        // The composed delta is a valid delta anchored at `first`'s base.
+        prop_assert_eq!(composed.base_rev, first.base_rev);
+        prop_assert!(DocumentDelta::new(composed.base_rev, composed.edits.clone()).is_ok());
+
+        let after_first = apply(&first, &doc).expect("first is valid for its doc");
+        let sequential = apply(&second, &after_first).expect("second is valid for after-first");
+        prop_assert_eq!(apply(&composed, &doc).expect("composed is valid"), sequential);
+    }
+
+    #[test]
+    fn history_undo_redo_roundtrips((doc, first, second) in doc_and_sequential_deltas()) {
+        let rev0 = Revision { num: 0, checksum: [0; 32] };
+        let mut history = History::new(rev0);
+
+        history.record(first.clone(), &doc).expect("record computes the inverse");
+        let content = apply(&first, &doc).expect("first is valid for its doc");
+        history.record(second.clone(), &content).expect("record computes the inverse");
+        let after_both = apply(&second, &content).expect("second is valid for its content");
+
+        // Undo `second`, then redo it: content is restored.
+        let rev_before_undo = history.revision().num;
+        let undo_delta = history.undo().expect("stack is non-empty");
+        let undone = apply(&undo_delta, &after_both).expect("inverse applies to current content");
+        prop_assert_eq!(undone.as_str(), content.as_str());
+        prop_assert!(history.revision().num > rev_before_undo);
+
+        let rev_before_redo = history.revision().num;
+        let redo_delta = history.redo(&undone).expect("redo is available after undo").expect("redo stack non-empty");
+        let redone = apply(&redo_delta, &undone).expect("redo applies to the undone content");
+        prop_assert_eq!(redone.as_str(), after_both.as_str());
+        prop_assert!(history.revision().num > rev_before_redo);
+        prop_assert!(!history.can_redo());
+    }
 }
 
 fn any_revision() -> impl Strategy<Value = Revision> {
@@ -165,6 +204,16 @@ fn doc_and_delta() -> impl Strategy<Value = (String, DocumentDelta)> {
     any_doc().prop_flat_map(|doc| {
         let len = doc.chars().count();
         (Just(doc), delta_for(len))
+    })
+}
+
+/// A document plus two deltas where `second` is valid against the result of
+/// applying `first` — the precondition `compose` and the history tests need.
+fn doc_and_sequential_deltas() -> impl Strategy<Value = (String, DocumentDelta, DocumentDelta)> {
+    doc_and_delta().prop_flat_map(|(doc, first)| {
+        let after_first = apply(&first, &doc).expect("first is valid for its doc");
+        let len = after_first.chars().count();
+        (Just(doc), Just(first), delta_for(len))
     })
 }
 

@@ -8,9 +8,11 @@
 //! delta are span-ordered and non-overlapping, always.
 
 pub mod delta;
+pub mod history;
 pub mod revision;
 
-pub use delta::{DocumentDelta, Edit, Span, apply, invert};
+pub use delta::{DocumentDelta, Edit, Span, apply, compose, invert};
+pub use history::History;
 pub use revision::Revision;
 
 use thiserror::Error as ThisError;

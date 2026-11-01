@@ -13,5 +13,5 @@ pub mod note;
 pub mod split;
 
 pub use frontmatter::{Frontmatter, FrontmatterError};
-pub use model::{DocumentDelta, Edit, ModelError, Revision, Span};
+pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
