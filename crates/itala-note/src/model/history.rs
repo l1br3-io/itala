@@ -85,7 +85,7 @@ impl History {
     ///
     /// # Errors
     ///
-    /// Propagates [`invert`](crate::model::invert): a structurally invalid
+    /// Propagates [`invert`](crate::model::invert()): a structurally invalid
     /// delta, or one whose spans lie outside `original`. Nothing is
     /// recorded when this fails.
     pub fn record(&mut self, delta: DocumentDelta, original: &str) -> Result<(), ModelError> {
@@ -115,7 +115,7 @@ impl History {
     ///
     /// # Errors
     ///
-    /// Propagates [`invert`](crate::model::invert) when the redo delta does
+    /// Propagates [`invert`](crate::model::invert()) when the redo delta does
     /// not fit `original`. Nothing is consumed when this fails.
     pub fn redo(&mut self, original: &str) -> Result<Option<DocumentDelta>, ModelError> {
         let Some(forward) = self.redo.pop() else {
