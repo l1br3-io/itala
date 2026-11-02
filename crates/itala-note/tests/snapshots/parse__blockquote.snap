@@ -1,0 +1,45 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind: BlockQuote
+    span:
+      start: 0
+      end: 16
+  - kind: Paragraph
+    span:
+      start: 2
+      end: 16
+  - kind: BlockQuote
+    span:
+      start: 17
+      end: 57
+  - kind: Paragraph
+    span:
+      start: 19
+      end: 34
+  - kind: BlockQuote
+    span:
+      start: 34
+      end: 57
+  - kind: Paragraph
+    span:
+      start: 36
+      end: 57
+  - kind: BlockQuote
+    span:
+      start: 58
+      end: 94
+  - kind: Paragraph
+    span:
+      start: 60
+      end: 94
+  - kind: Emphasis
+    span:
+      start: 71
+      end: 81
+  - kind: CodeSpan
+    span:
+      start: 86
+      end: 92

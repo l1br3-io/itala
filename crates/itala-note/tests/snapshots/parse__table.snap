@@ -1,0 +1,17 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind: Table
+    span:
+      start: 0
+      end: 92
+  - kind: Emphasis
+    span:
+      start: 66
+      end: 70
+  - kind: CodeSpan
+    span:
+      start: 78
+      end: 84

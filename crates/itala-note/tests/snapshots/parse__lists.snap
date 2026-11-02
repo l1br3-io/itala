@@ -1,0 +1,105 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 0
+      end: 16
+  - kind: Paragraph
+    span:
+      start: 2
+      end: 16
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 16
+      end: 49
+  - kind: Paragraph
+    span:
+      start: 18
+      end: 34
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 34
+      end: 49
+  - kind: Paragraph
+    span:
+      start: 36
+      end: 48
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 49
+      end: 63
+  - kind: Paragraph
+    span:
+      start: 51
+      end: 63
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 63
+      end: 78
+  - kind: Paragraph
+    span:
+      start: 65
+      end: 77
+  - kind:
+      ListItem:
+        ordered: true
+    span:
+      start: 78
+      end: 93
+  - kind: Paragraph
+    span:
+      start: 81
+      end: 93
+  - kind:
+      ListItem:
+        ordered: true
+    span:
+      start: 93
+      end: 108
+  - kind: Paragraph
+    span:
+      start: 96
+      end: 108
+  - kind:
+      ListItem:
+        ordered: true
+    span:
+      start: 108
+      end: 126
+  - kind: Paragraph
+    span:
+      start: 111
+      end: 125
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 126
+      end: 147
+  - kind: Paragraph
+    span:
+      start: 132
+      end: 147
+  - kind:
+      ListItem:
+        ordered: false
+    span:
+      start: 147
+      end: 166
+  - kind: Paragraph
+    span:
+      start: 153
+      end: 166

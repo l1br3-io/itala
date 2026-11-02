@@ -1,0 +1,69 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind:
+      Heading:
+        level: 1
+    span:
+      start: 0
+      end: 8
+  - kind:
+      Heading:
+        level: 2
+    span:
+      start: 9
+      end: 20
+  - kind:
+      Heading:
+        level: 3
+    span:
+      start: 21
+      end: 36
+  - kind:
+      Heading:
+        level: 4
+    span:
+      start: 37
+      end: 53
+  - kind:
+      Heading:
+        level: 5
+    span:
+      start: 54
+      end: 71
+  - kind:
+      Heading:
+        level: 6
+    span:
+      start: 72
+      end: 89
+  - kind:
+      Heading:
+        level: 1
+    span:
+      start: 90
+      end: 112
+  - kind: Paragraph
+    span:
+      start: 90
+      end: 101
+  - kind:
+      Heading:
+        level: 2
+    span:
+      start: 113
+      end: 135
+  - kind: Paragraph
+    span:
+      start: 113
+      end: 124
+  - kind: ThematicBreak
+    span:
+      start: 136
+      end: 140
+  - kind: Paragraph
+    span:
+      start: 141
+      end: 174

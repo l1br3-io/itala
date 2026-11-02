@@ -6,9 +6,13 @@
 //! `tree-sitter-grammars/tree-sitter-markdown` repo; its crates.io
 //! publication was abandoned in 2021), consumed as a git dependency.
 //!
-//! DP-1 scope: minimal engine wiring + the spike diagnostics. The typed
-//! syntax model lands with DP-2; incremental re-parse with DP-4.
+//! DP-1 wired the engine and recorded the spike verdicts; DP-2 adds the
+//! typed [`SyntaxModel`]; DP-4 adds incremental re-parse.
 
+use crate::model::Span;
+use crate::split::split_frontmatter;
+use serde::Serialize;
+use smol_str::SmolStr;
 use thiserror::Error as ThisError;
 use tree_sitter::Node;
 use tree_sitter_md::MarkdownParser;
@@ -92,13 +96,34 @@ impl ParsedDocument {
         if let Some(inline) = self.tree.inline_tree(&node) {
             walk_named(inline.root_node(), f);
         }
-        for i in 0..node.named_child_count() {
-            // tree-sitter child indices are u32; a document exceeding
-            // 2^32 named children per node is not a representable input.
-            let idx = u32::try_from(i).expect("named child index fits u32");
-            if let Some(child) = node.named_child(idx) {
-                self.walk_block(child, f);
-            }
+        for child in named_children(node) {
+            self.walk_block(child, f);
+        }
+    }
+
+    /// Typed walk driving [`SyntaxModel`]: block layer first (emitting
+    /// kinds for recognized constructs), recursing into each block node's
+    /// inline tree before its named children — pre-order overall.
+    fn walk_typed(&self, body: &str, conv: &CharIndex, shift: usize, out: &mut Vec<SyntaxNode>) {
+        self.typed_block(self.tree.block_tree().root_node(), body, conv, shift, out);
+    }
+
+    fn typed_block(
+        &self,
+        node: Node<'_>,
+        body: &str,
+        conv: &CharIndex,
+        shift: usize,
+        out: &mut Vec<SyntaxNode>,
+    ) {
+        if let Some(kind) = block_kind(node, body) {
+            out.push(typed_node(kind, node, conv, shift));
+        }
+        if let Some(inline) = self.tree.inline_tree(&node) {
+            typed_inline(inline.root_node(), conv, shift, out);
+        }
+        for child in named_children(node) {
+            self.typed_block(child, body, conv, shift, out);
         }
     }
 }
@@ -106,10 +131,248 @@ impl ParsedDocument {
 /// Depth-first walk over named nodes of an inline tree, `f` pre-order.
 fn walk_named(node: Node<'_>, f: &mut impl FnMut(&Node<'_>)) {
     f(&node);
-    for i in 0..node.named_child_count() {
+    for child in named_children(node) {
+        walk_named(child, f);
+    }
+}
+
+/// Iterates the named children of `node`, in positional order.
+fn named_children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    (0..node.named_child_count()).filter_map(move |i| {
+        // tree-sitter child indices are u32; a document exceeding 2^32
+        // named children per node is not a representable input.
         let idx = u32::try_from(i).expect("named child index fits u32");
-        if let Some(child) = node.named_child(idx) {
-            walk_named(child, f);
+        node.named_child(idx)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// DP-2: typed syntax model
+// ---------------------------------------------------------------------------
+
+/// A construct recognized in a markdown document.
+///
+/// `#[non_exhaustive]` because the set grows with Itala's grammar layer
+/// (wikilinks, embeds, tags land in DP-3); consumers must keep a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub enum SyntaxKind {
+    /// ATX (`# …`) or setext (underline) heading, levels 1–6.
+    Heading {
+        /// Heading level, 1 (top) through 6.
+        level: u8,
+    },
+    /// A paragraph block.
+    Paragraph,
+    /// `*emphasis*` / `_emphasis_` inline span.
+    Emphasis,
+    /// `**strong**` / `__strong__` inline span.
+    Strong,
+    /// `` `code span` `` inline span.
+    CodeSpan,
+    /// Fenced or indented code block; `info` is the fence's info string
+    /// (empty for bare fences and indented blocks).
+    CodeBlock {
+        /// Verbatim info-string text after the opening fence.
+        info: SmolStr,
+    },
+    /// A `> …` block quote (nesting is recoverable from span containment).
+    BlockQuote,
+    /// One list item; `ordered` distinguishes `1.`/`1)` from bullets.
+    ListItem {
+        /// Whether the item belongs to an ordered list.
+        ordered: bool,
+    },
+    /// A pipe table.
+    Table,
+    /// Any link form: inline, autolink, or the reference variants.
+    Link,
+    /// `![…](…)` image.
+    Image,
+    /// `---` / `***` / `___` thematic break.
+    ThematicBreak,
+}
+
+/// One typed node of a [`SyntaxModel`]: a construct plus its span in
+/// whole-document **char** offsets (the crate-wide coordinate system;
+/// byte offsets never cross this module's public boundary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyntaxNode {
+    /// The construct covering the span.
+    pub kind: SyntaxKind,
+    /// Char span, end-exclusive, in whole-document coordinates.
+    pub span: Span,
+}
+
+/// The typed syntax model of one document.
+///
+/// Flat pre-order node list; nesting is recoverable from span containment.
+/// Produced by the full pipeline — frontmatter hand-off (the shipped
+/// frontmatter parser stays authoritative for the top block), body parse,
+/// byte→char conversion — so spans are directly usable against the
+/// original document text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyntaxModel {
+    nodes: Vec<SyntaxNode>,
+}
+
+impl SyntaxModel {
+    /// Fully parses `text` (frontmatter included) into a typed model.
+    ///
+    /// Frontmatter is split off first; tree-sitter parses the body only;
+    /// resulting spans are shifted into whole-document char coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::NoTree`] if the engine declines to produce a
+    /// tree (unreachable without timeout/cancellation settings).
+    pub fn parse(text: &str) -> Result<Self, ParseError> {
+        let split = split_frontmatter(text);
+        let body_start = split.body_range.start;
+        let body = &text[split.body_range];
+        let shift = text[..body_start].chars().count();
+        let parsed = ParsedDocument::parse(body)?;
+        Ok(Self::build(body, &parsed, shift))
+    }
+
+    fn build(body: &str, parsed: &ParsedDocument, shift: usize) -> Self {
+        let conv = CharIndex::new(body);
+        let mut nodes = Vec::new();
+        parsed.walk_typed(body, &conv, shift, &mut nodes);
+        Self { nodes }
+    }
+
+    /// The typed nodes, pre-order.
+    #[must_use]
+    pub fn nodes(&self) -> &[SyntaxNode] {
+        &self.nodes
+    }
+}
+
+/// Maps a block-layer node to its typed kind, if recognized.
+fn block_kind(node: Node<'_>, body: &str) -> Option<SyntaxKind> {
+    match node.kind() {
+        "atx_heading" => Some(SyntaxKind::Heading {
+            level: atx_level(node)?,
+        }),
+        "setext_heading" => Some(SyntaxKind::Heading {
+            level: setext_level(node)?,
+        }),
+        "paragraph" => Some(SyntaxKind::Paragraph),
+        "fenced_code_block" => Some(SyntaxKind::CodeBlock {
+            info: info_string(node, body),
+        }),
+        "indented_code_block" => Some(SyntaxKind::CodeBlock {
+            info: SmolStr::default(),
+        }),
+        "block_quote" => Some(SyntaxKind::BlockQuote),
+        "list_item" => Some(SyntaxKind::ListItem {
+            ordered: is_ordered(node),
+        }),
+        "pipe_table" => Some(SyntaxKind::Table),
+        "thematic_break" => Some(SyntaxKind::ThematicBreak),
+        _ => None,
+    }
+}
+
+/// ATX heading level from its `atx_h{1..6}_marker` child.
+fn atx_level(node: Node<'_>) -> Option<u8> {
+    named_children(node).find_map(|c| match c.kind() {
+        "atx_h1_marker" => Some(1),
+        "atx_h2_marker" => Some(2),
+        "atx_h3_marker" => Some(3),
+        "atx_h4_marker" => Some(4),
+        "atx_h5_marker" => Some(5),
+        "atx_h6_marker" => Some(6),
+        _ => None,
+    })
+}
+
+/// Setext heading level from its `setext_h{1,2}_underline` child.
+fn setext_level(node: Node<'_>) -> Option<u8> {
+    named_children(node).find_map(|c| match c.kind() {
+        "setext_h1_underline" => Some(1),
+        "setext_h2_underline" => Some(2),
+        _ => None,
+    })
+}
+
+/// Info-string text of a fenced code block, empty when absent.
+fn info_string(node: Node<'_>, body: &str) -> SmolStr {
+    named_children(node)
+        .find(|c| c.kind() == "info_string")
+        .map(|c| SmolStr::from(&body[c.start_byte()..c.end_byte()]))
+        .unwrap_or_default()
+}
+
+/// Whether a list item uses an ordered marker (`.` or `)` after digits).
+fn is_ordered(node: Node<'_>) -> bool {
+    named_children(node).any(|c| matches!(c.kind(), "list_marker_dot" | "list_marker_parenthesis"))
+}
+
+/// Maps an inline-layer node to its typed kind, if recognized.
+fn inline_kind(node: Node<'_>) -> Option<SyntaxKind> {
+    match node.kind() {
+        "emphasis" => Some(SyntaxKind::Emphasis),
+        "strong_emphasis" => Some(SyntaxKind::Strong),
+        "code_span" => Some(SyntaxKind::CodeSpan),
+        "inline_link"
+        | "uri_autolink"
+        | "email_autolink"
+        | "full_reference_link"
+        | "collapsed_reference_link"
+        | "shortcut_link" => Some(SyntaxKind::Link),
+        "image" => Some(SyntaxKind::Image),
+        _ => None,
+    }
+}
+
+/// Inline-layer typed walk, pre-order.
+fn typed_inline(node: Node<'_>, conv: &CharIndex, shift: usize, out: &mut Vec<SyntaxNode>) {
+    if let Some(kind) = inline_kind(node) {
+        out.push(typed_node(kind, node, conv, shift));
+    }
+    for child in named_children(node) {
+        typed_inline(child, conv, shift, out);
+    }
+}
+
+/// Converts a tree node to a typed node with whole-document char span.
+fn typed_node(kind: SyntaxKind, node: Node<'_>, conv: &CharIndex, shift: usize) -> SyntaxNode {
+    let start = shift + conv.byte_to_char(node.start_byte());
+    let end = shift + conv.byte_to_char(node.end_byte());
+    SyntaxNode {
+        kind,
+        span: Span::new(start, end).expect("tree-sitter node spans are ordered"),
+    }
+}
+
+/// Byte→char offset conversion for the body text: the one sanctioned
+/// conversion point in the workspace (ADR-0009). ASCII bodies are identity
+/// (byte offset == char offset); otherwise a sorted table of char-start
+/// byte offsets is binary-searched per query.
+struct CharIndex {
+    ascii: bool,
+    char_starts: Vec<usize>,
+}
+
+impl CharIndex {
+    fn new(text: &str) -> Self {
+        let ascii = text.is_ascii();
+        let char_starts = if ascii {
+            Vec::new()
+        } else {
+            text.char_indices().map(|(b, _)| b).collect()
+        };
+        Self { ascii, char_starts }
+    }
+
+    /// Converts a byte offset (on a char boundary, as tree-sitter node
+    /// edges always are) to its char index.
+    fn byte_to_char(&self, byte: usize) -> usize {
+        if self.ascii {
+            return byte;
         }
+        self.char_starts.partition_point(|&b| b < byte)
     }
 }

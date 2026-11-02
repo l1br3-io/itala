@@ -1,0 +1,23 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind:
+      CodeBlock:
+        info: rust
+    span:
+      start: 0
+      end: 60
+  - kind:
+      CodeBlock:
+        info: ""
+    span:
+      start: 61
+      end: 84
+  - kind:
+      CodeBlock:
+        info: ""
+    span:
+      start: 85
+      end: 134
