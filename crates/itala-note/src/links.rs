@@ -1,7 +1,7 @@
 //! Link extraction and resolution semantics (M2).
 //!
 //! Extraction is parse-side and pure: it projects the typed
-//! [`SyntaxModel`](crate::parse::SyntaxModel) (plus the document text it was
+//! [`SyntaxModel`] (plus the document text it was
 //! parsed from) into a per-document [`LinkIndex`] — every wikilink, embed,
 //! tag, and md-link destination with its source span. Resolution is a seam
 //! ([`LinkResolver`]) the vault (and later the graph context) implements

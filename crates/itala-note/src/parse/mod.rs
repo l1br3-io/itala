@@ -7,7 +7,7 @@
 //! publication was abandoned in 2021), consumed as a git dependency.
 //!
 //! DP-1 wired the engine and recorded the spike verdicts; DP-2 adds the
-//! typed [`SyntaxModel`]; DP-3 layers the Itala extensions ([`grammar`]);
+//! typed [`SyntaxModel`]; DP-3 layers the Itala extensions (the private `grammar` module);
 //! DP-4 adds incremental re-parse.
 
 mod grammar;
@@ -179,7 +179,7 @@ pub enum SyntaxKind {
     /// `---` / `***` / `___` thematic break.
     ThematicBreak,
     /// `[[target#anchor|display]]` wikilink (Itala extension, range-scanned
-    /// per ADR-0009 — see [`grammar`]).
+    /// per ADR-0009 — see the private `grammar` module).
     WikiLink {
         /// Note name before the first `|` or `#`, verbatim.
         target: SmolStr,
