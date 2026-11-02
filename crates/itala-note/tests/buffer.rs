@@ -4,7 +4,7 @@
 //! never a partial mutation) of stale or malformed deltas. See
 //! SPEC-doc-buffer.md.
 
-use itala_note::buffer::{BufferError, DocBuffer};
+use itala_note::buffer::{BufferError, DocBuffer, Position};
 use itala_note::model::{self, DocumentDelta, Edit, Revision, Span};
 use proptest::prelude::*;
 
@@ -121,6 +121,167 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        ..ProptestConfig::default()
+    })]
+
+    /// Round-trip law: for every valid offset, mapping to a position and
+    /// back is the identity.
+    #[test]
+    fn position_mapping_round_trips(doc_and_offset in doc_with_offset()) {
+        let (doc, offset) = doc_and_offset;
+        let buffer = DocBuffer::new(&doc);
+
+        let position = buffer
+            .offset_to_position(offset)
+            .expect("offset within bounds maps");
+        let back = buffer
+            .position_to_offset(position)
+            .expect("a mapped position is valid");
+        prop_assert_eq!(back, offset);
+    }
+
+    /// Arbitrary positions either classify into a typed error or map to an
+    /// offset that maps back to the same position — never a panic, never a
+    /// silent wrong line.
+    #[test]
+    fn arbitrary_positions_never_panic_and_round_trip_when_valid(
+        doc in any_multiline_doc(),
+        line in any::<u32>(),
+        column in any::<u32>(),
+    ) {
+        let buffer = DocBuffer::new(&doc);
+        let position = Position { line: line as usize, column: column as usize };
+
+        if let Ok(offset) = buffer.position_to_offset(position) {
+            let back = buffer
+                .offset_to_position(offset)
+                .expect("an offset produced by the buffer is in bounds");
+            prop_assert_eq!(back, position);
+        }
+    }
+
+    /// Chunks reassemble to exactly the full content, char for char.
+    #[test]
+    fn chunks_reassemble_to_the_full_content(doc in any_multiline_doc()) {
+        let buffer = DocBuffer::new(&doc);
+        let rejoined: String = buffer.chunks().collect();
+        prop_assert_eq!(rejoined.as_str(), doc.as_str());
+        prop_assert_eq!(
+            buffer.chunks().map(<str>::len).sum::<usize>(),
+            doc.len()
+        );
+    }
+}
+
+#[test]
+fn position_mapping_counts_multibyte_chars_not_bytes() {
+    // h=0, é=1, l=2, l=3, o=4, \n=5, w=6, ö=7, r=8, l=9, d=10.
+    let buffer = DocBuffer::new("héllo\nwörld");
+    assert_eq!(buffer.len_lines(), 2);
+
+    // The ö is column 1 of line 1 — one char in, not three bytes in.
+    assert_eq!(
+        buffer.offset_to_position(7).expect("in bounds"),
+        Position { line: 1, column: 1 }
+    );
+    // Offsets on the multibyte-heavy first line round-trip exactly.
+    for offset in 0..=5 {
+        let pos = buffer.offset_to_position(offset).expect("in bounds");
+        assert_eq!(
+            buffer
+                .position_to_offset(pos)
+                .expect("mapped positions are valid"),
+            offset
+        );
+    }
+    // Column 5 of line 0 is the position at the line break.
+    assert_eq!(
+        buffer.offset_to_position(5).expect("in bounds"),
+        Position { line: 0, column: 5 }
+    );
+}
+
+#[test]
+fn carriage_return_is_an_ordinary_char_not_a_line_break() {
+    // Lines break on \n exactly: the \r of a \r\n pair belongs to the line
+    // it ends, so line 0 is "a\r" — two chars.
+    let buffer = DocBuffer::new("a\r\nb");
+    assert_eq!(buffer.len_lines(), 2);
+
+    assert_eq!(
+        buffer.offset_to_position(2).expect("in bounds"),
+        Position { line: 0, column: 2 }
+    );
+    assert_eq!(
+        buffer
+            .position_to_offset(Position { line: 0, column: 2 })
+            .expect("column at the line break is valid"),
+        2
+    );
+    // Column 3 would sit past the \n, inside line 1.
+    assert!(matches!(
+        buffer.position_to_offset(Position { line: 0, column: 3 }),
+        Err(BufferError::PositionOutOfBounds {
+            line: 0,
+            column: 3,
+            lines: 2
+        })
+    ));
+}
+
+#[test]
+fn empty_and_trailing_newline_documents_have_the_documented_lines() {
+    let empty = DocBuffer::new("");
+    assert_eq!(empty.len_lines(), 1);
+    assert_eq!(
+        empty.offset_to_position(0).expect("in bounds"),
+        Position { line: 0, column: 0 }
+    );
+
+    // Content ending in a line break has a final empty line.
+    let trailing = DocBuffer::new("a\n");
+    assert_eq!(trailing.len_lines(), 2);
+    assert_eq!(
+        trailing.offset_to_position(2).expect("in bounds"),
+        Position { line: 1, column: 0 }
+    );
+}
+
+#[test]
+fn out_of_bounds_offsets_and_positions_are_typed_errors() {
+    let buffer = DocBuffer::new("ab\ncd"); // len 5, 2 lines
+    assert!(matches!(
+        buffer.offset_to_position(6),
+        Err(BufferError::OutOfBounds {
+            offset: 6,
+            len_chars: 5
+        })
+    ));
+    // The end-of-buffer offset itself is valid.
+    assert!(buffer.offset_to_position(5).is_ok());
+
+    assert!(matches!(
+        buffer.position_to_offset(Position { line: 2, column: 0 }),
+        Err(BufferError::PositionOutOfBounds {
+            line: 2,
+            column: 0,
+            lines: 2
+        })
+    ));
+    // Line 1 is "cd": column 3 is past its end.
+    assert!(matches!(
+        buffer.position_to_offset(Position { line: 1, column: 3 }),
+        Err(BufferError::PositionOutOfBounds {
+            line: 1,
+            column: 3,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn new_starts_at_revision_zero_with_blake3_checksum_of_content() {
     let buffer = DocBuffer::new("héllo");
@@ -177,6 +338,20 @@ fn any_doc() -> impl Strategy<Value = String> {
 
 fn any_revision() -> impl Strategy<Value = Revision> {
     (any::<u64>(), any::<[u8; 32]>()).prop_map(|(num, checksum)| Revision { num, checksum })
+}
+
+/// A document paired with a valid offset into it — `0..=len_chars`.
+fn doc_with_offset() -> impl Strategy<Value = (String, usize)> {
+    any_multiline_doc().prop_flat_map(|doc| {
+        let len = doc.chars().count();
+        (Just(doc), 0..=len)
+    })
+}
+
+/// Like [`any_doc`] but with line breaks, so line/column mapping sees real
+/// multi-line documents.
+fn any_multiline_doc() -> impl Strategy<Value = String> {
+    "[a-z äöüßé漢字かな𠮷\n]{0,150}"
 }
 
 fn any_raw_batch() -> impl Strategy<Value = Vec<(u32, u32, String)>> {

@@ -13,10 +13,41 @@
 //! parse boundary (doc-parse), never here.
 
 use ropey::Rope;
+use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
 use crate::model::delta::{ensure_in_bounds, validate_edits};
 use crate::model::{DocumentDelta, ModelError, Revision};
+
+/// A line/column position in a document.
+///
+/// Both fields are zero-based; columns count `char`s (never bytes or
+/// UTF-16 units). A column may sit at the line's end — an insertion point
+/// just before the line break — so `column == line_length` is a valid
+/// position.
+///
+/// Lines break on `\n` exactly (the rope's line semantics); `\r` is an
+/// ordinary character, and a `\r\n` pair therefore belongs to the line it
+/// ends.
+///
+/// # Example
+///
+/// ```
+/// use itala_note::buffer::{DocBuffer, Position};
+///
+/// let buffer = DocBuffer::new("héllo\nwörld");
+/// // é is char 1; the second line starts at char 6.
+/// let pos = buffer.offset_to_position(6).expect("offset is in bounds");
+/// assert_eq!(pos, Position { line: 1, column: 0 });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Position {
+    /// Zero-based line index.
+    pub line: usize,
+    /// Zero-based char offset from the line's start, excluding the line's
+    /// line break.
+    pub column: usize,
+}
 
 /// Errors raised when applying a delta to a [`DocBuffer`].
 ///
@@ -41,6 +72,26 @@ pub enum BufferError {
     /// overlapping spans) or a span ends past the current content.
     #[error(transparent)]
     Invalid(#[from] ModelError),
+
+    /// The char offset lies past the end of the buffer.
+    #[error("offset {offset} is past the end of the {len_chars}-char buffer")]
+    OutOfBounds {
+        /// The offending offset (char position).
+        offset: usize,
+        /// The buffer's char length.
+        len_chars: usize,
+    },
+
+    /// The position's line or column lies outside the buffer.
+    #[error("position line {line} column {column} is outside the {lines}-line buffer")]
+    PositionOutOfBounds {
+        /// The offending line index.
+        line: usize,
+        /// The offending column (char offset within the line).
+        column: usize,
+        /// The buffer's line count.
+        lines: usize,
+    },
 }
 
 /// The hot-path text storage for the document engine: a [`ropey::Rope`]
@@ -159,5 +210,85 @@ impl DocBuffer {
 
         self.rev.num = self.rev.num.saturating_add(1);
         Ok(self.rev)
+    }
+
+    /// Maps a char offset to its line/column [`Position`].
+    ///
+    /// The end-of-buffer offset maps to the end of the last line. Runs in
+    /// O(log N) with no allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BufferError::OutOfBounds`] when `offset` exceeds
+    /// [`DocBuffer::len_chars`].
+    pub fn offset_to_position(&self, offset: usize) -> Result<Position, BufferError> {
+        let len_chars = self.rope.len_chars();
+        if offset > len_chars {
+            return Err(BufferError::OutOfBounds { offset, len_chars });
+        }
+        let line = self.rope.char_to_line(offset);
+        let column = offset - self.rope.line_to_char(line);
+        Ok(Position { line, column })
+    }
+
+    /// Maps a [`Position`] back to its char offset.
+    ///
+    /// Left inverse of [`DocBuffer::offset_to_position`]: for every valid
+    /// offset, mapping forth and back is the identity, and every valid
+    /// position maps to an offset that maps back to it. Runs in O(log N)
+    /// with no allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BufferError::PositionOutOfBounds`] when the line index exceeds
+    /// [`DocBuffer::len_lines`] or the column exceeds that line's length.
+    pub fn position_to_offset(&self, position: Position) -> Result<usize, BufferError> {
+        let lines = self.rope.len_lines();
+        if position.line >= lines {
+            return Err(BufferError::PositionOutOfBounds {
+                line: position.line,
+                column: position.column,
+                lines,
+            });
+        }
+        // ropey's line slice runs to the start of the next line, so it
+        // includes the line's trailing '\n' — and every non-final line has
+        // exactly one (the pinned \n-only line semantics; see the Cargo.toml
+        // feature pin). The last valid column sits just before it.
+        let is_last_line = position.line + 1 == lines;
+        let line_len = self.rope.line(position.line).len_chars() - usize::from(!is_last_line);
+        if position.column > line_len {
+            return Err(BufferError::PositionOutOfBounds {
+                line: position.line,
+                column: position.column,
+                lines,
+            });
+        }
+        Ok(self.rope.line_to_char(position.line) + position.column)
+    }
+
+    /// Number of lines: line-break count plus one — an empty buffer has
+    /// one (empty) line, and content ending in a line break has a final
+    /// empty line.
+    #[must_use]
+    pub fn len_lines(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Iterates the buffer's chunks as `&str` slices, in order.
+    ///
+    /// Zero-copy: chunks are borrowed views of the rope's leaves, so
+    /// consumers (parser, renderer) scan the document without ever
+    /// materializing it.
+    ///
+    /// ```
+    /// use itala_note::buffer::DocBuffer;
+    ///
+    /// let buffer = DocBuffer::new("hello world");
+    /// let rejoined: String = buffer.chunks().collect();
+    /// assert_eq!(rejoined, "hello world");
+    /// ```
+    pub fn chunks(&self) -> impl Iterator<Item = &str> {
+        self.rope.chunks()
     }
 }

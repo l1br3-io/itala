@@ -15,7 +15,7 @@ pub mod model;
 pub mod note;
 pub mod split;
 
-pub use buffer::{BufferError, DocBuffer};
+pub use buffer::{BufferError, DocBuffer, Position};
 pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
