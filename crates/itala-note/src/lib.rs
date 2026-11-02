@@ -20,7 +20,7 @@ pub mod render;
 pub mod split;
 
 pub use buffer::{BufferError, DocBuffer, Position};
-pub use editor::{DocHandle, EditorError, EditorSurface};
+pub use editor::{DecorationContributor, DocHandle, EditorError, EditorSurface};
 pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use links::{LinkIndex, LinkTarget};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};

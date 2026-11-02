@@ -24,13 +24,14 @@
 //! handling stays off async plumbing); revisit only when a real toolkit
 //! implements the trait at MVP-β. No implementation ships in M2 — these
 //! types are the contract shells implement against, and they never leak
-//! toolkit or platform types (iced, GPUI, DOM, …).
+//! toolkit or platform types; the harness's purity test enforces that by
+//! grep.
 
 use thiserror::Error as ThisError;
 
 use crate::buffer::{BufferError, DocBuffer};
 use crate::model::{DocumentDelta, Revision};
-use crate::render::DecorationSet;
+use crate::render::{Decoration, DecorationSet, RenderTree};
 
 /// Errors raised when driving a surface through this contract.
 ///
@@ -224,4 +225,64 @@ pub trait EditorSurface {
     /// Presentation-only: the surface should take keyboard focus. No
     /// document effect.
     fn focus(&mut self);
+}
+
+/// How other capabilities extend the editor without reaching into it —
+/// the `registerEditorExtension` analog.
+///
+/// A contributor computes overlays from the document handle and the
+/// semantic render tree, read-only: it never mutates the document, the
+/// surface, or the undo stack. Hosts gather contributions and install
+/// them through [`EditorSurface::decorations_mut`]. Surfaced through
+/// `itala-plugin-api` at M5, when the Renderer/Editor plugin surfaces
+/// open — the trait itself is frozen here.
+///
+/// # Example
+///
+/// ```
+/// use itala_note::buffer::DocBuffer;
+/// use itala_note::editor::{DecorationContributor, DocHandle};
+/// use itala_note::parse::SyntaxModel;
+/// use itala_note::render::{
+///     Decoration, DecorationKind, RenderKind, RenderNode, RenderTree,
+/// };
+///
+/// /// Underlines the document's emphasized spans, as a spell-checker
+/// /// or lint capability might.
+/// struct EmphasisMarker;
+///
+/// impl DecorationContributor for EmphasisMarker {
+///     fn decorations_for(&self, _doc: &DocHandle, tree: &RenderTree) -> Vec<Decoration> {
+///         tree.root()
+///             .children
+///             .iter()
+///             .flat_map(|block| &block.children)
+///             .filter(|node| matches!(node.kind, RenderKind::Emphasis))
+///             .map(|node: &RenderNode| Decoration {
+///                 span: node.span,
+///                 kind: DecorationKind::Underline,
+///                 payload: "".into(),
+///             })
+///             .collect()
+///     }
+/// }
+///
+/// let text = "plain and *emphasized* text";
+/// let model = SyntaxModel::parse(text).expect("parses");
+/// let tree = RenderTree::build(&model, text);
+/// let doc = DocHandle::new(DocBuffer::new(text));
+///
+/// let overlays = EmphasisMarker.decorations_for(&doc, &tree);
+/// assert_eq!(overlays.len(), 1);
+/// assert_eq!(doc.text().chars().skip(overlays[0].span.start).take(overlays[0].span.len()).collect::<String>(), "*emphasized*");
+/// ```
+pub trait DecorationContributor {
+    /// The decorations this contributor overlays for `doc`, given the
+    /// render tree of its current content.
+    ///
+    /// Contributions are pure reads: same document and tree, same
+    /// decorations. Spans address `doc` by char offset and must stay
+    /// within [`DocHandle::len_chars`]; hosts validate when installing the
+    /// resulting [`DecorationSet`].
+    fn decorations_for(&self, doc: &DocHandle, tree: &RenderTree) -> Vec<Decoration>;
 }
