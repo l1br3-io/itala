@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7f7a754eef9b588896857145a0a3a85aa9d20e6aff1cb8ede4f4a296ceb42a62 # shrinks to text = "\n a\naa\n \n \n\n\na\n\n a aa a  \naaa\n  \n aa\na\na a    a \n  \n\n \n aa\n   a\n\n a a a\n  a\naa  \naaa\n \naaa\n\na\n\n\n\n   \naa\n\na a\na a  a aa aaaa\na aa\na\n  a\n\n\n \na \n\n\n aaa\n   \n\na\naaaaaa\n \na\n\na \n\na a\n a\na\n \n a\na  \n\n \n\naaaa   \naa\na \n a \n a \n a\na\n\n a  a\n  aaa aaa\n \n\na\n \na\n aa \naaaaaaaaaa\n  a\n \n aaa\n   aaalp\nd\ngm\ng\n\n\nb \n ", decoration_recipes = [(3373607645, 4, 1, ""), (3940342567, 6, 2, "fix"), (1811049132, 0, 3, ""), (680499498, 5, 3, "o"), (919323013, 5, 1, ""), (4092140498, 0, 0, "pd"), (4109202905, 6, 1, ""), (583015288, 7, 1, "")], batches = [[(3945672545, 0, "ez文文")], [(77779970, 4, "文ibzw")], [(1651663204, 4, "ho文")]]
