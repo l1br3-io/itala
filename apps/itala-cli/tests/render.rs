@@ -84,3 +84,46 @@ fn render_directory_errors_user_facing() {
         .failure()
         .stderr(predicates::str::contains("reading"));
 }
+
+/// Note content is untrusted (synced or imported vaults): terminal
+/// control sequences planted in a note must never reach stdout. The
+/// renderer's own SGR styling survives; everything copied out of the
+/// note is sanitized.
+#[test]
+fn render_strips_terminal_escape_sequences_from_note_content() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("hostile.md");
+    std::fs::write(
+        &path,
+        // OSC 52 clipboard-write attempt, a forged SGR color, and a C1
+        // control, mixed into otherwise ordinary body text.
+        "safe \u{1b}]52;c;aGVsbG8=\u{1b}\\ trailer \u{1b}[31mfake\u{1b}[0m end\u{9b}.\n",
+    )
+    .expect("write fixture");
+
+    let output = cli()
+        .arg("doc")
+        .arg("render")
+        .arg(&path)
+        .output()
+        .expect("run itala doc render");
+    assert!(
+        output.status.success(),
+        "exit {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        !stdout.chars().any(|c| c.is_control() && c != '\n'),
+        "control characters leaked to stdout: {stdout:?}"
+    );
+    // The visible text survives sanitization.
+    for expected in ["safe", "trailer", "fake", "end"] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected:?} in {stdout:?}"
+        );
+    }
+}

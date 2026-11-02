@@ -88,8 +88,8 @@ fn emit_node(out: &mut String, node: &RenderNode, text: &str, floor: usize) {
     if node.children.is_empty() {
         match &node.kind {
             // Text nodes carry their verbatim content — no re-slicing.
-            RenderKind::Text { content } => out.push_str(content),
-            _ => out.push_str(&char_slice(text, node.span.start, node.span.end)),
+            RenderKind::Text { content } => push_sanitized(out, content),
+            _ => push_sanitized(out, &char_slice(text, node.span.start, node.span.end)),
         }
     } else {
         let mut prev_end = node.span.start;
@@ -105,10 +105,23 @@ fn emit_node(out: &mut String, node: &RenderNode, text: &str, floor: usize) {
     }
 }
 
+/// Appends note-derived text with terminal control characters stripped.
+///
+/// Note content is untrusted — a synced or imported note can carry
+/// planted terminal sequences (OSC clipboard writes, forged SGR, C1
+/// controls) that must never reach the terminal. Newlines and tabs
+/// survive: they are document layout, not terminal commands.
+fn push_sanitized(out: &mut String, text: &str) {
+    out.extend(
+        text.chars()
+            .filter(|c| *c == '\n' || *c == '\t' || !c.is_control()),
+    );
+}
+
 /// Emits raw (unstyled) text between sibling spans.
 fn emit_gap(out: &mut String, text: &str, from: usize, to: usize) {
     if from < to {
-        out.push_str(&char_slice(text, from, to));
+        push_sanitized(out, &char_slice(text, from, to));
     }
 }
 
