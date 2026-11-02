@@ -438,7 +438,10 @@ fn edits_from(segments: Vec<Segment>) -> Vec<Edit> {
 
 /// Checks the batch invariants: well-formed spans, ascending starts,
 /// non-overlap (`prev.end <= next.start`).
-fn validate_edits(edits: &[Edit]) -> Result<(), ModelError> {
+///
+/// Crate-shared: the buffer re-validates hand-built deltas with the same
+/// rule before touching the rope.
+pub(crate) fn validate_edits(edits: &[Edit]) -> Result<(), ModelError> {
     let mut prev: Option<(usize, usize)> = None;
     for (index, edit) in edits.iter().enumerate() {
         let (start, end) = (edit.span.start, edit.span.end);
@@ -463,7 +466,10 @@ fn validate_edits(edits: &[Edit]) -> Result<(), ModelError> {
 }
 
 /// Rejects any edit whose span ends past `char_len`.
-fn ensure_in_bounds(edits: &[Edit], char_len: usize) -> Result<(), ModelError> {
+///
+/// Crate-shared: the buffer checks this against its rope length so a
+/// rejected batch never partially applies.
+pub(crate) fn ensure_in_bounds(edits: &[Edit], char_len: usize) -> Result<(), ModelError> {
     for edit in edits {
         if edit.span.end > char_len {
             return Err(ModelError::SpanOutOfBounds {
