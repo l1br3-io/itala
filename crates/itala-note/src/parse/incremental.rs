@@ -114,6 +114,14 @@ impl IncrementalParser {
         if edits.iter().any(|e| e.span.start < self.shift) {
             return self.reparse_from_scratch(edits);
         }
+        // Frontmatter *created* by an edit (possible while `shift == 0`:
+        // pasting a `--- … ---` block at the top, or completing an
+        // unterminated opener) stays safe on the incremental path: the
+        // grammar swallows the leading block into one childless
+        // `minus_metadata` leaf that the typed walk drops — the same
+        // region the split path strips — and both sides agree on
+        // absolute char offsets. Pinned by the frontmatter-creation
+        // equivalence tests; a grammar metadata change would break them.
         self.apply_incremental(edits)
     }
 

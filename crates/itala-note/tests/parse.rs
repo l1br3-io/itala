@@ -568,6 +568,49 @@ mod incremental {
         }
     }
 
+    /// Frontmatter can be *created* by an edit: pasting a `--- … ---`
+    /// block at the top of a frontmatter-less note. Equivalence holds
+    /// even though `shift == 0` keeps this on the incremental path: the
+    /// grammar swallows the leading block into one childless
+    /// `minus_metadata` leaf, which the typed walk drops — exactly what
+    /// the split path's frontmatter hand-off drops — and both agree on
+    /// absolute char offsets. These tests pin that invariant against
+    /// grammar bumps (a metadata-handling change would break them).
+    #[test]
+    fn incremental_frontmatter_created_at_top_matches_full_parse() {
+        let mut inc = IncrementalParser::new("plain body\n").expect("initial parse");
+        let batch = [single(0, 0, "---\ntitle: t\n---\n")];
+        let expected_text = apply_edits(inc.text(), &batch);
+        let model = inc.apply(&batch).expect("incremental apply");
+        let full = SyntaxModel::parse(&expected_text).expect("full re-parse");
+        assert_eq!(
+            model, full,
+            "incremental model diverged after frontmatter creation"
+        );
+        assert_eq!(inc.text(), expected_text, "text diverged");
+    }
+
+    /// The opener-first variant: a note that *starts* with `---` but has
+    /// no closing delimiter carries no frontmatter (`shift == 0`), and a
+    /// body edit completing the closer retroactively creates one. The
+    /// re-parsed block tree re-associates the region into a
+    /// `minus_metadata` leaf, so the incremental model keeps matching
+    /// the full re-parse (see the comment above).
+    #[test]
+    fn incremental_unterminated_opener_completed_matches_full_parse() {
+        let mut inc = IncrementalParser::new("---\ntitle: t\n").expect("initial parse");
+        let n = inc.text().chars().count();
+        let batch = [single(n, n, "\n---\n")];
+        let expected_text = apply_edits(inc.text(), &batch);
+        let model = inc.apply(&batch).expect("incremental apply");
+        let full = SyntaxModel::parse(&expected_text).expect("full re-parse");
+        assert_eq!(
+            model, full,
+            "incremental model diverged after opener completion"
+        );
+        assert_eq!(inc.text(), expected_text, "text diverged");
+    }
+
     /// A pending edit: char-range ratio + length against the current text,
     /// plus replacement text.
     type Recipe = (u32, u32, String);
