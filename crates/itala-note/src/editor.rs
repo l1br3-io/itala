@@ -12,7 +12,11 @@
 //!   submits every mutation as a validated [`DocumentDelta`] through
 //!   [`DocHandle::apply`]. Revision checks are the engine's concurrency
 //!   defense — a delta naming the wrong base revision is rejected, never
-//!   merged.
+//!   merged. That defense presumes **one live handle per open document**:
+//!   a cloned handle is an independent fork whose edits diverge from the
+//!   original with no detection, which is why [`DocHandle`] is not
+//!   `Clone` (sharing a handle means `Arc<DocHandle>` at the surface, an
+//!   explicit decision rather than a silent fork).
 //! - **The surface owns the undo stack.** Undo history is surface-local
 //!   presentation state ([`History`](crate::model::History)); it never
 //!   reaches the engine. The undo recipe, in full — the algebra keeps an
@@ -89,7 +93,11 @@ pub enum EditorError {
 /// assert_eq!(doc.text(), "hello");
 /// assert_eq!(doc.revision().num, 1);
 /// ```
-#[derive(Debug, Clone)]
+/// Deliberately not `Clone`: a clone would fork document truth — two
+/// handles accepting same-base deltas and diverging undetected —
+/// defeating the revision defense the ownership docs describe. See the
+/// module docs; share via `Arc<DocHandle>` when a surface needs aliasing.
+#[derive(Debug)]
 pub struct DocHandle {
     /// The engine document this handle reads. Wrapped, not aliased: the
     /// narrow method surface below is the whole handle API.
