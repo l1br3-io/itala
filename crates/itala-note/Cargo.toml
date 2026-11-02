@@ -27,6 +27,7 @@ tree-sitter-md.workspace = true
 proptest.workspace = true
 insta.workspace = true
 criterion.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "buffer"

@@ -821,6 +821,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "smol_str",
+ "tempfile",
  "thiserror",
  "time",
  "tree-sitter",

@@ -353,3 +353,128 @@ mod proptest_links {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// DL-2: resolution seam — LinkResolver proven by a tempdir fixture vault
+// ---------------------------------------------------------------------------
+
+mod resolution_seam {
+    use super::*;
+    use itala_kernel::vfs_types::VfsPath;
+    use itala_note::links::{LinkResolver, Resolution};
+
+    /// Minimal vault-side resolver over a real tempdir — the seam's
+    /// reference implementor, test-only.
+    ///
+    /// Resolution policy (deliberately simple; the seam is the contract,
+    /// not this policy): extensionless targets resolve note-first
+    /// (`.md`, then `.markdown`), attachment targets carry their extension
+    /// verbatim; URLs are external; tags are not path-shaped and have no
+    /// backing file, so they report [`Resolution::Missing`].
+    struct FixtureVault {
+        root: std::path::PathBuf,
+    }
+
+    impl FixtureVault {
+        /// Creates the vault plus a note, an attachment, and a nested
+        /// attachment on disk.
+        fn new() -> (tempfile::TempDir, Self) {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path().to_path_buf();
+            std::fs::write(root.join("Note.md"), "the target note\n").expect("write note");
+            std::fs::write(root.join("logo.png"), b"\x89PNG-not-really").expect("write png");
+            std::fs::create_dir_all(root.join("media")).expect("mkdir media");
+            std::fs::write(root.join("media/clip.mp4"), b"clip").expect("write clip");
+            (tmp, Self { root })
+        }
+    }
+
+    impl LinkResolver for FixtureVault {
+        fn resolve(&self, target: &LinkTarget) -> Resolution {
+            match target {
+                LinkTarget::Url(_) => Resolution::External,
+                LinkTarget::Wiki { note, .. } | LinkTarget::Embed { note, .. } => {
+                    // VfsPath::new rejects traversal (`..`) outright; the
+                    // is_file check then requires a real file under root.
+                    let candidates = [
+                        format!("{note}.md"),
+                        format!("{note}.markdown"),
+                        note.to_string(),
+                    ];
+                    candidates
+                        .iter()
+                        .find_map(|candidate| {
+                            let path = VfsPath::new(candidate).ok()?;
+                            self.root.join(candidate).is_file().then_some(path)
+                        })
+                        .map_or(Resolution::Missing, Resolution::Note)
+                }
+                // Tags (no backing file) and future target kinds
+                // (non_exhaustive) default to missing in this fixture.
+                _ => Resolution::Missing,
+            }
+        }
+    }
+
+    fn wiki(note: &str, anchor: Option<&str>) -> LinkTarget {
+        LinkTarget::Wiki {
+            note: note.into(),
+            anchor: anchor.map(Into::into),
+        }
+    }
+
+    fn embed(note: &str) -> LinkTarget {
+        LinkTarget::Embed {
+            note: note.into(),
+            anchor: None,
+        }
+    }
+
+    fn note_path(relative: &str) -> Resolution {
+        Resolution::Note(VfsPath::new(relative).expect("fixture paths are vault-relative"))
+    }
+
+    #[test]
+    fn fixture_vault_resolves_every_target_kind_against_real_files() {
+        let (_tmp, vault) = FixtureVault::new();
+
+        // Wiki targets resolve note-first; anchors are ignored (resolution
+        // is note-level — heading/block checks happen downstream).
+        assert_eq!(vault.resolve(&wiki("Note", None)), note_path("Note.md"));
+        assert_eq!(
+            vault.resolve(&wiki("Note", Some("^block-id"))),
+            note_path("Note.md")
+        );
+
+        // Embeds resolve to their file — note or attachment (extension
+        // stays visible in the path; classifying is the consumer's job).
+        assert_eq!(vault.resolve(&embed("logo.png")), note_path("logo.png"));
+        assert_eq!(
+            vault.resolve(&embed("media/clip.mp4")),
+            note_path("media/clip.mp4")
+        );
+
+        // Unknown notes are missing, not an error.
+        assert_eq!(vault.resolve(&wiki("Gone", None)), Resolution::Missing);
+
+        // URLs are external — never vault-resolved.
+        assert_eq!(
+            vault.resolve(&LinkTarget::Url("https://example.com/x".into())),
+            Resolution::External
+        );
+
+        // Tags are not path-shaped: no backing file, so Missing.
+        assert_eq!(
+            vault.resolve(&LinkTarget::Tag("inbox".into())),
+            Resolution::Missing
+        );
+    }
+
+    #[test]
+    fn fixture_vault_rejects_traversal_targets_as_missing() {
+        let (_tmp, vault) = FixtureVault::new();
+        // A wiki target cannot smuggle a path escape past the seam: the
+        // resolver's validated paths keep it inside the vault root.
+        assert_eq!(vault.resolve(&wiki("../Note", None)), Resolution::Missing);
+    }
+}

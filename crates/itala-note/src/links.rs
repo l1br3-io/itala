@@ -15,6 +15,7 @@
 
 use crate::model::Span;
 use crate::parse::{SyntaxKind, SyntaxModel};
+use itala_kernel::vfs_types::VfsPath;
 use serde::Serialize;
 use smol_str::SmolStr;
 
@@ -194,4 +195,38 @@ fn inline_destination(link_text: &str) -> Option<&str> {
         tail.split_whitespace().next()?
     };
     (!dest.is_empty()).then_some(dest)
+}
+
+// ---------------------------------------------------------------------------
+// Resolution seam (DL-2)
+// ---------------------------------------------------------------------------
+
+/// The result of resolving a [`LinkTarget`] against real storage.
+///
+/// `#[non_exhaustive]` because the vault's answers may grow (ambiguous
+/// matches, case-folded notes) as M3's graph context hardens its needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Resolution {
+    /// Resolved to a path inside the vault. Covers notes and attachments
+    /// alike — the extension stays visible in the path, and classifying is
+    /// the consumer's job.
+    Note(VfsPath),
+    /// An external target (URL) — never vault-resolved.
+    External,
+    /// Nothing in the vault matches the target.
+    Missing,
+}
+
+/// The vault-side resolution seam: implemented by the vault (and later
+/// M3's graph context) against real storage, consumed through this trait —
+/// `itala-note` never touches the VFS.
+pub trait LinkResolver {
+    /// Resolves `target` against storage.
+    ///
+    /// Convention for non-path-shaped targets: URLs are
+    /// [`Resolution::External`] and tags have no backing file, so they
+    /// report [`Resolution::Missing`] — a tag is valid as a tag, it simply
+    /// resolves to no path.
+    fn resolve(&self, target: &LinkTarget) -> Resolution;
 }
