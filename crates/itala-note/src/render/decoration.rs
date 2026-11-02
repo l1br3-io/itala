@@ -64,10 +64,19 @@ impl DecorationSet {
     ///
     /// # Errors
     ///
-    /// [`ModelError::SpanOutOfBounds`] when any decoration's span ends
-    /// past `char_len`.
+    /// [`ModelError::InvalidSpan`] when any decoration's span is inverted
+    /// (`start > end` — reachable because `Span`'s fields are public, so
+    /// this re-validation is what keeps [`Self::rebase`]'s monotonicity
+    /// premise sound), or [`ModelError::SpanOutOfBounds`] when any span
+    /// ends past `char_len`.
     pub fn new(decorations: Vec<Decoration>, char_len: usize) -> Result<Self, ModelError> {
         for decoration in &decorations {
+            if decoration.span.start > decoration.span.end {
+                return Err(ModelError::InvalidSpan {
+                    start: decoration.span.start,
+                    end: decoration.span.end,
+                });
+            }
             if decoration.span.end > char_len {
                 return Err(ModelError::SpanOutOfBounds {
                     span_end: decoration.span.end,

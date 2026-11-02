@@ -239,6 +239,23 @@ mod decoration {
         );
     }
 
+    /// Inverted spans are rejected too: `Span`'s fields are public, so
+    /// literal construction bypasses [`Span::new`], and the set's own
+    /// re-validation is what keeps `rebase`'s monotonicity argument
+    /// sound (a set carrying `start > end` could rebase into garbage).
+    #[test]
+    fn new_rejects_inverted_span() {
+        let inverted = Decoration {
+            span: Span { start: 9, end: 3 },
+            kind: DecorationKind::Underline,
+            payload: "p".into(),
+        };
+        assert!(
+            DecorationSet::new(vec![inverted], 20).is_err(),
+            "an inverted span must be rejected, not stored"
+        );
+    }
+
     /// An edit strictly inside a decoration grows it to cover the typed
     /// text — decorations survive typing in their interior.
     #[test]

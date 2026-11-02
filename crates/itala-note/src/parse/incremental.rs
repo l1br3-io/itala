@@ -235,13 +235,15 @@ impl IncrementalParser {
     }
 }
 
-/// Checks the edit-batch contract: span-ordered, non-overlapping, in
-/// bounds against `text`.
+/// Checks the edit-batch contract: well-formed spans (`start <= end`),
+/// span-ordered, non-overlapping, in bounds against `text`. Span fields
+/// are public, so literal construction bypasses `Span::new` — this
+/// re-validation is the model layer's documented convention.
 fn validate_edits(text: &str, edits: &[Edit]) -> Result<(), ParseError> {
     let len = text.chars().count();
     let mut last_end = 0;
     for e in edits {
-        if e.span.start < last_end || e.span.end > len {
+        if e.span.start > e.span.end || e.span.start < last_end || e.span.end > len {
             return Err(ParseError::InvalidEdits);
         }
         last_end = e.span.end;

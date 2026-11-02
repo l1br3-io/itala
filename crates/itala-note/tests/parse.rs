@@ -611,6 +611,23 @@ mod incremental {
         assert_eq!(inc.text(), expected_text, "text diverged");
     }
 
+    /// An inverted span is a typed error, never a panic: `Span`'s fields
+    /// are public, so literal construction bypasses [`Span::new`], and
+    /// every consumer re-validates (the model layer's convention).
+    #[test]
+    fn apply_rejects_inverted_span_without_panicking() {
+        let mut inc = IncrementalParser::new("plain body\n").expect("initial parse");
+        let batch = [Edit {
+            span: Span { start: 10, end: 3 },
+            text: "x".into(),
+        }];
+        let result = inc.apply(&batch);
+        assert!(
+            result.is_err(),
+            "an inverted span must be rejected with InvalidEdits, not spliced"
+        );
+    }
+
     /// A pending edit: char-range ratio + length against the current text,
     /// plus replacement text.
     type Recipe = (u32, u32, String);
