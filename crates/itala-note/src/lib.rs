@@ -23,4 +23,4 @@ pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use links::{LinkIndex, LinkTarget};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
-pub use render::{RenderKind, RenderNode, RenderTree};
+pub use render::{Decoration, DecorationKind, DecorationSet, RenderKind, RenderNode, RenderTree};

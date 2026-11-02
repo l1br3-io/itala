@@ -10,6 +10,8 @@
 //! HTML, or terminals. Overlays (decorations) live beside the IR, never
 //! inside it.
 
+mod decoration;
 mod tree;
 
+pub use decoration::{Decoration, DecorationKind, DecorationSet};
 pub use tree::{RenderKind, RenderNode, RenderTree};
