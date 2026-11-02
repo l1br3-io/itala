@@ -380,3 +380,93 @@ fn normalized_edits(raw: &[(u32, u32, String)], max: usize) -> Vec<Edit> {
         })
         .collect()
 }
+
+mod budget_smoke {
+    //! CI-safe mirrors of the spec budgets at >= 10x the bench targets, so
+    //! gross regressions surface in `just test` without timing flakiness.
+    //! The real budgets are measured by `cargo bench -p itala-note`
+    //! (benches/buffer.rs); these bounds only catch order-of-magnitude
+    //! regressions.
+
+    use std::time::{Duration, Instant};
+
+    use itala_note::buffer::{DocBuffer, Position};
+    use itala_note::model::{DocumentDelta, Edit, Span};
+
+    /// A single 79-char note line (78 chars + LF) — same corpus as the
+    /// benches.
+    const LINE: &str =
+        "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor\n";
+
+    fn one_mb_text() -> String {
+        LINE.repeat(13_300)
+    }
+
+    fn ten_kb_text() -> String {
+        LINE.repeat(130)
+    }
+
+    fn one_char_insert(buffer: &DocBuffer, at: usize) -> DocumentDelta {
+        DocumentDelta::new(
+            buffer.revision(),
+            vec![Edit {
+                span: Span::new(at, at).expect("tests build valid spans"),
+                text: "x".into(),
+            }],
+        )
+        .expect("tests build valid deltas")
+    }
+
+    #[test]
+    fn apply_1char_on_1mb_within_10x_of_1ms_budget() {
+        let text = one_mb_text();
+        let mut buffer = DocBuffer::new(&text);
+        let delta = one_char_insert(&buffer, buffer.len_chars() / 2);
+
+        let start = Instant::now();
+        buffer.apply(&delta).expect("delta fits its buffer");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(10),
+            "apply took {elapsed:?}, over 10x the 1 ms budget"
+        );
+    }
+
+    #[test]
+    fn coordinate_queries_on_1mb_within_10x_of_50us_budget() {
+        let text = one_mb_text();
+        let buffer = DocBuffer::new(&text);
+        let mid = buffer.len_chars() / 2;
+        let position = Position {
+            line: buffer.len_lines() / 2,
+            column: 40,
+        };
+
+        let start = Instant::now();
+        let mapped = buffer.offset_to_position(mid).expect("offset is in bounds");
+        let back = buffer
+            .position_to_offset(position)
+            .expect("position is valid");
+        let elapsed = start.elapsed();
+        assert_eq!(buffer.position_to_offset(mapped).expect("round trips"), mid);
+        assert!(back >= mid.saturating_sub(80));
+        assert!(
+            elapsed < Duration::from_micros(500),
+            "two queries took {elapsed:?}, over 10x the 50 us budget"
+        );
+    }
+
+    #[test]
+    fn construct_from_10kb_within_10x_of_5ms_budget() {
+        let text = ten_kb_text();
+
+        let start = Instant::now();
+        let buffer = DocBuffer::new(&text);
+        let elapsed = start.elapsed();
+        assert_eq!(buffer.len_chars(), 130 * LINE.chars().count());
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "construction took {elapsed:?}, over 10x the 5 ms budget"
+        );
+    }
+}
