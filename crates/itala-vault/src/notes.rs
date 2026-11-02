@@ -119,7 +119,10 @@ pub(crate) fn slug_from_path(path: &itala_kernel::vfs_types::VfsPath) -> Option<
 /// exact semantics: the match key is the trimmed name before the first
 /// `|`/`#^` (heading anchors stay glued to the name), and rewritten parts
 /// are re-emitted trimmed. `tests/rewrite_guard.rs` pins the byte-identity
-/// against the frozen M1 scanner over the full corpus.
+/// against the frozen M1 scanner over the full corpus, with two disclosed
+/// exceptions: links inside code content (indented code blocks, HTML
+/// blocks) are no longer rewritten — the CommonMark-correct scope — and
+/// multibyte notes, where M1's "behavior" was a panic.
 pub(crate) fn rewrite_links(text: &str, from: &str, to: &str) -> String {
     let model = SyntaxModel::parse(text)
         .expect("parse only fails on engine timeouts, which Itala never sets");

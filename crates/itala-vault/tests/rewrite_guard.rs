@@ -5,14 +5,26 @@
 //! extraction over the full doc-parse corpus: targets, displays, block
 //! refs, byte ranges — zero diffs.
 //!
-//! One deliberate, proven-unobservable divergence: the M1 scanner matched
-//! `[[…]]` across newlines (`find("]]")` never stopped at a line end),
-//! while Itala's approved grammar terminates links at newlines (pinned by
-//! the doc-parse corpus: wikilinks.md's "Not a wikilink" line). Every
-//! legacy-only match must therefore have a newline in its target — and a
-//! rename source is a slug derived from a filename, which never contains
-//! a newline, so such a link can never be selected for rewriting. Rewrite
-//! output stays byte-identical for every vault-reachable input.
+//! Two deliberate, disclosed divergences:
+//!
+//! 1. Newline-spanning matches (proven unobservable): the M1 scanner
+//!    matched `[[…]]` across newlines, while Itala's approved grammar
+//!    terminates links at newlines. Every legacy-only match carries a
+//!    newline in its target — and a rename source is a slug derived from
+//!    a filename, which never contains a newline, so such a link can
+//!    never be selected for rewriting.
+//! 2. Code content (an observable, intentional improvement): the M1
+//!    scanner only recognized column-0 fences and inline code spans, so
+//!    it matched — and rewrote — wikilinks inside indented code blocks
+//!    and HTML blocks. The shared extraction is CommonMark-correct and
+//!    never enters code content, so those links are no longer rewritten.
+//!    Space-indented fences are *not* part of the delta: their backticks
+//!    toggled M1's inline-code state, which swallowed the interior too.
+//!    Pinned by the two tests below.
+//!
+//! Rewrite output is byte-identical over the corpus and all non-code
+//! body content; inside code content the new behavior differs from M1 by
+//! design.
 
 use std::fs;
 use std::ops::Range;
@@ -198,6 +210,7 @@ const FIXTURES: &[&str] = &[
 /// Legacy-shaped fields derived from the shared extraction — the same
 /// derivation the vault's rewrite path performs (slice the span, split
 /// with M1's trimmed semantics, embed byte ranges exclude the `!`).
+#[derive(Debug)]
 struct Extracted {
     target: String,
     display: Option<String>,
@@ -364,4 +377,46 @@ fn m1_scanner_panicked_on_multibyte_input() {
         result.is_err(),
         "frozen M1 scanner must still panic on multibyte (else re-check the freeze)"
     );
+}
+
+/// Pins the code-content divergence (module docs, item 2): M1's scanner
+/// knew only column-0 fences and inline backticks, so it matched — and
+/// `rewrite_links` rewrote — wikilinks inside indented code blocks and
+/// HTML blocks. The shared extraction scopes to `CommonMark` inline
+/// content and never enters code, so a rename now leaves those links
+/// untouched: the better behavior, pinned here as an intentional delta.
+#[test]
+fn code_content_links_are_an_intentional_delta_from_m1() {
+    let cases: &[(&str, &str)] = &[
+        ("indented code block", "intro\n\n    [[alpha]]\n\noutro\n"),
+        ("html block", "<div>\n[[alpha]]\n</div>\n"),
+    ];
+    for (label, text) in cases {
+        let legacy = legacy::scan(text);
+        let shared = extract_as_legacy(text);
+        assert_eq!(
+            legacy.len(),
+            1,
+            "{label}: the frozen M1 scanner matches the code-content link"
+        );
+        assert!(
+            shared.is_empty(),
+            "{label}: shared extraction must not enter code content, found {shared:?}"
+        );
+    }
+}
+
+/// Space-indented fences are *not* part of the delta: M1's scanner never
+/// recognized them as fences, but their backticks toggle its inline-code
+/// state (odd count), which swallows the fence interior just the same —
+/// both scanners leave an indented fence's links alone, for different
+/// reasons. Pinned so the delta's boundary is documented, not folklore.
+#[test]
+fn indented_fence_links_diverge_from_m1_nowhere() {
+    let text = "   ```\n[[alpha]]\n   ```\n";
+    assert!(
+        legacy::scan(text).is_empty(),
+        "M1's odd-backtick toggle swallows the indented-fence interior"
+    );
+    assert!(extract_as_legacy(text).is_empty());
 }
