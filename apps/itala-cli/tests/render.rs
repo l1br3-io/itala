@@ -127,3 +127,30 @@ fn render_strips_terminal_escape_sequences_from_note_content() {
         );
     }
 }
+
+/// A frontmatter-only note renders nothing: "frontmatter never renders"
+/// holds even when the body is empty — the childless Document root must
+/// clamp its own span below the body floor like every gap does, instead
+/// of emitting the whole document (the YAML block included).
+#[test]
+fn render_frontmatter_only_note_is_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("fm-only.md");
+    std::fs::write(&path, "---\ntitle: Only Frontmatter\n---\n").expect("write fixture");
+
+    let output = cli()
+        .arg("doc")
+        .arg("render")
+        .arg(&path)
+        .output()
+        .expect("run itala doc render");
+    assert!(
+        output.status.success(),
+        "exit {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(stdout, "", "a frontmatter-only note must render nothing");
+}

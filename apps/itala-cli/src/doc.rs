@@ -89,7 +89,12 @@ fn emit_node(out: &mut String, node: &RenderNode, text: &str, floor: usize) {
         match &node.kind {
             // Text nodes carry their verbatim content — no re-slicing.
             RenderKind::Text { content } => push_sanitized(out, content),
-            _ => push_sanitized(out, &char_slice(text, node.span.start, node.span.end)),
+            // Clamped below `floor` like the gaps: a childless Document
+            // root (frontmatter-only note) must not emit its own span.
+            _ => push_sanitized(
+                out,
+                &char_slice(text, node.span.start.max(floor), node.span.end),
+            ),
         }
     } else {
         let mut prev_end = node.span.start;
