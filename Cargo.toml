@@ -16,6 +16,11 @@ serde         = { version = "1", features = ["derive"] }
 camino        = { version = "1", features = ["serde1"] }
 proptest      = "1"
 ropey         = { version = "1", default-features = false, features = ["simd"] }
+# ADR-0009: the one C-core exception (runtime + markdown grammar). The
+# grammar crate lives only as a git dep — its crates.io publication was
+# abandoned in 2021 (research §C).
+tree-sitter   = "0.27"
+tree-sitter-md = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown", rev = "41ff24a6c775492c543b09228aeb98d1cd2b3a0f", features = ["parser"] }
 serde_json    = "1"
 serde-saphyr  = "=0.0.26"
 comrak        = { version = "0.52", default-features = false }

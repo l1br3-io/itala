@@ -20,6 +20,8 @@ smol_str.workspace = true
 thiserror.workspace = true
 time.workspace = true
 blake3.workspace = true
+tree-sitter.workspace = true
+tree-sitter-md.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

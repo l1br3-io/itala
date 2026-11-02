@@ -13,6 +13,7 @@ pub mod buffer;
 pub mod frontmatter;
 pub mod model;
 pub mod note;
+pub mod parse;
 pub mod split;
 
 pub use buffer::{BufferError, DocBuffer, Position};

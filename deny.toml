@@ -33,3 +33,9 @@ ignore = []
 [sources]
 unknown-registry = "deny"
 unknown-git      = "deny"
+# ADR-0009: sole sanctioned git source. tree-sitter-markdown's crates.io
+# publication was abandoned in 2021; the grammar lives only in this repo
+# (MIT, active). Pinned by rev in the workspace Cargo.toml.
+allow-git = [
+    "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+]
