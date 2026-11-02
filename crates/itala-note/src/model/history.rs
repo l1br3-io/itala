@@ -101,6 +101,11 @@ impl History {
 
     /// Pops the most recent record and returns the inverse delta to apply.
     /// `None` at the bottom of the stack. Advances the revision.
+    ///
+    /// The returned inverse keeps the `base_rev` of the frame it was
+    /// recorded in, so the consumer must re-stamp it against the current
+    /// document revision before applying (see the editor-contract undo
+    /// recipe — a naive apply fails the revision check).
     pub fn undo(&mut self) -> Option<DocumentDelta> {
         let entry = self.undo.pop()?;
         self.redo.push(entry.forward);

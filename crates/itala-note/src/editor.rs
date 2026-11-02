@@ -15,7 +15,16 @@
 //!   merged.
 //! - **The surface owns the undo stack.** Undo history is surface-local
 //!   presentation state ([`History`](crate::model::History)); it never
-//!   reaches the engine.
+//!   reaches the engine. The undo recipe, in full — the algebra keeps an
+//!   inverse delta in the frame it was recorded in, so a naive apply
+//!   fails the revision check:
+//!   1. take the inverse from [`History::undo`](crate::model::History::undo);
+//!   2. rebase the decoration overlay across it *before* anything mutates;
+//!   3. re-stamp the inverse's `base_rev` to the engine's current revision;
+//!   4. apply it through [`DocHandle::apply`] like any other delta.
+//!
+//!   Redo is symmetric. The mock-editor harness exercises exactly this
+//!   sequence; a naive `apply(&inverse)` is a contract violation.
 //! - **Contributors overlay decorations without touching either.**
 //!   Decoration contribution reads the handle and the render tree; it
 //!   never mutates the document or the surface.
