@@ -4,6 +4,7 @@
 use serde::Serialize;
 use smol_str::SmolStr;
 
+use crate::char_offsets::CharOffsets;
 use crate::model::Span;
 use crate::parse::{SyntaxKind, SyntaxModel};
 
@@ -250,41 +251,5 @@ fn synthesize_text(node: &mut RenderNode, text: &str, conv: &CharOffsets) {
     }
     for child in &mut node.children {
         synthesize_text(child, text, conv);
-    }
-}
-
-/// Char→byte offset conversion for source slicing, mirroring the parse
-/// module's converter: ASCII sources are identity (char offset == byte
-/// offset); otherwise a table of char-start byte offsets is indexed
-/// directly. Bound checks are the caller's (spans were validated in-bounds).
-struct CharOffsets {
-    ascii: bool,
-    char_starts: Vec<usize>,
-}
-
-impl CharOffsets {
-    fn new(text: &str) -> Self {
-        let ascii = text.is_ascii();
-        let char_starts = if ascii {
-            Vec::new()
-        } else {
-            text.char_indices().map(|(b, _)| b).collect()
-        };
-        Self { ascii, char_starts }
-    }
-
-    /// Slices chars `[start, end)` of `text` (caller guarantees
-    /// `end <= total chars`), verbatim.
-    fn slice(&self, text: &str, start: usize, end: usize) -> SmolStr {
-        if self.ascii {
-            return SmolStr::from(&text[start..end]);
-        }
-        let from = self.char_starts[start];
-        let to = if end == self.char_starts.len() {
-            text.len()
-        } else {
-            self.char_starts[end]
-        };
-        SmolStr::from(&text[from..to])
     }
 }

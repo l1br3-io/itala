@@ -13,6 +13,7 @@
 //! Everything, including dropped syntax like `|display`, stays recoverable
 //! from an entry's span.
 
+use crate::char_offsets::CharOffsets;
 use crate::model::Span;
 use crate::parse::{SyntaxKind, SyntaxModel};
 use itala_kernel::vfs_types::VfsPath;
@@ -87,6 +88,9 @@ impl LinkIndex {
     /// guarantees; the sort is stable insurance.
     #[must_use]
     pub fn extract(model: &SyntaxModel, text: &str) -> Self {
+        // One conversion table for every entry: per-entry walks are
+        // O(entries × length), which the vault rewrite path pays per note.
+        let conv = CharOffsets::new(text);
         let mut entries = Vec::new();
         for node in model.nodes() {
             let target = match &node.kind {
@@ -99,13 +103,13 @@ impl LinkIndex {
                     LinkTarget::Embed { note, anchor }
                 }
                 SyntaxKind::Tag => {
-                    let Some(name) = char_slice(text, node.span).strip_prefix('#') else {
+                    let Some(name) = char_slice(text, &conv, node.span).strip_prefix('#') else {
                         continue;
                     };
                     LinkTarget::Tag(SmolStr::from(name))
                 }
                 SyntaxKind::Link | SyntaxKind::Image => {
-                    let Some(dest) = inline_destination(char_slice(text, node.span)) else {
+                    let Some(dest) = inline_destination(char_slice(text, &conv, node.span)) else {
                         continue;
                     };
                     LinkTarget::Url(SmolStr::from(dest))
@@ -154,17 +158,10 @@ fn split_embed_target(target: &str) -> (SmolStr, Option<SmolStr>) {
 
 /// Slices `text` at a char-offset span; empty when the span no longer fits
 /// (model paired with different text).
-fn char_slice(text: &str, span: Span) -> &str {
-    let start = char_to_byte(text, span.start);
-    let end = char_to_byte(text, span.end);
+fn char_slice<'a>(text: &'a str, conv: &CharOffsets, span: Span) -> &'a str {
+    let start = conv.byte_of(text, span.start);
+    let end = conv.byte_of(text, span.end);
     text.get(start..end).unwrap_or_default()
-}
-
-/// Converts a char offset to its byte offset (document end when past it).
-fn char_to_byte(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(byte, _)| byte)
 }
 
 /// Recovers a destination from a full link/image/autolink span slice.

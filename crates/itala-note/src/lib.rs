@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod char_offsets;
+
 pub mod buffer;
 pub mod editor;
 pub mod frontmatter;
