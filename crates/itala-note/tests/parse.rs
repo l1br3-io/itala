@@ -66,7 +66,8 @@ fn spike_grammar_has_no_wiki_link_or_tag_nodes() {
 /// construct set: headings (atx + setext), emphasis/strong, code spans,
 /// fenced code with info strings, indented code, ordered/unordered/task
 /// lists, blockquotes (incl. nested), pipe tables, links/images, paragraphs,
-/// multibyte content, and the frontmatter hand-off.
+/// multibyte content, and the frontmatter hand-off. DP-3 adds the Itala
+/// extension fixtures (wikilinks, embeds, tags, multibyte extensions).
 const FIXTURES: &[&str] = &[
     "headings",
     "emphasis",
@@ -77,6 +78,10 @@ const FIXTURES: &[&str] = &[
     "links-images",
     "multibyte",
     "frontmatter",
+    "wikilinks",
+    "embeds",
+    "tags",
+    "extensions-multibyte",
 ];
 
 fn corpus(name: &str) -> String {
@@ -239,4 +244,260 @@ fn list_items_report_ordering() {
             false, false // task list items
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// DP-3: Itala grammar extensions — wikilinks, embeds, tags
+// ---------------------------------------------------------------------------
+
+use itala_note::parse::SyntaxKind::{Embed as EmbedKind, Tag as TagKind, WikiLink as WikiLinkKind};
+
+/// Wikilink variants (chunk acceptance set): bare, display, heading anchor,
+/// block anchor, same-note anchor. Inner parts are verbatim — no trimming,
+/// block anchors keep their `^` (lossless; consumers normalize).
+#[test]
+fn wikilink_variants_parse_target_display_anchor() {
+    let (text, model) = parse_corpus("wikilinks");
+    let links: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.kind {
+            WikiLinkKind {
+                target,
+                display,
+                anchor,
+            } => {
+                let _ = target;
+                Some((
+                    n.span,
+                    target.as_str(),
+                    display.as_deref(),
+                    anchor.as_deref(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let expected = [
+        ("[[Note]]", "Note", None, None),
+        (
+            "[[Note|with display text]]",
+            "Note",
+            Some("with display text"),
+            None,
+        ),
+        (
+            "[[Note#Section Title]]",
+            "Note",
+            None,
+            Some("Section Title"),
+        ),
+        ("[[Note#^block-id]]", "Note", None, Some("^block-id")),
+        ("[[#local anchor]]", "", None, Some("local anchor")),
+    ];
+    assert_eq!(links.len(), expected.len(), "exactly the five variants");
+    for ((span, target, display, anchor), (slice, t, d, a)) in links.iter().zip(expected) {
+        assert_eq!(&char_slice(&text, span), slice);
+        assert_eq!(*target, t);
+        assert_eq!(*display, d);
+        assert_eq!(*anchor, a);
+    }
+}
+
+/// Embeds carry the verbatim inner target; `![[x]]` never doubles as a
+/// wikilink (the `!` is consumed).
+#[test]
+fn embed_variants_parse_targets() {
+    let (text, model) = parse_corpus("embeds");
+    let embeds: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.kind {
+            EmbedKind { target } => Some((n.span, target.as_str())),
+            _ => None,
+        })
+        .collect();
+
+    let expected = [
+        ("![[Note.png]]", "Note.png"),
+        ("![[Note#Section]]", "Note#Section"),
+        ("![[media/video.mp4]]", "media/video.mp4"),
+    ];
+    assert_eq!(embeds.len(), expected.len());
+    for ((span, target), (slice, t)) in embeds.iter().zip(expected) {
+        assert_eq!(&char_slice(&text, span), slice);
+        assert_eq!(*target, t);
+    }
+
+    // The last fixture line is a plain wikilink, not an embed.
+    let wiki_targets: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.kind {
+            WikiLinkKind { target, .. } => Some(target.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wiki_targets, vec!["Note.png"]);
+}
+
+/// Tag scope rule: a tag starts at `#` only at line start or after
+/// whitespace, needs at least one tag character (letters incl. Unicode,
+/// digits, `_`, `-`, `/`), and terminates at the first non-tag character.
+/// The tag text is recoverable from the span (leading `#` included).
+#[test]
+fn tag_rules_allow_unicode_and_path_separators() {
+    let (text, model) = parse_corpus("tags");
+    let tags: Vec<String> = model
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == TagKind)
+        .map(|n| char_slice(&text, &n.span))
+        .collect();
+
+    assert_eq!(
+        tags,
+        vec![
+            "#inbox",
+            "#project/active",
+            "#中文标签",
+            "#tag_with_underscore",
+            "#tag-with-dash",
+        ]
+    );
+}
+
+/// Tag scope rule: `#…` inside code spans and inside links is *not* a tag
+/// (mirrors Obsidian's observable behavior). Expressed by asserting the
+/// exhaustive positive set on a fixture that also contains the negatives.
+#[test]
+fn tags_inside_code_spans_and_links_are_not_tags() {
+    let (_, model) = parse_corpus("tags");
+    // `#in_code_span` and `#in_link` appear in the fixture (see corpus/tags.md
+    // line 4); the positive-set assertion in tag_rules_allow_unicode… proves
+    // they produced no Tag nodes. Here the negatives are pinned directly:
+    // no Tag node's span may fall strictly inside a CodeSpan or Link.
+    let code_and_links: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.kind,
+                itala_note::parse::SyntaxKind::CodeSpan | itala_note::parse::SyntaxKind::Link
+            )
+        })
+        .map(|n| n.span)
+        .collect();
+    for node in model.nodes().iter().filter(|n| n.kind == TagKind) {
+        for outer in &code_and_links {
+            assert!(
+                !(node.span.start > outer.start && node.span.end < outer.end),
+                "tag {node:?} must not live inside span {outer:?}"
+            );
+        }
+    }
+}
+
+/// Tag scope rule: `#` glued to a preceding word is not a tag
+/// (`mid#word`, `a#b`), and a lone `#` followed by whitespace is not a tag.
+#[test]
+fn tags_require_leading_boundary_and_content() {
+    let (_, model) = parse_corpus("tags");
+    let count = model.nodes().iter().filter(|n| n.kind == TagKind).count();
+    assert_eq!(count, 5, "only the five well-formed tags in the fixture");
+}
+
+/// Tree-sitter shapes `[[x]]` fragments as `shortcut_link` nodes and
+/// `![[x]]` as `image` nodes (the Obsidian rules are compiled out — see
+/// ADR-0009). Those phantoms must not surface as real `Link`/`Image`
+/// nodes: any such node contained in (or equal to) an extension's span is
+/// suppressed by the model.
+#[test]
+fn phantom_links_inside_extensions_are_suppressed() {
+    for name in ["wikilinks", "embeds", "extensions-multibyte"] {
+        let (_, model) = parse_corpus(name);
+        let ext: Vec<Span> = model
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n.kind, WikiLinkKind { .. } | EmbedKind { .. }))
+            .map(|n| n.span)
+            .collect();
+        assert!(!ext.is_empty(), "{name} should contain extensions");
+        for node in model.nodes() {
+            if matches!(
+                node.kind,
+                itala_note::parse::SyntaxKind::Link | itala_note::parse::SyntaxKind::Image
+            ) {
+                for e in &ext {
+                    assert!(
+                        !(node.span.start >= e.start && node.span.end <= e.end),
+                        "{name}: phantom {node:?} inside extension {e:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Multibyte extensions: wikilink parts, embed targets, and tags slice back
+/// to their exact source text after both the frontmatter shift and the
+/// byte→char conversion.
+#[test]
+fn multibyte_extensions_slice_back_to_source() {
+    let (text, model) = parse_corpus("extensions-multibyte");
+    let wiki: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.kind {
+            WikiLinkKind {
+                target,
+                display,
+                anchor,
+            } => Some((
+                n.span,
+                target.as_str(),
+                display.as_deref(),
+                anchor.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        ("[[日本語ノート]]", "日本語ノート", None, None),
+        (
+            "[[中国語ノート#見出し|表示テキスト]]",
+            "中国語ノート",
+            Some("表示テキスト"),
+            Some("見出し"),
+        ),
+        ("[[한국어 노트#제목]]", "한국어 노트", None, Some("제목")),
+    ];
+    assert_eq!(wiki.len(), expected.len());
+    for ((span, target, display, anchor), (slice, t, d, a)) in wiki.iter().zip(expected) {
+        assert_eq!(&char_slice(&text, span), slice);
+        assert_eq!(*target, t);
+        assert_eq!(*display, d);
+        assert_eq!(*anchor, a);
+    }
+
+    let embeds: Vec<_> = model
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.kind {
+            EmbedKind { target } => Some((n.span, target.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(embeds.len(), 1);
+    assert_eq!(char_slice(&text, &embeds[0].0), "![[画像.png]]");
+    assert_eq!(embeds[0].1, "画像.png");
+
+    let tags: Vec<String> = model
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == TagKind)
+        .map(|n| char_slice(&text, &n.span))
+        .collect();
+    assert_eq!(tags, vec!["#日本語タグ", "#project/進行中"]);
 }

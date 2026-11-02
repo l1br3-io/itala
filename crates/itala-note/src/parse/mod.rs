@@ -7,7 +7,10 @@
 //! publication was abandoned in 2021), consumed as a git dependency.
 //!
 //! DP-1 wired the engine and recorded the spike verdicts; DP-2 adds the
-//! typed [`SyntaxModel`]; DP-4 adds incremental re-parse.
+//! typed [`SyntaxModel`]; DP-3 layers the Itala extensions ([`grammar`]);
+//! DP-4 adds incremental re-parse.
+
+mod grammar;
 
 use crate::model::Span;
 use crate::split::split_frontmatter;
@@ -120,7 +123,7 @@ impl ParsedDocument {
             out.push(typed_node(kind, node, conv, shift));
         }
         if let Some(inline) = self.tree.inline_tree(&node) {
-            typed_inline(inline.root_node(), conv, shift, out);
+            typed_inline_root(inline.root_node(), body, conv, shift, out);
         }
         for child in named_children(node) {
             self.typed_block(child, body, conv, shift, out);
@@ -191,6 +194,25 @@ pub enum SyntaxKind {
     Image,
     /// `---` / `***` / `___` thematic break.
     ThematicBreak,
+    /// `[[target#anchor|display]]` wikilink (Itala extension, range-scanned
+    /// per ADR-0009 — see [`grammar`]).
+    WikiLink {
+        /// Note name before the first `|` or `#`, verbatim.
+        target: SmolStr,
+        /// Display text after the first `|`, if present.
+        display: Option<SmolStr>,
+        /// Anchor after the first `#` in the target part; block anchors
+        /// keep their `^`.
+        anchor: Option<SmolStr>,
+    },
+    /// `![[target]]` embed (Itala extension).
+    Embed {
+        /// Verbatim inner target (may carry `#anchor` suffixes).
+        target: SmolStr,
+    },
+    /// `#tag` (Itala extension). The tag text, leading `#` included, is
+    /// recoverable from the span.
+    Tag,
 }
 
 /// One typed node of a [`SyntaxModel`]: a construct plus its span in
@@ -327,14 +349,99 @@ fn inline_kind(node: Node<'_>) -> Option<SyntaxKind> {
     }
 }
 
-/// Inline-layer typed walk, pre-order.
-fn typed_inline(node: Node<'_>, conv: &CharIndex, shift: usize, out: &mut Vec<SyntaxNode>) {
+/// Inline-layer typed walk for one inline tree root: pre-order typed nodes,
+/// then the Itala extension scan (the ADR-0009 range-scan fallback). The
+/// batch is kept ordered by span start (stable, so pre-order parents stay
+/// ahead of their children); for extension-free content the sort is a no-op.
+fn typed_inline_root(
+    root: Node<'_>,
+    body: &str,
+    conv: &CharIndex,
+    shift: usize,
+    out: &mut Vec<SyntaxNode>,
+) {
+    let batch_start = out.len();
+    let mut code_spans = Vec::new();
+    let mut tag_blocked = Vec::new();
+    typed_inline(root, conv, shift, out, &mut code_spans, &mut tag_blocked);
+    grammar::scan(
+        root.start_byte()..root.end_byte(),
+        &code_spans,
+        &tag_blocked,
+        body,
+        conv,
+        shift,
+        out,
+    );
+
+    // Suppress the grammar's phantom links: with the Obsidian rules
+    // compiled out, tree-sitter shapes `[[x]]` fragments as shortcut links
+    // and `![[x]]` as images. A Link/Image contained in (or equal to) an
+    // extension's span is that syntax, not a real construct.
+    let mut batch = out.split_off(batch_start);
+    let ext_spans: Vec<Span> = batch
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.kind,
+                SyntaxKind::WikiLink { .. } | SyntaxKind::Embed { .. }
+            )
+        })
+        .map(|n| n.span)
+        .collect();
+    if !ext_spans.is_empty() {
+        batch.retain(|n| {
+            !matches!(n.kind, SyntaxKind::Link | SyntaxKind::Image)
+                || !ext_spans
+                    .iter()
+                    .any(|e| n.span.start >= e.start && n.span.end <= e.end)
+        });
+    }
+    batch.sort_by_key(|n| n.span.start);
+    out.extend(batch);
+}
+
+/// Inline-layer typed walk, pre-order, collecting the byte ranges the
+/// extension scan works around: code-span interiors (which block every
+/// extension) and link/image interiors (which additionally block tags —
+/// tags inside links are not tags, mirroring Obsidian's observable
+/// behavior; links do *not* block wikilinks, because the grammar shapes
+/// `[[…]]` fragments as shortcut links).
+fn typed_inline(
+    node: Node<'_>,
+    conv: &CharIndex,
+    shift: usize,
+    out: &mut Vec<SyntaxNode>,
+    code_spans: &mut Vec<std::ops::Range<usize>>,
+    tag_blocked: &mut Vec<std::ops::Range<usize>>,
+) {
     if let Some(kind) = inline_kind(node) {
         out.push(typed_node(kind, node, conv, shift));
     }
-    for child in named_children(node) {
-        typed_inline(child, conv, shift, out);
+    if node.kind() == "code_span" {
+        code_spans.push(node.start_byte()..node.end_byte());
     }
+    if excluded_inline(node.kind()) {
+        tag_blocked.push(node.start_byte()..node.end_byte());
+    }
+    for child in named_children(node) {
+        typed_inline(child, conv, shift, out, code_spans, tag_blocked);
+    }
+}
+
+/// Whether an inline node's full range is skipped by the extension scan.
+fn excluded_inline(kind: &str) -> bool {
+    matches!(
+        kind,
+        "code_span"
+            | "image"
+            | "inline_link"
+            | "uri_autolink"
+            | "email_autolink"
+            | "full_reference_link"
+            | "collapsed_reference_link"
+            | "shortcut_link"
+    )
 }
 
 /// Converts a tree node to a typed node with whole-document char span.

@@ -1,0 +1,55 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind: Paragraph
+    span:
+      start: 28
+      end: 78
+  - kind:
+      WikiLink:
+        target: 日本語ノート
+        display: ~
+        anchor: ~
+    span:
+      start: 38
+      end: 48
+  - kind:
+      WikiLink:
+        target: 中国語ノート
+        display: 表示テキスト
+        anchor: 見出し
+    span:
+      start: 55
+      end: 76
+  - kind: Paragraph
+    span:
+      start: 79
+      end: 121
+  - kind:
+      Embed:
+        target: 画像.png
+    span:
+      start: 84
+      end: 95
+  - kind: Tag
+    span:
+      start: 100
+      end: 106
+  - kind: Tag
+    span:
+      start: 107
+      end: 119
+  - kind: Paragraph
+    span:
+      start: 122
+      end: 154
+  - kind:
+      WikiLink:
+        target: 한국어 노트
+        display: ~
+        anchor: 제목
+    span:
+      start: 135
+      end: 148
