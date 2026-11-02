@@ -9,6 +9,9 @@ use bytes::Bytes;
 use itala_kernel::events::KernelEvent;
 use itala_kernel::vfs_types::DirEntry;
 use itala_kernel::{Error, HistoryId, NoteId, Result};
+use itala_note::links::{LinkIndex, LinkTarget};
+use itala_note::model::Span;
+use itala_note::parse::SyntaxModel;
 use itala_note::{Note, ParseError};
 use smol_str::SmolStr;
 
@@ -106,39 +109,109 @@ pub(crate) fn slug_from_path(path: &itala_kernel::vfs_types::VfsPath) -> Option<
 }
 
 /// Replaces every `[[<from>#^block-id]]` or `[[<from>]]` or `[[<from>|...]]`
-/// in `text` with the same form using `to` as the target. Returns the
-/// rewritten text.
+/// in `text` with the same form using `to` as the target (an embed's inner
+/// `[[…]]` included, with its `!` left in place). Returns the rewritten
+/// text.
+///
+/// Since DL-3 the link positions come from the shared itala-note
+/// extraction (Unicode-correct — the M1 byte scanner panicked on
+/// multibyte text), while field derivation and reconstruction keep M1's
+/// exact semantics: the match key is the trimmed name before the first
+/// `|`/`#^` (heading anchors stay glued to the name), and rewritten parts
+/// are re-emitted trimmed. `tests/rewrite_guard.rs` pins the byte-identity
+/// against the frozen M1 scanner over the full corpus.
 pub(crate) fn rewrite_links(text: &str, from: &str, to: &str) -> String {
-    use crate::wiki_link::scan;
-    let links = scan(text);
-    if links.is_empty() {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    for link in links {
-        // Skip same-page block refs (empty target) and non-matching targets.
-        if link.target != from {
+    let model = SyntaxModel::parse(text)
+        .expect("parse only fails on engine timeouts, which Itala never sets");
+    let index = LinkIndex::extract(&model, text);
+
+    // Matching links with M1-derived fields and byte ranges. Embed ranges
+    // exclude the leading `!`, exactly like the M1 scanner's did.
+    let mut matched: Vec<(std::ops::Range<usize>, Option<SmolStr>, Option<SmolStr>)> = Vec::new();
+    for entry in index.entries() {
+        if !matches!(
+            entry.target,
+            LinkTarget::Wiki { .. } | LinkTarget::Embed { .. }
+        ) {
             continue;
         }
-        // Emit unchanged text up to this link.
-        out.push_str(&text[cursor..link.byte_range.start]);
-        // Reconstruct the link with the new target.
+        let Some((range, inner)) = wikilink_source(text, &entry.span) else {
+            continue;
+        };
+        let (target, display, block) = split_wikilink_fields(inner);
+        if target != from {
+            continue;
+        }
+        matched.push((range, block, display));
+    }
+    if matched.is_empty() {
+        return text.to_owned();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (range, block, display) in matched {
+        // Emit unchanged text up to this link, then reconstruct it with
+        // the new target (M1's emitter, verbatim).
+        out.push_str(&text[cursor..range.start]);
         out.push_str("[[");
         out.push_str(to);
-        if let Some(b) = &link.block {
+        if let Some(b) = &block {
             out.push_str("#^");
             out.push_str(b);
         }
-        if let Some(d) = &link.display {
+        if let Some(d) = &display {
             out.push('|');
             out.push_str(d);
         }
         out.push_str("]]");
-        cursor = link.byte_range.end;
+        cursor = range.end;
     }
     out.push_str(&text[cursor..]);
     out
+}
+
+/// Slices a wiki/embed entry's source `[[…]]` at char span `span`, minus a
+/// leading `!` for embeds (mirroring M1's byte ranges, which excluded it).
+fn wikilink_source<'text>(
+    text: &'text str,
+    span: &Span,
+) -> Option<(std::ops::Range<usize>, &'text str)> {
+    let start = char_to_byte(text, span.start);
+    let end = char_to_byte(text, span.end);
+    let slice = text.get(start..end)?;
+    let (slice, range) = slice
+        .strip_prefix('!')
+        .map_or((slice, start..end), |rest| (rest, start + 1..end));
+    let inner = slice.strip_prefix("[[")?.strip_suffix("]]")?;
+    Some((range, inner))
+}
+
+/// M1's field split, preserved exactly: display after the first `|`, block
+/// after the first `#^`, all trimmed. Heading anchors are *not* split off
+/// — they stayed glued to the target in M1 and still do.
+fn split_wikilink_fields(inner: &str) -> (SmolStr, Option<SmolStr>, Option<SmolStr>) {
+    let (main, display) = inner.find('|').map_or_else(
+        || (inner, None),
+        |pipe| (&inner[..pipe], Some(SmolStr::new(inner[pipe + 1..].trim()))),
+    );
+    let (target, block) = main.find("#^").map_or_else(
+        || (SmolStr::new(main.trim()), None),
+        |hash| {
+            (
+                SmolStr::new(main[..hash].trim()),
+                Some(SmolStr::new(main[hash + 2..].trim())),
+            )
+        },
+    );
+    (target, display, block)
+}
+
+/// Converts a char offset to its byte offset (document end when past it).
+fn char_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(byte, _)| byte)
 }
 
 impl Vault {
@@ -638,6 +711,55 @@ mod tests {
     fn rewrite_links_preserves_non_matching() {
         let out = rewrite_links("[[a]] [[b]] [[a|display]]", "a", "x");
         assert_eq!(out, "[[x]] [[b]] [[x|display]]");
+    }
+
+    #[test]
+    fn rewrite_links_handles_multibyte_documents() {
+        // M1's byte scanner panicked on multibyte text; the shared
+        // extraction is char-correct (pinned by the multibyte corpus
+        // snapshots and tests/rewrite_guard.rs).
+        let out = rewrite_links("см. [[альфа]] и [[бета]]", "альфа", "alpha");
+        assert_eq!(out, "см. [[alpha]] и [[бета]]");
+    }
+
+    #[test]
+    fn rewrite_links_rewrites_embed_targets() {
+        // M1's scanner matched an embed's inner `[[…]]` (the `!` stayed
+        // untouched), so embeds were rewritten too — preserved.
+        let out = rewrite_links(
+            "see ![[alpha]] embed and [[alpha]] link",
+            "alpha",
+            "renamed",
+        );
+        assert_eq!(out, "see ![[renamed]] embed and [[renamed]] link");
+    }
+
+    #[test]
+    fn rewrite_links_leaves_heading_anchored_links_alone() {
+        // M1 semantics: heading anchors stayed glued to the target
+        // (`[[a#head]]` target is `a#head`, not `a`), so renaming `a`
+        // must not touch it.
+        let out = rewrite_links("[[a#head]] and [[a]]", "a", "x");
+        assert_eq!(out, "[[a#head]] and [[x]]");
+    }
+
+    #[test]
+    fn rewrite_links_leaves_multiline_brackets_alone() {
+        // Itala terminates links at newlines (doc-parse corpus rule), so a
+        // line-spanning `[[…]]` is not a link and is never rewritten —
+        // and its "target" could never equal a filename-derived slug
+        // anyway (see tests/rewrite_guard.rs).
+        let text = "[[alpha\ncontinues]] then [[alpha]]";
+        let out = rewrite_links(text, "alpha", "x");
+        assert_eq!(out, "[[alpha\ncontinues]] then [[x]]");
+    }
+
+    #[test]
+    fn rewrite_links_normalizes_padded_fields_like_m1() {
+        // M1 trimmed the parts it re-emitted; the reconstruction must
+        // still trim to stay byte-identical.
+        let out = rewrite_links("[[ alpha | disp ]] tail", "alpha", "x");
+        assert_eq!(out, "[[x|disp]] tail");
     }
 
     #[test]

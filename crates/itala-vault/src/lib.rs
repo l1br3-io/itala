@@ -9,9 +9,7 @@
 pub mod notes;
 pub mod slug;
 pub mod vault;
-pub mod wiki_link;
 
 pub use notes::{CreatedNote, NoteMetadata, note_id_from_path};
 pub use slug::slugify;
 pub use vault::Vault;
-pub use wiki_link::{WikiLink, scan as scan_wiki_links};
