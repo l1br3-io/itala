@@ -501,3 +501,245 @@ fn multibyte_extensions_slice_back_to_source() {
         .collect();
     assert_eq!(tags, vec!["#日本語タグ", "#project/進行中"]);
 }
+
+// ---------------------------------------------------------------------------
+// DP-4: incremental re-parse — equivalence, multibyte edits, budgets
+// ---------------------------------------------------------------------------
+
+mod incremental {
+    use super::{FIXTURES, corpus};
+    use itala_note::model::{Edit, Span};
+    use itala_note::parse::{IncrementalParser, SyntaxModel};
+    use proptest::prelude::*;
+
+    fn single(start: usize, end: usize, text: &str) -> Edit {
+        Edit {
+            span: Span::new(start, end).expect("tests build valid spans"),
+            text: text.into(),
+        }
+    }
+
+    /// Oracle splice: applies char-coordinate edits back-to-front against
+    /// the base text.
+    fn apply_edits(text: &str, edits: &[Edit]) -> String {
+        let mut out = text.to_string();
+        for e in edits.iter().rev() {
+            let s = char_to_byte(text, e.span.start);
+            let t = char_to_byte(text, e.span.end);
+            out.replace_range(s..t, &e.text);
+        }
+        out
+    }
+
+    fn char_to_byte(text: &str, char_idx: usize) -> usize {
+        text.char_indices()
+            .nth(char_idx)
+            .map_or(text.len(), |(b, _)| b)
+    }
+
+    /// Corpus check, every fixture: single edits that splice multibyte and
+    /// Itala-extension text into arbitrary positions (including inside the
+    /// frontmatter, which forces the full-reparse path) must keep the
+    /// incremental model identical to a full re-parse.
+    #[test]
+    fn incremental_matches_full_parse_on_corpus_edits() {
+        for &name in FIXTURES {
+            let text = corpus(name);
+            let mut inc = IncrementalParser::new(&text).expect("initial parse");
+            let n = text.chars().count();
+
+            let batches: [&[Edit]; 3] = [
+                &[single(n / 3, n / 3, "日本語✨")],
+                &[single(
+                    n * 2 / 3,
+                    (n * 2 / 3 + 3).min(n),
+                    "## 中文 `code` [[リンク]] #tag",
+                )],
+                &[single(n.saturating_sub(1), n, "")],
+            ];
+            for batch in batches {
+                let expected_text = apply_edits(inc.text(), batch);
+                let model = inc.apply(batch).expect("incremental apply");
+                let full = SyntaxModel::parse(&expected_text).expect("full re-parse");
+                assert_eq!(model, full, "{name}: incremental model diverged");
+                assert_eq!(inc.text(), expected_text, "{name}: text diverged");
+            }
+        }
+    }
+
+    /// A pending edit: char-range ratio + length against the current text,
+    /// plus replacement text.
+    type Recipe = (u32, u32, String);
+
+    fn line_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just("# 見出し one".to_string()),
+            Just("## Sub *em* `code`".to_string()),
+            Just("Plain text with **strong** and [a link](https://example.com/x).".to_string()),
+            Just("[[Wiki Target|表示]] and [[note#^anchor]] inline".to_string()),
+            Just("![[embed.png]] plus #tag/中 here".to_string()),
+            Just("- 項目 one\n- item 두".to_string()),
+            Just("> quote 引用 with `code`".to_string()),
+            Just("| a | b |\n| --- | --- |\n| 1 | 2 |".to_string()),
+            Just("```rust\nfn main() {}\n```".to_string()),
+            Just("---".to_string()),
+            Just(String::new()),
+        ]
+    }
+
+    fn doc_strategy() -> impl Strategy<Value = String> {
+        (
+            prop::bool::ANY,
+            prop::collection::vec(line_strategy(), 3..=30),
+        )
+            .prop_map(|(fm, lines)| {
+                let body = format!("{}\n", lines.join("\n"));
+                if fm {
+                    format!("---\ntags: [テスト]\n---\n\n{body}")
+                } else {
+                    body
+                }
+            })
+    }
+
+    fn replacement_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just("x".to_string()),
+            Just(String::new()),
+            Just("日本語✨".to_string()),
+            Just("\n".to_string()),
+            Just("## [h](u)".to_string()),
+            Just("[[new wiki]]".to_string()),
+            Just("#newtag".to_string()),
+            Just("![[e.png]]".to_string()),
+            Just("`c`".to_string()),
+        ]
+    }
+
+    fn recipe_batch_strategy() -> impl Strategy<Value = Vec<Recipe>> {
+        prop::collection::vec((any::<u32>(), 0u32..6, replacement_strategy()), 0..=3)
+    }
+
+    /// Materializes recipes against the current text as span-ordered,
+    /// non-overlapping edits (dropping overlapping candidates, as the
+    /// [`DocumentDelta`](itala_note::model::DocumentDelta) contract
+    /// requires ordering).
+    fn materialize(text: &str, recipes: Vec<Recipe>) -> Vec<Edit> {
+        let n = text.chars().count();
+        let mut edits: Vec<Edit> = recipes
+            .into_iter()
+            .map(|(ratio, len, replacement)| {
+                let start = usize::try_from(n as u64 * u64::from(ratio) / u64::from(u32::MAX))
+                    .expect("index into a text this small");
+                let end = (start + len as usize).min(n);
+                single(start, end, &replacement)
+            })
+            .collect();
+        edits.sort_by_key(|e| e.span.start);
+        let mut out = Vec::new();
+        let mut last_end = 0;
+        for e in edits {
+            if e.span.start >= last_end {
+                last_end = e.span.end;
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn incremental_model_equals_full_reparse(
+            initial in doc_strategy(),
+            batches in prop::collection::vec(recipe_batch_strategy(), 1..=4),
+        ) {
+            let mut text = initial.clone();
+            let mut inc = IncrementalParser::new(&initial).expect("initial parse");
+            for recipes in batches {
+                let batch = materialize(&text, recipes);
+                if batch.is_empty() {
+                    continue;
+                }
+                let expected = apply_edits(&text, &batch);
+                let model = inc.apply(&batch).expect("incremental apply");
+                let full = SyntaxModel::parse(&expected).expect("full re-parse");
+                prop_assert_eq!(&model, &full);
+                prop_assert_eq!(inc.text(), expected.as_str());
+                text = expected;
+            }
+        }
+    }
+}
+
+mod budget_smoke {
+    //! CI-safe mirrors of the SPEC-doc-parse budgets at >= 10x the bench
+    //! targets: full parse of a 10 KB note < 10 ms, incremental re-parse on
+    //! a 1-char edit < 2 ms — so 100 ms and 20 ms here. The real budgets
+    //! are measured by `cargo bench -p itala-note` (benches/parse.rs);
+    //! these bounds only catch order-of-magnitude regressions.
+
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    use itala_note::model::{Edit, Span};
+    use itala_note::parse::{IncrementalParser, SyntaxModel};
+
+    /// Markdown-flavored lines (two with multibyte content), repeated to
+    /// ~10.6 KB — same corpus as the parse benches.
+    const BLOCK: &str = "\
+# Heading 見出し level two
+
+Some *emphasis*, **strong**, `code span`, and a [link](https://example.com/page).
+
+- 項目 one with [[Wiki Target|表示]] inline
+- item 두 with #tag/中 and ![[embed.png]]
+
+> quote 引用 with more text to pad the line out nicely
+";
+
+    fn ten_kb_note() -> String {
+        BLOCK.repeat(21)
+    }
+
+    #[test]
+    fn full_parse_of_10kb_within_10x_of_10ms_budget() {
+        let text = ten_kb_note();
+        let start = Instant::now();
+        let model = SyntaxModel::parse(&text).expect("parse must produce a tree");
+        let elapsed = start.elapsed();
+        black_box(&model);
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "full parse took {elapsed:?}, over 10x the 10 ms budget"
+        );
+    }
+
+    #[test]
+    fn incremental_1char_within_10x_of_2ms_budget() {
+        let text = ten_kb_note();
+        let mut inc = IncrementalParser::new(&text).expect("parse must produce a tree");
+        let mid = inc.text().chars().count() / 2;
+
+        let start = Instant::now();
+        for i in 0..10 {
+            let edit = if i % 2 == 0 {
+                Edit {
+                    span: Span::new(mid, mid).expect("tests build valid spans"),
+                    text: "x".into(),
+                }
+            } else {
+                Edit {
+                    span: Span::new(mid, mid + 1).expect("tests build valid spans"),
+                    text: String::new().into(),
+                }
+            };
+            black_box(inc.apply(&[edit]).expect("edit fits the document"));
+        }
+        let per_edit = start.elapsed() / 10;
+        assert!(
+            per_edit < Duration::from_millis(20),
+            "incremental apply took {per_edit:?}, over 10x the 2 ms budget"
+        );
+    }
+}

@@ -11,14 +11,19 @@
 //! DP-4 adds incremental re-parse.
 
 mod grammar;
+mod incremental;
+
+pub use incremental::IncrementalParser;
+
+use std::collections::HashMap;
 
 use crate::model::Span;
 use crate::split::split_frontmatter;
 use serde::Serialize;
 use smol_str::SmolStr;
 use thiserror::Error as ThisError;
-use tree_sitter::Node;
-use tree_sitter_md::MarkdownParser;
+use tree_sitter::{Node, Parser, Tree};
+use tree_sitter_md::{INLINE_LANGUAGE, LANGUAGE, MarkdownParser};
 
 /// Errors raised while parsing a markdown document.
 ///
@@ -32,6 +37,11 @@ pub enum ParseError {
     /// rather than panicking so the invariant is checkable.
     #[error("tree-sitter produced no tree")]
     NoTree,
+    /// An edit batch for [`IncrementalParser::apply`] violated its
+    /// contract: edits must be span-ordered, non-overlapping, and within
+    /// the document.
+    #[error("edits must be span-ordered, non-overlapping, and in-bounds")]
+    InvalidEdits,
 }
 
 /// A markdown document parsed by the two-pass engine.
@@ -101,32 +111,6 @@ impl ParsedDocument {
         }
         for child in named_children(node) {
             self.walk_block(child, f);
-        }
-    }
-
-    /// Typed walk driving [`SyntaxModel`]: block layer first (emitting
-    /// kinds for recognized constructs), recursing into each block node's
-    /// inline tree before its named children — pre-order overall.
-    fn walk_typed(&self, body: &str, conv: &CharIndex, shift: usize, out: &mut Vec<SyntaxNode>) {
-        self.typed_block(self.tree.block_tree().root_node(), body, conv, shift, out);
-    }
-
-    fn typed_block(
-        &self,
-        node: Node<'_>,
-        body: &str,
-        conv: &CharIndex,
-        shift: usize,
-        out: &mut Vec<SyntaxNode>,
-    ) {
-        if let Some(kind) = block_kind(node, body) {
-            out.push(typed_node(kind, node, conv, shift));
-        }
-        if let Some(inline) = self.tree.inline_tree(&node) {
-            typed_inline_root(inline.root_node(), body, conv, shift, out);
-        }
-        for child in named_children(node) {
-            self.typed_block(child, body, conv, shift, out);
         }
     }
 }
@@ -249,25 +233,241 @@ impl SyntaxModel {
     /// Returns [`ParseError::NoTree`] if the engine declines to produce a
     /// tree (unreachable without timeout/cancellation settings).
     pub fn parse(text: &str) -> Result<Self, ParseError> {
-        let split = split_frontmatter(text);
-        let body_start = split.body_range.start;
-        let body = &text[split.body_range];
-        let shift = text[..body_start].chars().count();
-        let parsed = ParsedDocument::parse(body)?;
-        Ok(Self::build(body, &parsed, shift))
-    }
-
-    fn build(body: &str, parsed: &ParsedDocument, shift: usize) -> Self {
-        let conv = CharIndex::new(body);
-        let mut nodes = Vec::new();
-        parsed.walk_typed(body, &conv, shift, &mut nodes);
-        Self { nodes }
+        let (body, body_start, shift) = parse_body_fresh(text)?;
+        Ok(model_from_parts(&body, &text[body_start..], shift))
     }
 
     /// The typed nodes, pre-order.
     #[must_use]
     pub fn nodes(&self) -> &[SyntaxNode] {
         &self.nodes
+    }
+}
+
+/// An inline tree plus the byte span of its owning block node — the
+/// snapshot is the sound-reuse key (see [`reuse_inlines`]).
+pub(super) type InlineEntry = (Tree, (usize, usize));
+
+/// Inline trees keyed by owning block node id.
+pub(super) type InlineMap = HashMap<usize, InlineEntry>;
+
+/// A parsed body: the block tree plus an inline tree per inline node,
+/// keyed by the block node id and snapshotted with the node's byte span
+/// (the key to sound reuse; see [`reuse_inlines`]).
+///
+/// Itala drives the two grammars itself (same crates, same grammars —
+/// ADR-0009 scope unchanged) instead of `tree_sitter_md::MarkdownParser`,
+/// because that wrapper's incremental path reuses inline sub-nodes, which
+/// can yield a different tree than a fresh parse. An inline tree enters
+/// the map only as a fresh parse; reuse happens solely under conditions
+/// that make a fresh parse provably identical, so the *incremental ==
+/// full re-parse* property holds by construction.
+pub(super) struct ParsedBody {
+    /// The block-layer tree over the body.
+    pub(super) block: Tree,
+    /// Inline tree + owning node's byte span, per
+    /// `inline`/`pipe_table_cell` block node.
+    pub(super) inlines: InlineMap,
+}
+
+/// Splits frontmatter off `text` and parses the body: block pass, then a
+/// fresh inline pass per inline node. Shared by [`SyntaxModel::parse`] and
+/// [`IncrementalParser`].
+///
+/// Returns the parsed body plus the body's byte offset and the
+/// frontmatter's char count (the whole-document span shift).
+pub(super) fn parse_body_fresh(text: &str) -> Result<(ParsedBody, usize, usize), ParseError> {
+    let split = split_frontmatter(text);
+    let body_start = split.body_range.start;
+    let shift = text[..body_start].chars().count();
+    let body = &text[body_start..];
+
+    let mut block_parser = Parser::new();
+    block_parser
+        .set_language(&LANGUAGE.into())
+        .expect("block grammar loads (validated by tree-sitter-md's own tests)");
+    let block = block_parser
+        .parse(body.as_bytes(), None)
+        .ok_or(ParseError::NoTree)?;
+
+    let mut inline_parser = Parser::new();
+    inline_parser
+        .set_language(&INLINE_LANGUAGE.into())
+        .expect("inline grammar loads (validated by tree-sitter-md's own tests)");
+    let inlines = parse_inlines(&block, body.as_bytes(), &mut inline_parser)?;
+    Ok((ParsedBody { block, inlines }, body_start, shift))
+}
+
+/// Parses a fresh inline tree for every inline node of `block`, reusing
+/// entries from `old` where that is provably unobservable.
+///
+/// Reuse is sound when no edit region intersects the node (its subtree
+/// bytes are unchanged, so its included ranges are unchanged up to a
+/// shift) and an old entry's snapshotted span matches the node's span
+/// minus the net byte delta of the edits entirely before it. The old
+/// tree is then forward-shifted with the same `InputEdit`s (exactly what
+/// `tree_sitter_md::MarkdownTree::edit` does to untouched inline trees —
+/// structure-preserving), so it equals the fresh parse of the same
+/// content at the shifted position.
+///
+/// `edits`/`edit_regions` are the edit descriptors and their byte
+/// intervals in new-body coordinates (each interval spanning the union
+/// of the old and new extents, conservative).
+///
+/// The traversal and the included-ranges computation replicate
+/// `tree_sitter_md::MarkdownParser::parse_with_options` (bindings/rust/
+/// parser.rs in the pinned grammar rev) node-for-node: visit every
+/// `inline`/`pipe_table_cell` node at any depth without descending into
+/// them, and give each the inline node's range minus its named children's
+/// ranges, pairwise (first-to-second child, second-to-third, …, last to
+/// end).
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "byte offsets of real documents sit far below 2^63; the isize \
+              arithmetic tracks edit deltas only"
+)]
+pub(super) fn reuse_inlines(
+    block: &Tree,
+    body: &[u8],
+    inline_parser: &mut Parser,
+    old: &mut InlineMap,
+    edits: &[tree_sitter::InputEdit],
+    edit_regions: &[std::ops::Range<usize>],
+) -> Result<InlineMap, ParseError> {
+    // Span-keyed index over `old` for content-identity lookups (spans are
+    // unique: inline nodes are disjoint in the block layer).
+    let mut old_by_span: HashMap<(usize, usize), usize> = HashMap::with_capacity(old.len());
+    for (id, (_, span)) in &*old {
+        old_by_span.insert(*span, *id);
+    }
+
+    let mut inlines = HashMap::new();
+    let mut cursor = block.walk();
+    'outer: loop {
+        let kind = cursor.node().kind();
+        if kind == "inline" || kind == "pipe_table_cell" {
+            let node = cursor.node();
+            let node_span = (node.start_byte(), node.end_byte());
+            let untouched = !edit_regions
+                .iter()
+                .any(|r| r.start < node_span.1 && node_span.0 < r.end);
+            // Net byte delta of the edits entirely before this node.
+            let shift: isize = edits
+                .iter()
+                .zip(edit_regions)
+                .filter(|(_, region)| region.end <= node_span.0)
+                .map(|(edit, _)| edit.new_end_byte as isize - edit.old_end_byte as isize)
+                .sum();
+            let candidate = (
+                node_span
+                    .0
+                    .checked_sub_signed(shift)
+                    .expect("edits before the node keep its base span non-negative"),
+                node_span
+                    .1
+                    .checked_sub_signed(shift)
+                    .expect("edits before the node keep its base span non-negative"),
+            );
+            let entry = if untouched
+                && old_by_span
+                    .get(&candidate)
+                    .is_some_and(|id| old.contains_key(id))
+            {
+                let (mut tree, _) = old
+                    .remove(&old_by_span[&candidate])
+                    .expect("index and map agree");
+                if shift != 0 {
+                    for edit in edits {
+                        tree.edit(edit);
+                    }
+                }
+                (tree, node_span)
+            } else {
+                let mut range = node.range();
+                let mut ranges = Vec::new();
+                if cursor.goto_first_child() {
+                    while cursor.goto_next_sibling() {
+                        if !cursor.node().is_named() {
+                            continue;
+                        }
+                        let child_range = cursor.node().range();
+                        ranges.push(tree_sitter::Range {
+                            start_byte: range.start_byte,
+                            start_point: range.start_point,
+                            end_byte: child_range.start_byte,
+                            end_point: child_range.start_point,
+                        });
+                        range.start_byte = child_range.end_byte;
+                        range.start_point = child_range.end_point;
+                    }
+                    cursor.goto_parent();
+                }
+                ranges.push(range);
+                inline_parser
+                    .set_included_ranges(&ranges)
+                    .expect("included ranges are ordered and within the body");
+                let tree = inline_parser.parse(body, None).ok_or(ParseError::NoTree)?;
+                (tree, node_span)
+            };
+            inlines.insert(node.id(), entry);
+
+            // Advance without descending into the inline node.
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'outer;
+                }
+            }
+            continue;
+        }
+        if !cursor.goto_first_child() {
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'outer;
+                }
+            }
+        }
+    }
+    Ok(inlines)
+}
+
+/// Parses a fresh inline tree for every inline node of `block`.
+fn parse_inlines(
+    block: &Tree,
+    body: &[u8],
+    inline_parser: &mut Parser,
+) -> Result<InlineMap, ParseError> {
+    // A fresh parse has nothing to reuse and no edits.
+    reuse_inlines(block, body, inline_parser, &mut HashMap::new(), &[], &[])
+}
+
+/// Builds the typed model from a parsed body: typed walk plus the
+/// byte→char conversion, spans shifted by the frontmatter length.
+pub(super) fn model_from_parts(body: &ParsedBody, text: &str, shift: usize) -> SyntaxModel {
+    let conv = CharIndex::new(text);
+    let mut nodes = Vec::new();
+    typed_block(body, body.block.root_node(), text, &conv, shift, &mut nodes);
+    SyntaxModel { nodes }
+}
+
+/// Typed walk over the block layer (emitting kinds for recognized
+/// constructs), recursing into each block node's inline tree before its
+/// named children — pre-order overall.
+fn typed_block(
+    body: &ParsedBody,
+    node: Node<'_>,
+    text: &str,
+    conv: &CharIndex,
+    shift: usize,
+    out: &mut Vec<SyntaxNode>,
+) {
+    if let Some(kind) = block_kind(node, text) {
+        out.push(typed_node(kind, node, conv, shift));
+    }
+    if let Some((inline, _)) = body.inlines.get(&node.id()) {
+        typed_inline_root(inline.root_node(), text, conv, shift, out);
+    }
+    for child in named_children(node) {
+        typed_block(body, child, text, conv, shift, out);
     }
 }
 
