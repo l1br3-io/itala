@@ -1,0 +1,10 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+
+日本語ウィキリンク [1;96m[[日本語ノート]][0m と表示付き [1;96m[[中国語ノート#見出し|表示テキスト]][0m。
+
+埋め込み [95m![[画像.png]][0m とタグ [93m#日本語タグ[0m [93m#project/進行中[0m。
+
+韓國語 wikilink [1;96m[[한국어 노트#제목]][0m too.

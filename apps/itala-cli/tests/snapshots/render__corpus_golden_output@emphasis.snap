@@ -1,0 +1,9 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+Plain paragraph with [3m*emphasis*[0m, [1m**strong**[0m, and [3m*[1m**nested both**[0m*[0m.
+
+Code spans: [2m`single`[0m, [2m``double with `tick` inside``[0m.
+
+Unicode emphasis: [3m*важно*[0m and [1m**重要**[0m.

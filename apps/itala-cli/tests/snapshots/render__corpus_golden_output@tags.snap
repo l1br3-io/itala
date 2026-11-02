@@ -1,0 +1,13 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+[1m# Heading with space is not a tag
+[0m
+Tags: [93m#inbox[0m, [93m#project/active[0m, and [93m#中文标签[0m here.
+
+Underscore [93m#tag_with_underscore[0m and dash [93m#tag-with-dash[0m.
+
+Not tags: mid#word, a#b, [2m`#in_code_span`[0m, and [94m[#in_link](https://example.com)[0m.
+
+Lone # alone is not a tag.

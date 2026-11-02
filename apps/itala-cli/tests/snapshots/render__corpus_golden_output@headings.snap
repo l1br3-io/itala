@@ -1,0 +1,25 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+[1m# Title
+[0m
+[1m## Section
+[0m
+[1m### Subsection
+[0m
+[1m#### Level four
+[0m
+[1m##### Level five
+[0m
+[1m###### Level six
+[0m
+[1mSetext One
+==========
+[0m
+[1mSetext Two
+----------
+[0m
+[2m---
+[0m
+Plain paragraph after the break.

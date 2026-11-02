@@ -1,0 +1,15 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+[1m# 中文标题 ✨
+[0m
+段落包含 [1m**粗体中文**[0m 与 [2m`代码片段`[0m，以及 emoji 🎉。
+
+- 列表項目（日本語）
+- 두 번째 항목
+
+[94m[リンク](https://example.jp/パス)[0m — 説明文。
+
+[3m> 引用ブロック：[3m*重要*[0m
+[0m

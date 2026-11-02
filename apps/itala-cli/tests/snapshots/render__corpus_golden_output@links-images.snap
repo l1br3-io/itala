@@ -1,0 +1,12 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+An [94m[inline link](https://example.com/page)[0m and a bare [94m<https://example.com/auto>[0m.
+
+A [94m[reference link][ref][0m plus a [94m[collapsed][][0m and a [94m[shortcut][0m.
+
+[92m![alt text](image.png)[0m
+
+[ref]: https://example.com/ref
+[collapsed]: https://example.com/collapsed

@@ -1,0 +1,8 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+| Head A | Head B |
+| ------ | ------ |
+| cell one | cell two |
+| [3m*em*[0m cell | [2m`code`[0m cell |

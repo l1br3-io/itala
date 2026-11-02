@@ -1,0 +1,12 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+
+[1m# After frontmatter
+[0m
+Body [1m**emphasis**[0m and [2m`code`[0m.
+
+[1m## 中文見出し
+[0m
+Plain closing paragraph.

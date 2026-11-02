@@ -1,0 +1,14 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+Plain wikilink [1;96m[[Note]][0m inside a sentence.
+
+Display form [1;96m[[Note|with display text]][0m.
+
+Anchored [1;96m[[Note#Section Title]][0m and block ref [1;96m[[Note#^block-id]][0m.
+
+Same-note anchor [1;96m[[#local anchor]][0m.
+
+Not a wikilink: [[94m[unclosed spans
+a line][0m] and bare [[]].

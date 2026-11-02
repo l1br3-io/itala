@@ -1,0 +1,18 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+
+A [94m[titled link](https://example.com/titled "The Title")[0m and an [94m[angled destination](<https://example.com/a b>)[0m.
+
+Autolinks: [94m<https://example.com/auto>[0m and [94m<mailto:someone@example.com>[0m.
+
+Absolute image [92m![logo](https://example.com/logo.png)[0m and relative [92m![alt text](image.png)[0m.
+
+Empty destination [94m[nothing]()[0m and a [94m[reference link][ref][0m.
+
+Embed with display [95m![[Note.png|caption text]][0m inline.
+
+Inside code spans none of [2m`[[NotALink]]`[0m, [2m`#notatag`[0m, or [2m`[x](https://in-code)`[0m count.
+
+[ref]: https://example.com/defined

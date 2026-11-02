@@ -9,8 +9,11 @@
 //! - `notes {create,list,show,delete}`
 //! - `history {list,show,restore}` (added in F10)
 //! - `notes move`                 (added in F12)
+//! - `doc render`                 — ANSI render of a note (added in M2 DR-3)
 
 #![forbid(unsafe_code)]
+
+mod doc;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,6 +46,11 @@ enum Commands {
     Notes {
         #[command(subcommand)]
         action: NotesAction,
+    },
+    /// Document engine operations.
+    Doc {
+        #[command(subcommand)]
+        action: doc::DocAction,
     },
     /// Version history operations.
     History {
@@ -149,6 +157,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Notes { action } => handle_notes(action).await,
+        Commands::Doc { action } => doc::handle_doc(action),
         Commands::History { action } => handle_history(action).await,
     }
 }

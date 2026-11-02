@@ -1,0 +1,11 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+[3m> Simple quote.
+[0m
+[3m> Outer quote.
+> [3m> Nested quote inside.
+[0m[0m
+[3m> Quote with [3m*emphasis*[0m and [2m`code`[0m.
+[0m

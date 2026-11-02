@@ -767,6 +767,7 @@ dependencies = [
  "bytes",
  "camino",
  "clap",
+ "insta",
  "itala-kernel",
  "itala-note",
  "itala-store-files",

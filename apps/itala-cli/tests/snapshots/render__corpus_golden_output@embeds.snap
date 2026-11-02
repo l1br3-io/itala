@@ -1,0 +1,11 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+Image embed [95m![[Note.png]][0m in text.
+
+Section embed [95m![[Note#Section]][0m.
+
+Path embed [95m![[media/video.mp4]][0m here.
+
+Not an embed: plain [1;96m[[Note.png]][0m wikilink.

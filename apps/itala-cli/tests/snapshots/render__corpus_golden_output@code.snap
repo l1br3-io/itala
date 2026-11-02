@@ -1,0 +1,17 @@
+---
+source: apps/itala-cli/tests/render.rs
+expression: stdout
+---
+[2m```rust
+fn main() {
+    println!("fenced with info");
+}
+```
+[0m
+[2m```
+no info string
+```
+[0m
+[2m    indented code block
+    second indented line
+[0m
