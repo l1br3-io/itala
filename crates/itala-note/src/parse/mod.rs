@@ -377,8 +377,16 @@ pub(super) fn reuse_inlines(
                     .remove(&old_by_span[&candidate])
                     .expect("index and map agree");
                 if shift != 0 {
-                    for edit in edits {
-                        tree.edit(edit);
+                    // Only the edits `shift` counted (entirely before this
+                    // node) may be forwarded to the reused tree. An edit
+                    // at or past the node's end never moves it — but
+                    // `Tree::edit` stretches nodes that end exactly at
+                    // the edit boundary, which a fresh parse would not
+                    // (pinned by the inline-boundary regression seed).
+                    for (edit, region) in edits.iter().zip(edit_regions) {
+                        if region.end <= node_span.0 {
+                            tree.edit(edit);
+                        }
                     }
                 }
                 (tree, node_span)
