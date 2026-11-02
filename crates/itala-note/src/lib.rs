@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 pub mod buffer;
+pub mod editor;
 pub mod frontmatter;
 pub mod links;
 pub mod model;
@@ -19,6 +20,7 @@ pub mod render;
 pub mod split;
 
 pub use buffer::{BufferError, DocBuffer, Position};
+pub use editor::{DocHandle, EditorError, EditorSurface};
 pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use links::{LinkIndex, LinkTarget};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
