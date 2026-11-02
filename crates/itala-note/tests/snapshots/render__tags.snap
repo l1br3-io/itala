@@ -1,0 +1,100 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 248
+  children:
+    - kind:
+        Heading:
+          level: 1
+      span:
+        start: 0
+        end: 34
+      children: []
+    - kind: Paragraph
+      span:
+        start: 35
+        end: 82
+      children:
+        - kind: Tag
+          span:
+            start: 41
+            end: 47
+          children: []
+        - kind:
+            Text:
+              content: ", "
+          span:
+            start: 47
+            end: 49
+          children: []
+        - kind: Tag
+          span:
+            start: 49
+            end: 64
+          children: []
+        - kind:
+            Text:
+              content: ", and "
+          span:
+            start: 64
+            end: 70
+          children: []
+        - kind: Tag
+          span:
+            start: 70
+            end: 75
+          children: []
+    - kind: Paragraph
+      span:
+        start: 83
+        end: 140
+      children:
+        - kind: Tag
+          span:
+            start: 94
+            end: 114
+          children: []
+        - kind:
+            Text:
+              content: " and dash "
+          span:
+            start: 114
+            end: 124
+          children: []
+        - kind: Tag
+          span:
+            start: 124
+            end: 138
+          children: []
+    - kind: Paragraph
+      span:
+        start: 141
+        end: 220
+      children:
+        - kind: CodeSpan
+          span:
+            start: 166
+            end: 181
+          children: []
+        - kind:
+            Text:
+              content: ", and "
+          span:
+            start: 181
+            end: 187
+          children: []
+        - kind: Link
+          span:
+            start: 187
+            end: 218
+          children: []
+    - kind: Paragraph
+      span:
+        start: 221
+        end: 248
+      children: []

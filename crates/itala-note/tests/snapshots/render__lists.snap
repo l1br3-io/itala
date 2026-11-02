@@ -1,0 +1,130 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 166
+  children:
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 0
+        end: 16
+      children:
+        - kind: Paragraph
+          span:
+            start: 2
+            end: 16
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 16
+        end: 49
+      children:
+        - kind: Paragraph
+          span:
+            start: 18
+            end: 34
+          children: []
+        - kind:
+            ListItem:
+              ordered: false
+          span:
+            start: 34
+            end: 49
+          children:
+            - kind: Paragraph
+              span:
+                start: 36
+                end: 48
+              children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 49
+        end: 63
+      children:
+        - kind: Paragraph
+          span:
+            start: 51
+            end: 63
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 63
+        end: 78
+      children:
+        - kind: Paragraph
+          span:
+            start: 65
+            end: 77
+          children: []
+    - kind:
+        ListItem:
+          ordered: true
+      span:
+        start: 78
+        end: 93
+      children:
+        - kind: Paragraph
+          span:
+            start: 81
+            end: 93
+          children: []
+    - kind:
+        ListItem:
+          ordered: true
+      span:
+        start: 93
+        end: 108
+      children:
+        - kind: Paragraph
+          span:
+            start: 96
+            end: 108
+          children: []
+    - kind:
+        ListItem:
+          ordered: true
+      span:
+        start: 108
+        end: 126
+      children:
+        - kind: Paragraph
+          span:
+            start: 111
+            end: 125
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 126
+        end: 147
+      children:
+        - kind: Paragraph
+          span:
+            start: 132
+            end: 147
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 147
+        end: 166
+      children:
+        - kind: Paragraph
+          span:
+            start: 153
+            end: 166
+          children: []

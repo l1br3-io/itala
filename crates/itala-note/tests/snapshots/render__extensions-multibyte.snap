@@ -1,0 +1,90 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 154
+  children:
+    - kind: Paragraph
+      span:
+        start: 28
+        end: 78
+      children:
+        - kind:
+            WikiLink:
+              target: 日本語ノート
+              display: ~
+              anchor: ~
+          span:
+            start: 38
+            end: 48
+          children: []
+        - kind:
+            Text:
+              content: " と表示付き "
+          span:
+            start: 48
+            end: 55
+          children: []
+        - kind:
+            WikiLink:
+              target: 中国語ノート
+              display: 表示テキスト
+              anchor: 見出し
+          span:
+            start: 55
+            end: 76
+          children: []
+    - kind: Paragraph
+      span:
+        start: 79
+        end: 121
+      children:
+        - kind:
+            Embed:
+              target: 画像.png
+          span:
+            start: 84
+            end: 95
+          children: []
+        - kind:
+            Text:
+              content: " とタグ "
+          span:
+            start: 95
+            end: 100
+          children: []
+        - kind: Tag
+          span:
+            start: 100
+            end: 106
+          children: []
+        - kind:
+            Text:
+              content: " "
+          span:
+            start: 106
+            end: 107
+          children: []
+        - kind: Tag
+          span:
+            start: 107
+            end: 119
+          children: []
+    - kind: Paragraph
+      span:
+        start: 122
+        end: 154
+      children:
+        - kind:
+            WikiLink:
+              target: 한국어 노트
+              display: ~
+              anchor: 제목
+          span:
+            start: 135
+            end: 148
+          children: []

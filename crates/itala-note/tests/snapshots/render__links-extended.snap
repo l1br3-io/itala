@@ -1,0 +1,144 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 542
+  children:
+    - kind: Paragraph
+      span:
+        start: 27
+        end: 139
+      children:
+        - kind: Link
+          span:
+            start: 29
+            end: 82
+          children: []
+        - kind:
+            Text:
+              content: " and an "
+          span:
+            start: 82
+            end: 90
+          children: []
+        - kind: Link
+          span:
+            start: 90
+            end: 137
+          children: []
+    - kind: Paragraph
+      span:
+        start: 140
+        end: 212
+      children:
+        - kind: Link
+          span:
+            start: 151
+            end: 177
+          children: []
+        - kind:
+            Text:
+              content: " and "
+          span:
+            start: 177
+            end: 182
+          children: []
+        - kind: Link
+          span:
+            start: 182
+            end: 210
+          children: []
+    - kind: Paragraph
+      span:
+        start: 213
+        end: 303
+      children:
+        - kind: Image
+          span:
+            start: 228
+            end: 265
+          children: []
+        - kind:
+            Text:
+              content: " and relative "
+          span:
+            start: 265
+            end: 279
+          children: []
+        - kind: Image
+          span:
+            start: 279
+            end: 301
+          children: []
+    - kind: Paragraph
+      span:
+        start: 304
+        end: 363
+      children:
+        - kind: Link
+          span:
+            start: 322
+            end: 333
+          children: []
+        - kind:
+            Text:
+              content: " and a "
+          span:
+            start: 333
+            end: 340
+          children: []
+        - kind: Link
+          span:
+            start: 340
+            end: 361
+          children: []
+    - kind: Paragraph
+      span:
+        start: 364
+        end: 418
+      children:
+        - kind:
+            Embed:
+              target: Note.png|caption text
+          span:
+            start: 383
+            end: 409
+          children: []
+    - kind: Paragraph
+      span:
+        start: 419
+        end: 506
+      children:
+        - kind: CodeSpan
+          span:
+            start: 445
+            end: 459
+          children: []
+        - kind:
+            Text:
+              content: ", "
+          span:
+            start: 459
+            end: 461
+          children: []
+        - kind: CodeSpan
+          span:
+            start: 461
+            end: 471
+          children: []
+        - kind:
+            Text:
+              content: ", or "
+          span:
+            start: 471
+            end: 476
+          children: []
+        - kind: CodeSpan
+          span:
+            start: 476
+            end: 498
+          children: []

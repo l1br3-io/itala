@@ -1,0 +1,60 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 152
+  children:
+    - kind: Paragraph
+      span:
+        start: 0
+        end: 35
+      children:
+        - kind:
+            Embed:
+              target: Note.png
+          span:
+            start: 12
+            end: 25
+          children: []
+    - kind: Paragraph
+      span:
+        start: 36
+        end: 69
+      children:
+        - kind:
+            Embed:
+              target: "Note#Section"
+          span:
+            start: 50
+            end: 67
+          children: []
+    - kind: Paragraph
+      span:
+        start: 70
+        end: 108
+      children:
+        - kind:
+            Embed:
+              target: media/video.mp4
+          span:
+            start: 81
+            end: 101
+          children: []
+    - kind: Paragraph
+      span:
+        start: 109
+        end: 152
+      children:
+        - kind:
+            WikiLink:
+              target: Note.png
+              display: ~
+              anchor: ~
+          span:
+            start: 129
+            end: 141
+          children: []

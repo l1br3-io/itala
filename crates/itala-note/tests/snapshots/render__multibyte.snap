@@ -1,0 +1,88 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 120
+  children:
+    - kind:
+        Heading:
+          level: 1
+      span:
+        start: 0
+        end: 9
+      children: []
+    - kind: Paragraph
+      span:
+        start: 10
+        end: 45
+      children:
+        - kind: Strong
+          span:
+            start: 15
+            end: 23
+          children: []
+        - kind:
+            Text:
+              content: " 与 "
+          span:
+            start: 23
+            end: 26
+          children: []
+        - kind: CodeSpan
+          span:
+            start: 26
+            end: 32
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 46
+        end: 58
+      children:
+        - kind: Paragraph
+          span:
+            start: 48
+            end: 58
+          children: []
+    - kind:
+        ListItem:
+          ordered: false
+      span:
+        start: 58
+        end: 69
+      children:
+        - kind: Paragraph
+          span:
+            start: 60
+            end: 68
+          children: []
+    - kind: Paragraph
+      span:
+        start: 69
+        end: 105
+      children:
+        - kind: Link
+          span:
+            start: 69
+            end: 97
+          children: []
+    - kind: BlockQuote
+      span:
+        start: 106
+        end: 120
+      children:
+        - kind: Paragraph
+          span:
+            start: 108
+            end: 120
+          children:
+            - kind: Emphasis
+              span:
+                start: 115
+                end: 119
+              children: []

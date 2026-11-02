@@ -1,0 +1,67 @@
+---
+source: crates/itala-note/tests/render.rs
+expression: tree
+---
+root:
+  kind: Document
+  span:
+    start: 0
+    end: 94
+  children:
+    - kind: BlockQuote
+      span:
+        start: 0
+        end: 16
+      children:
+        - kind: Paragraph
+          span:
+            start: 2
+            end: 16
+          children: []
+    - kind: BlockQuote
+      span:
+        start: 17
+        end: 57
+      children:
+        - kind: Paragraph
+          span:
+            start: 19
+            end: 34
+          children: []
+        - kind: BlockQuote
+          span:
+            start: 34
+            end: 57
+          children:
+            - kind: Paragraph
+              span:
+                start: 36
+                end: 57
+              children: []
+    - kind: BlockQuote
+      span:
+        start: 58
+        end: 94
+      children:
+        - kind: Paragraph
+          span:
+            start: 60
+            end: 94
+          children:
+            - kind: Emphasis
+              span:
+                start: 71
+                end: 81
+              children: []
+            - kind:
+                Text:
+                  content: " and "
+              span:
+                start: 81
+                end: 86
+              children: []
+            - kind: CodeSpan
+              span:
+                start: 86
+                end: 92
+              children: []

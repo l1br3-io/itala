@@ -15,6 +15,7 @@ pub mod links;
 pub mod model;
 pub mod note;
 pub mod parse;
+pub mod render;
 pub mod split;
 
 pub use buffer::{BufferError, DocBuffer, Position};
@@ -22,3 +23,4 @@ pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use links::{LinkIndex, LinkTarget};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
+pub use render::{RenderKind, RenderNode, RenderTree};
