@@ -1,0 +1,43 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Wiki:
+        note: 日本語ノート
+        anchor: ~
+    span:
+      start: 38
+      end: 48
+  - target:
+      Wiki:
+        note: 中国語ノート
+        anchor: 見出し
+    span:
+      start: 55
+      end: 76
+  - target:
+      Embed:
+        note: 画像.png
+        anchor: ~
+    span:
+      start: 84
+      end: 95
+  - target:
+      Tag: 日本語タグ
+    span:
+      start: 100
+      end: 106
+  - target:
+      Tag: project/進行中
+    span:
+      start: 107
+      end: 119
+  - target:
+      Wiki:
+        note: 한국어 노트
+        anchor: 제목
+    span:
+      start: 135
+      end: 148

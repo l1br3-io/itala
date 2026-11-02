@@ -1,0 +1,10 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Url: "https://example.jp/パス"
+    span:
+      start: 69
+      end: 97

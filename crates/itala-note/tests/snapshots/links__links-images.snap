@@ -1,0 +1,20 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Url: "https://example.com/page"
+    span:
+      start: 3
+      end: 42
+  - target:
+      Url: "https://example.com/auto"
+    span:
+      start: 54
+      end: 80
+  - target:
+      Url: image.png
+    span:
+      start: 147
+      end: 169

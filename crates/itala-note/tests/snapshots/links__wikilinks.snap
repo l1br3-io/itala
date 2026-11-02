@@ -1,0 +1,40 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Wiki:
+        note: Note
+        anchor: ~
+    span:
+      start: 15
+      end: 23
+  - target:
+      Wiki:
+        note: Note
+        anchor: ~
+    span:
+      start: 57
+      end: 83
+  - target:
+      Wiki:
+        note: Note
+        anchor: Section Title
+    span:
+      start: 95
+      end: 117
+  - target:
+      Wiki:
+        note: Note
+        anchor: ^block-id
+    span:
+      start: 132
+      end: 150
+  - target:
+      Wiki:
+        note: ""
+        anchor: local anchor
+    span:
+      start: 170
+      end: 187

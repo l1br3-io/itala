@@ -1,0 +1,33 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Embed:
+        note: Note.png
+        anchor: ~
+    span:
+      start: 12
+      end: 25
+  - target:
+      Embed:
+        note: Note
+        anchor: Section
+    span:
+      start: 50
+      end: 67
+  - target:
+      Embed:
+        note: media/video.mp4
+        anchor: ~
+    span:
+      start: 81
+      end: 101
+  - target:
+      Wiki:
+        note: Note.png
+        anchor: ~
+    span:
+      start: 129
+      end: 141

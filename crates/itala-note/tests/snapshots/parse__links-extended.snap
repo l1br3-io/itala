@@ -1,0 +1,79 @@
+---
+source: crates/itala-note/tests/parse.rs
+expression: model
+---
+nodes:
+  - kind: Paragraph
+    span:
+      start: 27
+      end: 139
+  - kind: Link
+    span:
+      start: 29
+      end: 82
+  - kind: Link
+    span:
+      start: 90
+      end: 137
+  - kind: Paragraph
+    span:
+      start: 140
+      end: 212
+  - kind: Link
+    span:
+      start: 151
+      end: 177
+  - kind: Link
+    span:
+      start: 182
+      end: 210
+  - kind: Paragraph
+    span:
+      start: 213
+      end: 303
+  - kind: Image
+    span:
+      start: 228
+      end: 265
+  - kind: Image
+    span:
+      start: 279
+      end: 301
+  - kind: Paragraph
+    span:
+      start: 304
+      end: 363
+  - kind: Link
+    span:
+      start: 322
+      end: 333
+  - kind: Link
+    span:
+      start: 340
+      end: 361
+  - kind: Paragraph
+    span:
+      start: 364
+      end: 418
+  - kind:
+      Embed:
+        target: Note.png|caption text
+    span:
+      start: 383
+      end: 409
+  - kind: Paragraph
+    span:
+      start: 419
+      end: 506
+  - kind: CodeSpan
+    span:
+      start: 445
+      end: 459
+  - kind: CodeSpan
+    span:
+      start: 461
+      end: 471
+  - kind: CodeSpan
+    span:
+      start: 476
+      end: 498

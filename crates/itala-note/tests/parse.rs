@@ -76,6 +76,7 @@ const FIXTURES: &[&str] = &[
     "blockquote",
     "table",
     "links-images",
+    "links-extended",
     "multibyte",
     "frontmatter",
     "wikilinks",

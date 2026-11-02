@@ -1,0 +1,42 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Url: "https://example.com/titled"
+    span:
+      start: 29
+      end: 82
+  - target:
+      Url: "https://example.com/a b"
+    span:
+      start: 90
+      end: 137
+  - target:
+      Url: "https://example.com/auto"
+    span:
+      start: 151
+      end: 177
+  - target:
+      Url: "mailto:someone@example.com"
+    span:
+      start: 182
+      end: 210
+  - target:
+      Url: "https://example.com/logo.png"
+    span:
+      start: 228
+      end: 265
+  - target:
+      Url: image.png
+    span:
+      start: 279
+      end: 301
+  - target:
+      Embed:
+        note: Note.png
+        anchor: ~
+    span:
+      start: 383
+      end: 409

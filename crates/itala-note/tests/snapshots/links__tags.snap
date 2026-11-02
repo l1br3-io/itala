@@ -1,0 +1,35 @@
+---
+source: crates/itala-note/tests/links.rs
+expression: index
+---
+entries:
+  - target:
+      Tag: inbox
+    span:
+      start: 41
+      end: 47
+  - target:
+      Tag: project/active
+    span:
+      start: 49
+      end: 64
+  - target:
+      Tag: 中文标签
+    span:
+      start: 70
+      end: 75
+  - target:
+      Tag: tag_with_underscore
+    span:
+      start: 94
+      end: 114
+  - target:
+      Tag: tag-with-dash
+    span:
+      start: 124
+      end: 138
+  - target:
+      Url: "https://example.com"
+    span:
+      start: 187
+      end: 218
