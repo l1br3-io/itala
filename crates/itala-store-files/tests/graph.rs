@@ -121,6 +121,45 @@ async fn layout_pins_one_json_file_per_note() {
 }
 
 #[tokio::test]
+async fn clear_skips_junk_subdirectories_instead_of_erroring() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = FilesGraphStore::new(into_dyn(
+        itala_vfs_fs::LocalFsVfs::new(tmp.path()).expect("local vfs"),
+    ));
+    store
+        .put(NoteId::new(), [1u8; 32], Bytes::from_static(b"x"))
+        .await
+        .expect("put");
+
+    // A junk non-empty subdirectory inside the notes dir — never a record,
+    // but `vfs.remove` cannot delete it (remove_dir on a non-empty dir).
+    let setup = itala_vfs_fs::LocalFsVfs::new(tmp.path()).expect("local vfs");
+    let junk = notes_dir()
+        .join("junk")
+        .expect("junk dir path")
+        .join("inner.txt")
+        .expect("junk file path");
+    setup
+        .write(&junk, Bytes::from_static(b"junk"))
+        .await
+        .expect("write junk");
+
+    // Records are discarded; the junk dir is left alone, not an error.
+    store
+        .clear()
+        .await
+        .expect("clear must not error on a junk subdirectory");
+    let check = itala_vfs_fs::LocalFsVfs::new(tmp.path()).expect("local vfs");
+    let entries = check.list(&notes_dir()).await.expect("list after clear");
+    assert_eq!(entries.len(), 1, "only the junk dir remains");
+    assert!(entries[0].metadata.is_dir, "the junk dir is untouched");
+    assert!(
+        store.load().await.expect("load").is_empty(),
+        "store reports empty after clear"
+    );
+}
+
+#[tokio::test]
 async fn works_over_any_vfs_backend() {
     // Vfs-only construction: the same adapter over the in-memory VFS (the
     // wasm-relevant shape) behaves identically.

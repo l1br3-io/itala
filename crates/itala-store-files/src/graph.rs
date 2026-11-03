@@ -153,6 +153,11 @@ impl DynGraphStore for FilesGraphStore {
             Err(e) => return Err(e),
         };
         for entry in entries {
+            // A directory is never a record (load skips them too); a junk
+            // dir must not abort the rebuild path.
+            if entry.metadata.is_dir {
+                continue;
+            }
             self.vfs.remove(&entry.path).await?;
         }
         Ok(())
