@@ -346,6 +346,13 @@ async fn v1_payloads_load_report_no_mentions_recompute_and_upgrade() {
     let projection = NoteProjection::decode(&talker_record.payload).expect("decode upgraded");
     assert_eq!(projection.version, PROJECTION_VERSION);
     assert_eq!(projection.mentions.len(), 1);
+    // Memory stays flat, in the store as in memory: hits are persisted,
+    // body text never is.
+    let stored_json = std::str::from_utf8(&talker_record.payload).expect("payload is json");
+    assert!(
+        !stored_json.contains("I love Mornings"),
+        "prose bytes never reach the store"
+    );
 
     // And the second query is clean: zero further I/O.
     let again = graph.mentions(mornings).await.expect("mentions again");
@@ -367,7 +374,7 @@ async fn plain_body_edit_rescans_only_the_edited_note() {
     let (mornings, _) = common::write_note(&vfs, "Mornings", "Just text.\n").await;
     let (talker, talker_path) = common::write_note(&vfs, "Talker", "Nothing yet.\n").await;
 
-    let (graph, reads, _puts) = open_counted(&vault).await;
+    let (graph, reads, puts) = open_counted(&vault).await;
     assert_eq!(reads.reads(), 2, "the initial build read every note");
     assert!(
         graph.mentions(mornings).await.expect("mentions").is_empty() && reads.reads() == 2,
@@ -388,10 +395,16 @@ async fn plain_body_edit_rescans_only_the_edited_note() {
         .await
         .expect("handle save");
     assert_eq!(reads.reads(), 3, "the save read exactly one note");
+    assert_eq!(puts.puts(), 3, "the save re-put exactly one projection");
 
     let mentions = graph.mentions(mornings).await.expect("mentions");
     assert_eq!(mentions.len(), 1, "extraction-time scan answered the query");
     assert_eq!(reads.reads(), 3, "no full re-scan for a plain body edit");
+    assert_eq!(
+        puts.puts(),
+        3,
+        "no re-put: only the edited note's hits changed"
+    );
 }
 
 #[tokio::test]
@@ -455,7 +468,7 @@ async fn burst_of_creates_costs_no_eager_scans_then_one_rescan() {
     let (mornings, _) = common::write_note(&vfs, "Mornings", "Just text.\n").await;
     common::write_note(&vfs, "Talker", "Nothing yet.\n").await;
 
-    let (graph, reads, _puts) = open_counted(&vault).await;
+    let (graph, reads, puts) = open_counted(&vault).await;
     assert_eq!(reads.reads(), 2);
 
     // Three creates through the event path: each save reads only the new
@@ -469,11 +482,13 @@ async fn burst_of_creates_costs_no_eager_scans_then_one_rescan() {
             .expect("handle create save");
     }
     assert_eq!(reads.reads(), 5, "5 notes read total: zero eager scans");
+    assert_eq!(puts.puts(), 5, "each create put only its own projection");
 
     // The next query pays exactly one re-scan over the whole vault.
     let mentions = graph.mentions(mornings).await.expect("mentions");
     assert!(mentions.is_empty());
     assert_eq!(reads.reads(), 10, "one full re-scan of 5 notes");
+    assert_eq!(puts.puts(), 10, "the re-scan re-stamps every projection");
 
     let again = graph.mentions(mornings).await.expect("mentions again");
     assert!(again.is_empty());
