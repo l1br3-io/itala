@@ -1,0 +1,160 @@
+//! `FilesGraphStore` — JSON-on-Vfs adapter for [`DynGraphStore`].
+//!
+//! Implements ADR-0004 §1/§5 for the M3 graph port: one JSON file per note
+//! at `.itala/graph/notes/<note_id>.json`, carrying the opaque projection
+//! payload plus the index-time BLAKE3 checksum. The payload is never
+//! interpreted here — the graph context owns its schema.
+//!
+//! Corruption policy: a per-note file that fails to parse is skipped with
+//! a `tracing` warning; reconcile re-derives the record later. Store-level
+//! failures (anything other than a missing file) surface as errors.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+
+use itala_kernel::graph::{DynGraphStore, StoredNoteLinks};
+use itala_kernel::vfs::DynVfs;
+use itala_kernel::vfs_types::VfsPath;
+use itala_kernel::{Error, NoteId, Result};
+
+const NOTES_DIR: &str = ".itala/graph/notes";
+
+/// Serialized per-note record file. Private: the adapter owns its encoding.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GraphRecord {
+    note_id: String,
+    checksum: [u8; 32],
+    payload: Vec<u8>,
+}
+
+impl GraphRecord {
+    fn from_stored(stored: &StoredNoteLinks) -> Self {
+        Self {
+            note_id: stored.note_id.to_string(),
+            checksum: stored.checksum,
+            payload: stored.payload.to_vec(),
+        }
+    }
+
+    fn to_stored(&self) -> Result<StoredNoteLinks> {
+        Ok(StoredNoteLinks {
+            note_id: self
+                .note_id
+                .parse()
+                .map_err(|e| Error::invalid_id(format!("note id parse: {e}")))?,
+            checksum: self.checksum,
+            payload: Bytes::from(self.payload.clone()),
+        })
+    }
+}
+
+/// File-backed `DynGraphStore` adapter.
+pub struct FilesGraphStore {
+    vfs: Box<dyn DynVfs>,
+}
+
+impl FilesGraphStore {
+    /// Creates an adapter over the given VFS. The VFS must be writeable.
+    #[must_use]
+    pub fn new(vfs: Box<dyn DynVfs>) -> Self {
+        Self { vfs }
+    }
+
+    fn record_path(note_id: NoteId) -> Result<VfsPath> {
+        VfsPath::new(NOTES_DIR)?.join(format!("{note_id}.json").as_str())
+    }
+
+    fn notes_dir() -> Result<VfsPath> {
+        VfsPath::new(NOTES_DIR)
+    }
+}
+
+#[async_trait]
+impl DynGraphStore for FilesGraphStore {
+    async fn put(&self, note_id: NoteId, checksum: [u8; 32], payload: Bytes) -> Result<()> {
+        let stored = StoredNoteLinks {
+            note_id,
+            checksum,
+            payload,
+        };
+        let raw = serde_json::to_vec(&GraphRecord::from_stored(&stored))
+            .map_err(|e| Error::config(format!("serialize graph record: {e}")))?;
+        let path = Self::record_path(note_id)?;
+        self.vfs.write(&path, Bytes::from(raw)).await
+    }
+
+    async fn remove(&self, note_id: NoteId) -> Result<()> {
+        let path = Self::record_path(note_id)?;
+        // Ok and NotFound both map to Ok: removing a never-indexed note is
+        // not an error (idempotent evict — see `GraphStore::remove`).
+        match self.vfs.remove(&path).await {
+            Ok(()) | Err(Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn load(&self) -> Result<Vec<StoredNoteLinks>> {
+        let dir = Self::notes_dir()?;
+        let entries = match self.vfs.list(&dir).await {
+            Ok(e) => e,
+            // No stored graph yet — empty store, not an error.
+            Err(Error::NotFound { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.metadata.is_dir {
+                continue;
+            }
+            let Some(name) = entry.path.file_name() else {
+                continue;
+            };
+            let Some(id_str) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let Ok(file_id) = id_str.parse::<NoteId>() else {
+                tracing::warn!(
+                    file = name,
+                    "skipping corrupt graph record: unparseable note id"
+                );
+                continue;
+            };
+            let bytes = match self.vfs.read(&entry.path).await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(file = name, error = %e, "skipping corrupt graph record: unreadable");
+                    continue;
+                }
+            };
+            match serde_json::from_slice::<GraphRecord>(&bytes) {
+                Ok(record) => match record.to_stored() {
+                    Ok(stored) if stored.note_id == file_id => out.push(stored),
+                    Ok(_) => {
+                        tracing::warn!(file = name, "skipping corrupt graph record: id mismatch");
+                    }
+                    Err(e) => {
+                        tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn clear(&self) -> Result<()> {
+        let dir = Self::notes_dir()?;
+        let entries = match self.vfs.list(&dir).await {
+            Ok(e) => e,
+            // Nothing stored yet — already clear.
+            Err(Error::NotFound { .. }) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            self.vfs.remove(&entry.path).await?;
+        }
+        Ok(())
+    }
+}
