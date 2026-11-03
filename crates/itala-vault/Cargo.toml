@@ -30,3 +30,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 itala-kernel = { workspace = true, features = ["test-support"] }
 itala-vfs-fs.workspace = true
+# Test fixtures only: the aligned move matrix runs against a real Graph.
+# Production code in this crate goes through the kernel port alone — the
+# graph context never appears in [dependencies].
+itala-graph.workspace = true

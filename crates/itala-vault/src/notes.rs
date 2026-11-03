@@ -7,6 +7,7 @@
 use bytes::Bytes;
 
 use itala_kernel::events::KernelEvent;
+use itala_kernel::link_lookup::LinkOccurrence;
 use itala_kernel::vfs_types::DirEntry;
 use itala_kernel::{Error, HistoryId, NoteId, Result};
 use itala_note::links::{LinkIndex, LinkTarget};
@@ -166,6 +167,67 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(byte, _)| byte)
 }
 
+/// Splices each char-span occurrence down to the byte level, replacing
+/// every occurrence's target part with `new_target` (see
+/// [`retarget_construct`]). Spans must be sorted and disjoint — the index
+/// guarantees both. A span that no longer slices cleanly (impossible for
+/// index-sourced spans over their own text) leaves that construct
+/// untouched.
+fn splice_occurrences(text: &str, spans: &[(usize, usize)], new_target: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for &(start, end) in spans {
+        let start = char_to_byte(text, start);
+        let end = char_to_byte(text, end);
+        let Some(updated) = text
+            .get(start..end)
+            .and_then(|construct| retarget_construct(construct, new_target))
+        else {
+            continue;
+        };
+        out.push_str(&text[cursor..start]);
+        out.push_str(&updated);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Replaces the target part of one `[[…]]` / `![[…]]` construct with
+/// `new_target`, preserving everything from the first `#` or `|` onward
+/// verbatim — heading/block anchors and display text, padding included —
+/// plus the embed `!`. `None` when the construct is not wiki-shaped.
+fn retarget_construct(construct: &str, new_target: &str) -> Option<String> {
+    let (bang, rest) = construct
+        .strip_prefix('!')
+        .map_or(("", construct), |rest| ("!", rest));
+    let inner = rest.strip_prefix("[[")?.strip_suffix("]]")?;
+    let suffix_at = inner
+        .char_indices()
+        .find_map(|(at, ch)| (ch == '#' || ch == '|').then_some(at));
+    let mut out = String::with_capacity(construct.len() + new_target.len());
+    out.push_str(bang);
+    out.push_str("[[");
+    out.push_str(new_target);
+    if let Some(at) = suffix_at {
+        out.push_str(&inner[at..]);
+    }
+    out.push_str("]]");
+    Some(out)
+}
+
+/// The destination's filename stem (extension stripped) — the emission
+/// fallback when the new slug is ambiguous. ULID-unique for convention
+/// filenames, so it resolves through the stem layer.
+fn move_stem(path: &itala_kernel::vfs_types::VfsPath) -> SmolStr {
+    let name = path.file_name().unwrap_or("untitled");
+    let stem = name
+        .strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".markdown"))
+        .unwrap_or(name);
+    SmolStr::from(stem)
+}
+
 impl Vault {
     /// Creates a new note in `Notes/`, persisting it to the VFS.
     ///
@@ -283,13 +345,18 @@ impl Vault {
         Ok(())
     }
 
-    /// Moves a note to a new path, rewriting any `[[wiki-link]]` referring
-    /// to the note's old slug so it points at the new slug.
+    /// Moves a note to a new path, rewriting the links that resolve to it.
     ///
-    /// For M1 (AD-2 in the M1 plan): the rewrite is a naive scan — every
-    /// other note is read, scanned for `[[<old-slug>…]]`, and rewritten
-    /// in-place. The graph context (M3) will replace this with an indexed
-    /// lookup.
+    /// Move rewriting is resolution alignment, not string matching: with a
+    /// [`LinkOccurrenceLookup`](itala_kernel::link_lookup::LinkOccurrenceLookup)
+    /// injected (the production CLI always injects the graph index), a
+    /// link is rewritten iff it currently resolves to the moved note —
+    /// through any resolution layer — and it is rewritten to the new slug
+    /// (or the new filename stem when that slug is ambiguous) so it keeps
+    /// resolving; anchors, display text, and embed `!` markers are
+    /// preserved. Without a lookup the M1 exact-slug scan applies
+    /// (standalone vaults; the known divergences are pinned in
+    /// `tests/move_aligned.rs`).
     ///
     /// # Errors
     /// [`Error::NotFound`] if `from` does not exist; VFS errors propagate.
@@ -298,14 +365,15 @@ impl Vault {
         from: &itala_kernel::vfs_types::VfsPath,
         to: &itala_kernel::vfs_types::VfsPath,
     ) -> Result<MoveReport> {
-        // Parse the old slug from the filename: `<slug>-<ulid>.md` → `<slug>`.
+        // Parse the old slug from the filename: `<slug>-<ulid>.md` →
+        // `<slug>` (the fallback rewrite key; the aligned path keys on
+        // resolution, not on the old slug).
         let from_slug = slug_from_path(from)
             .ok_or_else(|| Error::invalid_id(format!("cannot derive slug from {from}")))?;
-        let to_slug = slug_from_path(to).unwrap_or_else(|| {
-            // If the destination filename lacks the convention, fall back to
-            // the file-stem minus any ULID-like suffix.
-            SmolStr::from(to.file_name().unwrap_or("untitled"))
-        });
+
+        // The index's pre-move verdict — who resolves to `from` right now —
+        // is taken before the rename: the edge map keys by the old path.
+        let indexed = self.link_lookup().map(|lookup| lookup.occurrences_of(from));
 
         // 1. VFS rename (creates parent dirs as needed by Vfs::write contract).
         //    We read+write+remove because Vfs::rename semantics for cross-dir
@@ -314,23 +382,11 @@ impl Vault {
         self.vfs().write(to, bytes).await?;
         self.vfs().remove(from).await?;
 
-        // 2. Rewrite links in every other note.
-        let mut rewritten = Vec::new();
-        let all = self.list_notes().await?;
-        for meta in all {
-            if meta.path == *to {
-                continue;
-            }
-            let note_bytes = self.vfs().read(&meta.path).await?;
-            let Ok(text) = std::str::from_utf8(&note_bytes) else {
-                continue;
-            };
-            let updated = rewrite_links(text, &from_slug, &to_slug);
-            if updated != text {
-                self.vfs().write(&meta.path, Bytes::from(updated)).await?;
-                rewritten.push(meta.path);
-            }
-        }
+        // 2. Rewrite the links the index named (aligned), or scan (M1).
+        let rewritten = match indexed {
+            Some(occurrences) => self.rewrite_aligned(from, to, &occurrences).await?,
+            None => self.rewrite_by_scan(to, &from_slug).await?,
+        };
 
         // 3. Publish NoteRenamed if we can recover an id.
         if let Ok(id_from) = note_id_from_path(from)
@@ -347,6 +403,108 @@ impl Vault {
             moved_to: to.clone(),
             rewritten,
         })
+    }
+
+    /// The injected-index rewrite: splices the pre-move occurrences with
+    /// the aligned emission rule. The moved note's own occurrences (its
+    /// self-links) are served at `to`, where the file now lives.
+    async fn rewrite_aligned(
+        &self,
+        from: &itala_kernel::vfs_types::VfsPath,
+        to: &itala_kernel::vfs_types::VfsPath,
+        occurrences: &[LinkOccurrence],
+    ) -> Result<Vec<itala_kernel::vfs_types::VfsPath>> {
+        // Group occurrences by the file that holds them post-move; the
+        // sorted map keeps rewritten paths deterministic.
+        let mut by_source: std::collections::BTreeMap<
+            itala_kernel::vfs_types::VfsPath,
+            Vec<(usize, usize)>,
+        > = std::collections::BTreeMap::new();
+        for occurrence in occurrences {
+            let path = if occurrence.path == *from {
+                to.clone()
+            } else {
+                occurrence.path.clone()
+            };
+            by_source
+                .entry(path)
+                .or_default()
+                .push((occurrence.start, occurrence.end));
+        }
+        if by_source.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let new_target = self.aligned_move_target(to).await?;
+        let mut rewritten = Vec::new();
+        for (path, mut spans) in by_source {
+            let note_bytes = self.vfs().read(&path).await?;
+            let Ok(text) = std::str::from_utf8(&note_bytes) else {
+                continue; // junk bytes, not a rewrite failure
+            };
+            spans.sort_unstable();
+            let updated = splice_occurrences(text, &spans, &new_target);
+            if updated != text {
+                self.vfs().write(&path, Bytes::from(updated)).await?;
+                rewritten.push(path);
+            }
+        }
+        Ok(rewritten)
+    }
+
+    /// The emission target for an aligned move to `to`: the new slug when
+    /// exactly one note (the moved one) carries it post-move — a bare
+    /// `[[slug]]` then resolves through the slug layer, and convention
+    /// stems always contain the ULID, so the path/stem layers cannot
+    /// intercept — else the destination's filename stem (ULID-unique,
+    /// resolving through the stem layer). A metadata walk only; no note
+    /// bodies are read.
+    async fn aligned_move_target(&self, to: &itala_kernel::vfs_types::VfsPath) -> Result<SmolStr> {
+        let Some(new_slug) = slug_from_path(to) else {
+            return Ok(move_stem(to));
+        };
+        let sharers = self
+            .list_notes()
+            .await?
+            .iter()
+            .filter(|meta| slug_from_path(&meta.path).as_deref() == Some(new_slug.as_ref()))
+            .count();
+        Ok(if sharers == 1 {
+            new_slug
+        } else {
+            move_stem(to)
+        })
+    }
+
+    /// The M1 fallback: exact-slug scan over every note (standalone
+    /// vaults — no injected index). Semantics preserved verbatim.
+    async fn rewrite_by_scan(
+        &self,
+        to: &itala_kernel::vfs_types::VfsPath,
+        from_slug: &SmolStr,
+    ) -> Result<Vec<itala_kernel::vfs_types::VfsPath>> {
+        let to_slug = slug_from_path(to).unwrap_or_else(|| {
+            // If the destination filename lacks the convention, fall back to
+            // the file-stem minus any ULID-like suffix.
+            SmolStr::from(to.file_name().unwrap_or("untitled"))
+        });
+        let mut rewritten = Vec::new();
+        let all = self.list_notes().await?;
+        for meta in all {
+            if meta.path == *to {
+                continue;
+            }
+            let note_bytes = self.vfs().read(&meta.path).await?;
+            let Ok(text) = std::str::from_utf8(&note_bytes) else {
+                continue;
+            };
+            let updated = rewrite_links(text, from_slug, &to_slug);
+            if updated != text {
+                self.vfs().write(&meta.path, Bytes::from(updated)).await?;
+                rewritten.push(meta.path);
+            }
+        }
+        Ok(rewritten)
     }
 
     /// Lists history entries for a note, newest-first.

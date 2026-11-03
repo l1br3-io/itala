@@ -14,6 +14,7 @@ use bytes::Bytes;
 use itala_kernel::bus::EventBus;
 use itala_kernel::events::KernelEvent;
 use itala_kernel::history::DynHistoryStore;
+use itala_kernel::link_lookup::LinkOccurrenceLookup;
 use itala_kernel::vfs::DynVfs;
 use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::{Error, Result, VaultId};
@@ -26,12 +27,15 @@ const CONFIG_PATH: &str = ".itala/config.toml";
 /// An open handle to an Itala vault.
 ///
 /// Carries the vault's [`VaultId`], the [`DynVfs`] it reads/writes through,
-/// an optional [`DynHistoryStore`] for snapshot-on-save history, and an
-/// [`EventBus`] for publishing context-broadcast events.
+/// an optional [`DynHistoryStore`] for snapshot-on-save history, an
+/// optional [`LinkOccurrenceLookup`] (the graph index) serving
+/// resolver-aligned move rewrites, and an [`EventBus`] for publishing
+/// context-broadcast events.
 pub struct Vault {
     id: VaultId,
     vfs: Box<dyn DynVfs>,
     history: Option<Box<dyn DynHistoryStore>>,
+    link_lookup: Option<Box<dyn LinkOccurrenceLookup>>,
     bus: EventBus,
 }
 
@@ -102,6 +106,7 @@ impl Vault {
             id,
             vfs,
             history: None,
+            link_lookup: None,
             bus,
         };
         vault.bus.publish(KernelEvent::VaultOpened { id });
@@ -122,6 +127,24 @@ impl Vault {
     #[must_use]
     pub fn history_store(&self) -> Option<&dyn DynHistoryStore> {
         self.history.as_deref()
+    }
+
+    /// Attaches a link-occurrence lookup (the graph index). Subsequent
+    /// [`move_note`](crate::Vault::move_note) calls rewrite through it —
+    /// resolver-aligned semantics: the rewrite set is exactly the links
+    /// currently resolving to the moved note. Without a lookup the vault
+    /// keeps its M1 standalone exact-slug scan. Returns the previous
+    /// lookup, if any.
+    pub fn set_link_lookup(
+        &mut self,
+        lookup: Box<dyn LinkOccurrenceLookup>,
+    ) -> Option<Box<dyn LinkOccurrenceLookup>> {
+        self.link_lookup.replace(lookup)
+    }
+
+    /// The attached link-occurrence lookup, if any.
+    pub(crate) fn link_lookup(&self) -> Option<&dyn LinkOccurrenceLookup> {
+        self.link_lookup.as_deref()
     }
 
     /// Returns the vault's stable identifier.
