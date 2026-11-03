@@ -914,6 +914,7 @@ dependencies = [
  "bytes",
  "camino",
  "futures",
+ "itala-graph",
  "itala-kernel",
  "itala-note",
  "itala-vfs-fs",

@@ -222,3 +222,127 @@ async fn without_a_lookup_the_fallback_scan_stays_m1() {
         format!("Slug [[tuesday]] and path [[Notes/{alpha_file}]].\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Divergence pins (GM-3): where alignment deliberately differs from M1.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn heading_anchor_rewrites() {
+    // The named M1 divergence: M1's scanner kept the anchor glued to the
+    // match key, so [[alpha#head]] never matched a rename of `alpha`.
+    // Resolution is note-level, so alignment includes it — and the anchor
+    // rides along.
+    let f = indexed_vault().await;
+    let (_alpha, alpha_path) = write_note(&f.vault, "Alpha", "the target\n").await;
+    let (_referrer, referrer_path) =
+        write_note(&f.vault, "Referrer", "See [[alpha#head]].\n").await;
+    f.reindex().await;
+
+    f.vault
+        .move_note(&alpha_path, &dest_path("tuesday"))
+        .await
+        .unwrap();
+    assert_eq!(f.body_of(&referrer_path).await, "See [[tuesday#head]].\n");
+}
+
+#[tokio::test]
+async fn pure_move_slug_link_untouched() {
+    // The other named divergence pin: same filename, one folder deeper.
+    // The slug-layer link still resolves, and the emitted new slug is that
+    // same slug — so the splice is an identity and the file is never
+    // written. Path/stem links rewrite to the new slug, exactly as the
+    // aligned matrix specifies.
+    let f = indexed_vault().await;
+    let (_alpha, alpha_path) = write_note(&f.vault, "Alpha", "the target\n").await;
+    let alpha_stem = stem_of(&alpha_path);
+    let (_referrer, referrer_path) = write_note(
+        &f.vault,
+        "Referrer",
+        &format!(
+            "Slug [[alpha]], stem [[{alpha_stem}]], path [[{}]].\n",
+            alpha_path.as_str()
+        ),
+    )
+    .await;
+    f.reindex().await;
+
+    let dest = VfsPath::new(format!("Notes/sub/{}", alpha_path.file_name().unwrap())).unwrap();
+    let report = f.vault.move_note(&alpha_path, &dest).await.unwrap();
+    assert_eq!(report.rewritten, vec![referrer_path.clone()]);
+    assert_eq!(
+        f.body_of(&referrer_path).await,
+        "Slug [[alpha]], stem [[alpha]], path [[alpha]].\n"
+    );
+}
+
+#[tokio::test]
+async fn moved_note_self_links_rewrite_at_the_destination() {
+    // M1's scan skipped the moved note entirely; the resolve set includes
+    // the note's own self-links, served at `to` once the file lands there.
+    let f = indexed_vault().await;
+    let (_alpha, alpha_path) = write_note(&f.vault, "Alpha", "Self [[alpha]] loop.\n").await;
+    f.reindex().await;
+
+    let dest = dest_path("tuesday");
+    let report = f.vault.move_note(&alpha_path, &dest).await.unwrap();
+    assert_eq!(report.rewritten, vec![dest.clone()]);
+    assert_eq!(f.body_of(&dest).await, "Self [[tuesday]] loop.\n");
+}
+
+#[tokio::test]
+async fn emoji_and_cjk_links_rewrite_byte_exact_at_depth() {
+    // Four-byte emoji before, between, and after every construct, with a
+    // block anchor and an emoji-bearing display part: each splice must
+    // land on a char boundary and everything outside the targets stays
+    // byte-exact.
+    let f = indexed_vault().await;
+    let (_alpha, alpha_path) = write_note(&f.vault, "Alpha", "the target\n").await;
+    let (_referrer, referrer_path) = write_note(
+        &f.vault,
+        "Referrer",
+        "🎉開始 [[alpha#^blk]] 中文 ![[alpha|✨展示✨]] 中間 [[alpha]] 結尾🎊\n",
+    )
+    .await;
+    f.reindex().await;
+
+    f.vault
+        .move_note(&alpha_path, &dest_path("tuesday"))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.body_of(&referrer_path).await,
+        "🎉開始 [[tuesday#^blk]] 中文 ![[tuesday|✨展示✨]] 中間 [[tuesday]] 結尾🎊\n"
+    );
+}
+
+#[tokio::test]
+async fn post_move_reconcile_picks_up_rewritten_files() {
+    // The ordering contract: move_note rewrites files and publishes
+    // NoteRenamed; the graph's next reconcile (its event handler, or a
+    // later open) re-derives the rewritten notes via the mtime fast path —
+    // no ordering coupling. The graph-index event suite covers the
+    // NoteRenamed flow itself; this pins the vault↔index round trip.
+    let f = indexed_vault().await;
+    let (_alpha, alpha_path) = write_note(&f.vault, "Alpha", "the target\n").await;
+    let (_referrer, referrer_path) = write_note(&f.vault, "Referrer", "See [[alpha]].\n").await;
+    f.reindex().await;
+
+    let dest = dest_path("tuesday");
+    f.vault.move_note(&alpha_path, &dest).await.unwrap();
+    f.reindex().await;
+
+    assert!(
+        f.graph.occurrences_of(&alpha_path).is_empty(),
+        "the old path resolves nothing after the move"
+    );
+    let occurrences = f.graph.occurrences_of(&dest);
+    assert_eq!(occurrences.len(), 1);
+    assert_eq!(occurrences[0].path, referrer_path);
+    // The re-derived span slices back to the rewritten construct.
+    let body = f.body_of(&referrer_path).await;
+    assert_eq!(
+        &body[occurrences[0].start..occurrences[0].end],
+        "[[tuesday]]"
+    );
+}
