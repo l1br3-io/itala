@@ -351,3 +351,163 @@ fn empty_vault_queries_print_placeholders() {
             .stdout(predicates::str::starts_with("(no "));
     }
 }
+
+// --- GC-3: aligned moves, idempotence, sanitization --------------------
+
+#[test]
+fn cli_move_rewrites_backlinks_with_new_slug() {
+    let s = seed();
+    let dest = format!("Notes/beta-moved-{}.md", itala_kernel::VaultId::new());
+    cli()
+        .arg("notes")
+        .arg("move")
+        .arg("--vault")
+        .arg(s.dir.path())
+        .arg(&s.beta)
+        .arg(&dest)
+        .assert()
+        .success()
+        // Alpha links beta twice (wikilink + embed) — one rewritten note.
+        .stdout(predicates::str::contains("rewrote 1 note(s)"));
+    let alpha_text =
+        std::fs::read_to_string(s.dir.path().join(&s.alpha)).expect("alpha survives the move");
+    assert!(
+        alpha_text.contains("[[beta-moved]]"),
+        "slug-form rewrite missing: {alpha_text}"
+    );
+    assert!(
+        alpha_text.contains("![[beta-moved]]"),
+        "embed rewrite missing: {alpha_text}"
+    );
+    assert!(
+        !alpha_text.contains("[[beta]]") && !alpha_text.contains("![[beta]]"),
+        "old links left behind: {alpha_text}"
+    );
+    // The graph answers over the moved world: backlinks now come from the
+    // new slug form.
+    cli()
+        .arg("graph")
+        .arg("backlinks")
+        .arg("--vault")
+        .arg(s.dir.path())
+        .arg(&dest)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(format!(
+            "{}: [[beta-moved]]",
+            s.alpha
+        )));
+}
+
+/// Captures every read command's stdout concatenated, in a fixed order.
+fn snapshot_reads(s: &Seeded) -> String {
+    let cases: [(&str, Option<&str>); 7] = [
+        ("backlinks", Some(&s.beta)),
+        ("links", Some(&s.alpha)),
+        ("links", Some(&s.diary)),
+        ("mentions", Some(&s.alpha)),
+        ("unresolved", None),
+        ("orphans", None),
+        ("stats", None),
+    ];
+    let mut out = String::new();
+    for (sub, note) in cases {
+        let mut cmd = cli();
+        cmd.arg("graph").arg(sub).arg("--vault").arg(s.dir.path());
+        if let Some(note) = note {
+            cmd.arg(note);
+        }
+        let bytes = cmd.assert().success().get_output().stdout.clone();
+        out.push_str(&String::from_utf8(bytes).expect("graph output is UTF-8"));
+    }
+    out
+}
+
+#[test]
+fn rebuild_is_idempotent_across_read_commands() {
+    let s = seed();
+    let before = snapshot_reads(&s);
+    for _ in 0..2 {
+        cli()
+            .arg("graph")
+            .arg("rebuild")
+            .arg("--vault")
+            .arg(s.dir.path())
+            .assert()
+            .success();
+    }
+    let after = snapshot_reads(&s);
+    assert_eq!(before, after, "rebuild changed command output");
+}
+
+#[test]
+fn terminal_control_bytes_never_reach_graph_output() {
+    let s = seed();
+    // The display part rides inside the span (backlink snippet path); the
+    // ESC-laced target rides the unresolved/links path.
+    let sneaky = create_note(
+        &s.dir,
+        "Sneaky",
+        "See [[beta|safe \u{1b}]52;c;pwned\u{7} display]] and [[be\u{1b}[31mta]].\n",
+    );
+    let outputs = [
+        {
+            let bytes = cli()
+                .arg("graph")
+                .arg("backlinks")
+                .arg("--vault")
+                .arg(s.dir.path())
+                .arg(&s.beta)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+            String::from_utf8(bytes).expect("backlinks output is UTF-8")
+        },
+        {
+            let bytes = cli()
+                .arg("graph")
+                .arg("links")
+                .arg("--vault")
+                .arg(s.dir.path())
+                .arg(&sneaky)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+            String::from_utf8(bytes).expect("links output is UTF-8")
+        },
+        {
+            let bytes = cli()
+                .arg("graph")
+                .arg("unresolved")
+                .arg("--vault")
+                .arg(s.dir.path())
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+            String::from_utf8(bytes).expect("unresolved output is UTF-8")
+        },
+    ];
+    for (i, out) in outputs.iter().enumerate() {
+        assert!(
+            !out.contains('\u{1b}'),
+            "escape byte reached output {i}:\n{out:?}"
+        );
+    }
+    // The sanitized text is still readable, not swallowed whole.
+    assert!(
+        outputs[0].contains(&format!("{sneaky}: [[beta|safe ")),
+        "sanitized backlink snippet missing:\n{}",
+        outputs[0]
+    );
+    assert!(
+        outputs[2].contains(&format!("{sneaky}: [[be")),
+        "sanitized unresolved target missing:\n{}",
+        outputs[2]
+    );
+}
