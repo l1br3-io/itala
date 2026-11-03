@@ -17,11 +17,13 @@ mod doc;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
 
+use itala_kernel::link_lookup::{LinkOccurrence, LinkOccurrenceLookup};
 use itala_kernel::vfs::into_dyn;
 use itala_kernel::vfs_types::VfsPath;
 use itala_vault::Vault;
@@ -357,7 +359,9 @@ async fn open_vault(root: &Path) -> Result<Box<Vault>> {
 }
 
 /// Opens a vault and attaches a [`itala_store_files::FilesHistoryStore`] over
-/// its VFS.
+/// its VFS, plus the reconciled link graph injected as the vault's
+/// `LinkOccurrenceLookup` (M3 GC-1) — every CLI path that opens through
+/// this helper gets resolver-aligned move rewrites.
 async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
     use std::sync::OnceLock;
     // The history adapter needs its own VFS handle to the same root, since
@@ -372,8 +376,68 @@ async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
     let history: Box<dyn itala_kernel::history::DynHistoryStore> =
         Box::new(itala_store_files::FilesHistoryStore::new(vfs_for_history));
     v.set_history(history);
+    let graph = open_graph(&abs).await?;
+    v.set_link_lookup(Box::new(SharedGraph(Arc::clone(&graph))));
     let _ = OnceLock::<()>::new(); // anchor for future global state
     Ok(Box::new(v))
+}
+
+/// The only M3 graph backend (`[storage.graph] backend`, ADR-0004 §4).
+const FILES_BACKEND: &str = "files";
+
+/// Reads the graph storage backend from `[storage.graph]` in
+/// `.itala/config.toml`. A missing file or section selects the default
+/// `"files"`; the reserved-but-unimplemented `"sqlite"` and any unknown
+/// value are typed errors naming the available backend.
+fn select_graph_backend(root: &camino::Utf8Path) -> Result<&'static str> {
+    let cfg = root.join(".itala").join("config.toml");
+    let text = match std::fs::read_to_string(&cfg) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FILES_BACKEND),
+        Err(e) => return Err(anyhow!("reading {cfg}: {e}")),
+    };
+    let table = toml::from_str::<toml::Table>(&text).with_context(|| format!("parsing {cfg}"))?;
+    let backend = table
+        .get("storage")
+        .and_then(|storage| storage.get("graph"))
+        .and_then(|graph| graph.get("backend"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or(FILES_BACKEND);
+    match backend {
+        FILES_BACKEND => Ok(FILES_BACKEND),
+        "sqlite" => Err(anyhow!(
+            "the \"sqlite\" graph backend is reserved for a future adapter; \
+             the available backend is \"{FILES_BACKEND}\""
+        )),
+        other => Err(anyhow!(
+            "unknown graph backend \"{other}\"; the available backend is \"{FILES_BACKEND}\""
+        )),
+    }
+}
+
+/// Opens the vault's link graph: backend from config (only `"files"` in
+/// M3), a third VFS handle for the store, and one reconcile-on-open pass.
+async fn open_graph(root: &camino::Utf8Path) -> Result<Arc<itala_graph::Graph>> {
+    let backend = select_graph_backend(root)?;
+    debug_assert_eq!(backend, FILES_BACKEND); // the only selectable backend
+    // `FilesGraphStore` implements the dyn port directly (async I/O inside).
+    let store: Arc<dyn itala_kernel::graph::DynGraphStore> =
+        Arc::new(itala_store_files::FilesGraphStore::new(open_vfs(root)?));
+    let graph = itala_graph::Graph::open(open_vfs(root)?, store)
+        .await
+        .with_context(|| format!("opening graph index at {root}"))?;
+    Ok(Arc::new(graph))
+}
+
+/// A shared graph handle boxed as the vault's link lookup: the vault owns
+/// the injection while the session keeps its own `Arc` for queries (the
+/// GM-2 injection pattern).
+struct SharedGraph(Arc<itala_graph::Graph>);
+
+impl LinkOccurrenceLookup for SharedGraph {
+    fn occurrences_of(&self, note_path: &VfsPath) -> Vec<LinkOccurrence> {
+        self.0.occurrences_of(note_path)
+    }
 }
 
 async fn read_stdin_to_string() -> Result<String> {

@@ -17,6 +17,7 @@ workspace = true
 itala-kernel.workspace = true
 itala-vault.workspace = true
 itala-note.workspace = true
+itala-graph.workspace = true
 itala-store-files.workspace = true
 itala-vfs-fs.workspace = true
 clap.workspace = true
@@ -24,6 +25,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "
 anyhow.workspace = true
 camino.workspace = true
 bytes.workspace = true
+toml.workspace = true
 tracing.workspace = true
 time.workspace = true
 

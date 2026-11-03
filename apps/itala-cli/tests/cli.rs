@@ -305,3 +305,77 @@ fn snapshot_and_restore_round_trip() {
         .success()
         .stdout(predicates::str::contains("v1 body"));
 }
+
+// --- graph backend selection (GC-1) ------------------------------------
+
+/// Writes a `[storage.graph]` section into the vault's config.
+fn set_graph_backend(vault: &TempDir, backend: &str) {
+    let cfg = vault.path().join(".itala").join("config.toml");
+    std::fs::write(&cfg, format!("[storage.graph]\nbackend = \"{backend}\"\n"))
+        .expect("write config");
+}
+
+#[test]
+fn default_backend_populates_graph_store() {
+    let tmp = fresh_vault();
+    cli()
+        .arg("notes")
+        .arg("create")
+        .arg("--vault")
+        .arg(tmp.path())
+        .arg("--body")
+        .arg("links to [[Nothing Yet]]")
+        .arg("Seeded")
+        .assert()
+        .success();
+    // A second command through the open helper reconciles from the store
+    // the first invocation wrote.
+    cli()
+        .arg("notes")
+        .arg("list")
+        .arg("--vault")
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let notes = tmp.path().join(".itala").join("graph").join("notes");
+    let records = std::fs::read_dir(&notes)
+        .unwrap_or_else(|e| panic!("graph store dir {notes:?} readable: {e}"));
+    assert!(
+        records.count() >= 1,
+        "files backend should have persisted a projection under {notes:?}"
+    );
+}
+
+#[test]
+fn unknown_graph_backend_names_files_as_available() {
+    let tmp = fresh_vault();
+    set_graph_backend(&tmp, "postgres");
+    cli()
+        .arg("notes")
+        .arg("list")
+        .arg("--vault")
+        .arg(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "unknown graph backend \"postgres\"",
+        ))
+        .stderr(predicates::str::contains("\"files\""));
+}
+
+#[test]
+fn reserved_sqlite_backend_names_files_as_available() {
+    let tmp = fresh_vault();
+    set_graph_backend(&tmp, "sqlite");
+    cli()
+        .arg("notes")
+        .arg("list")
+        .arg("--vault")
+        .arg(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "\"sqlite\" graph backend is reserved for a future adapter",
+        ))
+        .stderr(predicates::str::contains("\"files\""));
+}

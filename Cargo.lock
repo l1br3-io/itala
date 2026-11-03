@@ -768,6 +768,7 @@ dependencies = [
  "camino",
  "clap",
  "insta",
+ "itala-graph",
  "itala-kernel",
  "itala-note",
  "itala-store-files",
@@ -777,6 +778,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "toml",
  "tracing",
 ]
 
