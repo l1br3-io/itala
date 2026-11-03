@@ -48,6 +48,38 @@ impl GraphRecord {
     }
 }
 
+/// Parses one record-file body into a [`StoredNoteLinks`].
+///
+/// `None` means the file is not a healthy record: unparseable id, corrupt
+/// JSON, or a body/filename id mismatch. Each case warns and lets `load`
+/// skip the file — reconcile re-derives it later.
+fn parse_record(id_str: &str, name: &str, bytes: &Bytes) -> Option<StoredNoteLinks> {
+    let Ok(file_id) = id_str.parse::<NoteId>() else {
+        tracing::warn!(
+            file = name,
+            "skipping corrupt graph record: unparseable note id"
+        );
+        return None;
+    };
+    match serde_json::from_slice::<GraphRecord>(bytes) {
+        Ok(record) => match record.to_stored() {
+            Ok(stored) if stored.note_id == file_id => Some(stored),
+            Ok(_) => {
+                tracing::warn!(file = name, "skipping corrupt graph record: id mismatch");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
+            None
+        }
+    }
+}
+
 /// File-backed `DynGraphStore` adapter.
 pub struct FilesGraphStore {
     vfs: Box<dyn DynVfs>,
@@ -109,36 +141,24 @@ impl DynGraphStore for FilesGraphStore {
             let Some(name) = entry.path.file_name() else {
                 continue;
             };
+            // Cheap filter before the read: only `<note_id>.json` files are
+            // record candidates.
             let Some(id_str) = name.strip_suffix(".json") else {
-                continue;
-            };
-            let Ok(file_id) = id_str.parse::<NoteId>() else {
-                tracing::warn!(
-                    file = name,
-                    "skipping corrupt graph record: unparseable note id"
-                );
                 continue;
             };
             let bytes = match self.vfs.read(&entry.path).await {
                 Ok(b) => b,
                 Err(e) => {
-                    tracing::warn!(file = name, error = %e, "skipping corrupt graph record: unreadable");
+                    tracing::warn!(
+                        file = name,
+                        error = %e,
+                        "skipping corrupt graph record: unreadable"
+                    );
                     continue;
                 }
             };
-            match serde_json::from_slice::<GraphRecord>(&bytes) {
-                Ok(record) => match record.to_stored() {
-                    Ok(stored) if stored.note_id == file_id => out.push(stored),
-                    Ok(_) => {
-                        tracing::warn!(file = name, "skipping corrupt graph record: id mismatch");
-                    }
-                    Err(e) => {
-                        tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(file = name, error = %e, "skipping corrupt graph record");
-                }
+            if let Some(stored) = parse_record(id_str, name, &bytes) {
+                out.push(stored);
             }
         }
         Ok(out)
