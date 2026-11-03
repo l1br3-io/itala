@@ -5,7 +5,7 @@
 
 ## Status
 
-Itala is **greenfield with M0 and M1 landed**: the `itala-kernel` (shared types, event bus, VFS port, config registry, capability policy, manifest model, durable `Kernel`, **history port**), `itala-plugin-api` (experimental `Plugin`/`PluginContext` contract), `itala-plugin-host` (discovery, loading, panic-contained lifecycle calls, capability checks + audit), `itala-vfs-fs` (local-filesystem adapter with file watching), **`itala-note`** (note data model, frontmatter parser), **`itala-vault`** (vault lifecycle, note CRUD, link rewriting, history integration), and **`itala-store-files`** (JSON-on-Vfs derived-state adapter, ADR-0004 §3) are implemented and verified end-to-end through the M1 integration suite. The first shell — **`apps/itala-cli`** (clap+tokio, MVP-α) — is wired through every port. Bounded contexts still to land: the M2 document engine, `itala-graph` (M3), and search adapters (M4). CRDT evaluation is deferred until synchronization or collaboration requires it. This document remains the blueprint code is built and reviewed against; sections describing unbuilt parts are marked *(target)*. As code lands, this doc is updated to reflect *what is* rather than only *what is intended*. Phasing lives in the [roadmap](./ROADMAP.md); this doc is deliberately phasing-agnostic.
+Itala is **greenfield with M0 through M3 landed**: the `itala-kernel` (shared types, event bus, VFS port, config registry, capability policy, manifest model, durable `Kernel`, **history port**, **link-occurrence lookup port**), `itala-plugin-api` (experimental `Plugin`/`PluginContext` contract), `itala-plugin-host` (discovery, loading, panic-contained lifecycle calls, capability checks + audit), `itala-vfs-fs` (local-filesystem adapter with file watching), **`itala-note`** (note data model, frontmatter parser, M2 document engine: parse, render IR, link extraction, layered resolver), **`itala-vault`** (vault lifecycle, note CRUD, history integration, move rewrites through the injected link-occurrence lookup), **`itala-graph`** (M3 link index: projections persisted via the graph-store port, resolver-aligned edges, backlinks, unlinked mentions, reconcile-on-open + event maintenance), and **`itala-store-files`** (JSON-on-Vfs derived-state adapters — history and graph — ADR-0004 §3) are implemented and verified end-to-end through the M1–M3 integration suites. The first shell — **`apps/itala-cli`** (clap+tokio, MVP-α) — is wired through every port, including the `notes`/`history`/`doc`/`graph` command families. Bounded contexts still to land: search adapters (M4). CRDT evaluation is deferred until synchronization or collaboration requires it. This document remains the blueprint code is built and reviewed against; sections describing unbuilt parts are marked *(target)*. As code lands, this doc is updated to reflect *what is* rather than only *what is intended*. Phasing lives in the [roadmap](./ROADMAP.md); this doc is deliberately phasing-agnostic.
 
 ---
 
@@ -39,8 +39,8 @@ flowchart TB
 
     subgraph Contexts["Bounded contexts — core, non-replaceable"]
         Vault["itala-vault"]
-        Note["itala-note<br/>(shipped; document engine target)"]
-        Graph["itala-graph<br/>(target)"]
+        Note["itala-note<br/>(shipped, incl. M2 document engine)"]
+        Graph["itala-graph<br/>(shipped in M3)"]
     end
 
     subgraph Adapters["Adapters — replaceable ports & implementations"]
@@ -74,31 +74,31 @@ Itala is a single Cargo workspace (`members = ["crates/*", "apps/*"]`) with `uns
 
 ```text
 crates/
-  itala-kernel/          # non-replaceable core: types, event bus, VFS port, config, capabilities, history port
+  itala-kernel/          # non-replaceable core: types, event bus, VFS port, config, capabilities, history + graph-store + link-lookup ports
   itala-plugin-api/      # versioned experimental surface; stability follows M5 proof
   itala-plugin-host/     # native lifecycle/policy now; WASM sandbox target at M5
   itala-vault/           # bounded context: vault management (shipped in M1)
-  itala-note/            # bounded context: canonical note model (shipped M1), document engine (M2 target)
-  itala-store-files/     # adapter: JSON-on-Vfs for derived-state ports (shipped in M1)
-  itala-graph/           # bounded context (target): links, backlinks, mentions
+  itala-note/            # bounded context: canonical note model (shipped M1), document engine (shipped M2)
+  itala-store-files/     # adapter: JSON-on-Vfs for derived-state ports (history M1, graph M3)
+  itala-graph/           # bounded context: link index, backlinks, unlinked mentions (shipped M3)
   itala-vfs-fs/          # adapter: local-filesystem VFS backend
   itala-ffi/             # adapter (target): UniFFI surface for native mobile shells — no logic, only type flattening (ADR-0008)
 
 apps/
-  itala-cli/             # shell: CLI entry point (clap) — MVP-α (shipped in M1)
+  itala-cli/             # shell: CLI entry point (clap) — MVP-α (shipped in M1; graph family in M3)
   itala-desktop/         # shell (target): native Rust UI — MVP-β (iced or GPUI chosen at kickoff; ADR-0008)
   itala-web/             # shell (target): WASM — post-MVP
 ```
 
 | Crate | Depends on | Depended on by | Responsibility |
 |-------|-----------|----------------|----------------|
-| `itala-kernel` | (external only) | everything | Shared primitives: ID/error types, the event bus, the VFS port trait, config registry, capability definitions, plugin manifest model, durable `Kernel` orchestrator, **history port** (M1). The only crate a context or adapter may import. |
+| `itala-kernel` | (external only) | everything | Shared primitives: ID/error types, the event bus, the VFS port trait, config registry, capability definitions, plugin manifest model, durable `Kernel` orchestrator, **history port** (M1), **graph-store and link-occurrence-lookup ports** (M3). The only crate a context or adapter may import. |
 | `itala-plugin-api` | `itala-kernel` | plugins, `itala-plugin-host` | The versioned contract plugins see. Experimental before the M5 extension surfaces are proven; its later compatibility policy is documented before declaring 1.0. |
 | `itala-plugin-host` | `kernel`, `plugin-api` | shells | Trusted native lifecycle and capability policy now; third-party WASM loading, sandboxing, and resource isolation at M5. |
-| `itala-vault` | `itala-kernel`, `itala-note` | shells | Vault create/open, note CRUD, link rewriting on move/rename, snapshot-on-save history integration. |
-| `itala-note` | `itala-kernel` | `itala-vault`, shells | Canonical Markdown note model and YAML frontmatter parsing; the M2 document engine adds parse, rendering, and editing transaction semantics. |
-| `itala-graph` *(target)* | `itala-kernel` | shells | Link index, backlinks, unlinked mentions. |
-| `itala-store-files` | `itala-kernel` | shells | JSON-on-Vfs adapter for derived-state ports (currently `DynHistoryStore`; grows with M3/M4). |
+| `itala-vault` | `itala-kernel`, `itala-note` | shells | Vault create/open, note CRUD, snapshot-on-save history integration, and move rewrites served by an injected `LinkOccurrenceLookup` (the graph index; M1 standalone scan as fallback). |
+| `itala-note` | `itala-kernel` | `itala-vault`, `itala-graph`, shells | Canonical Markdown note model, YAML frontmatter parsing, and the M2 document engine: parse, rendering IR, link extraction, layered link resolver. |
+| `itala-graph` | `itala-kernel`, `itala-note` | shells | The M3 link graph: persisted per-note link projections, resolver-aligned edge map (backlinks, outgoing, unresolved, orphans), unlinked mentions; reconcile-on-open plus event-driven maintenance; implements the kernel's `LinkOccurrenceLookup` for move rewrites. |
+| `itala-store-files` | `itala-kernel` | shells | JSON-on-Vfs adapter for derived-state ports (`DynHistoryStore` since M1, `DynGraphStore` since M3; grows with M4). |
 | `itala-vfs-fs` | `itala-kernel` | shells | Local-filesystem VFS implementation + file watching. |
 | `itala-ffi` *(target)* | kernel, contexts | native mobile shells | Thin UniFFI foreign-function surface; every decision stays in the core — wrappers only flatten types and forward calls (ADR-0008). |
 | `itala-cli` | contexts, adapters, host | (top-level binary) | `clap`-based CLI; the first shipped shell (MVP-α). |
@@ -235,8 +235,8 @@ A vault is plain Markdown by default — openable, editable, and portable withou
 my-vault/
 ├── .itala/                 # itala-owned metadata (not user content)
 │   ├── config.toml
-│   ├── index/              # search index (rebuildable)
-│   ├── graph/              # link/backlink index (rebuildable)
+│   ├── index/              # search index (rebuildable, M4)
+│   ├── graph/notes/        # per-note link projections (rebuildable; files backend)
 │   └── history/            # local version history
 ├── Notes/
 │   ├── Welcome.md          # .md + optional YAML frontmatter
@@ -271,14 +271,14 @@ Corruption recovery may discard only the rebuildable class automatically. The ap
 1. The writing surface applies an editing transaction to the in-memory document model (synchronous, on the hot path).
 2. The note context debounces and persists canonical Markdown to the VFS, recomputing the `BLAKE3` checksum. External file changes are reconciled explicitly rather than silently overwritten.
 3. `NoteSaved { id }` is published on the bus.
-4. The search adapter re-indexes the note; the graph context refreshes links and emits `LinksUpdated`.
+4. The search adapter re-indexes the note (M4); the graph (`itala_graph::Graph::handle_event`, pumped by `Graph::spawn`) refreshes its projection and publishes `LinksUpdated` for every note whose link state changed. Short-lived processes (the CLI) skip the subscriber and reconcile on open instead: `Graph::open` trusts stored checksums whose len + mtime match and re-extracts the rest.
 5. Live views (backlink pane, search) update reactively.
 
 ### 6.3 Rename → link propagation
 
-1. The vault context determines affected references, moves the file via `Vfs::rename`, rewrites canonical `[[links]]`, and records history through durable ports. Failure handling must leave the operation recoverable rather than relying on a later event.
+1. The vault context asks the injected link-occurrence lookup (`itala_kernel::link_lookup::LinkOccurrenceLookup`, implemented by the graph index and injected by shell wiring) for every occurrence currently resolving to the moved note, moves the file via `Vfs::rename`, rewrites those occurrences to the new slug (stem when ambiguous) so they keep resolving, and records history through durable ports. Failure handling must leave the operation recoverable rather than relying on a later event.
 2. After the durable mutation completes, `NoteRenamed { from, to }` is published.
-3. The graph context refreshes its derived index and publishes `LinksUpdated`. If it misses or lags the event, it reconciles from canonical Markdown.
+3. The graph context refreshes its derived index — the rename is evict(old id) + index(new id) + re-resolve — and publishes `LinksUpdated`. If it misses or lags the event, it reconciles from canonical Markdown (`Graph::reconcile` on `Lagged`, per ADR-0007).
 
 ### 6.4 Keystroke → render (hot path)
 

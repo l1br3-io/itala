@@ -60,14 +60,14 @@ as a post-launch direction.
 
 ## Milestones
 
-**CURRENT MILESTONE: M2 — Write Engine** (requirements to be defined via `/spec` in the local `SPEC-*.md` working files).
+**CURRENT MILESTONE: M3 — Connect** (requirements live in the local `SPEC-*.md` working files, see AGENTS.md).
 
 | # | Milestone | State |
 |---|-----------|-------|
 | M0 | Foundation | ✅ Shipped |
 | M1 | Vaults & Notes | ✅ Shipped |
-| M2 | Write Engine | 🔵 Current |
-| M3 | Connect | Not started |
+| M2 | Write Engine | ✅ Shipped |
+| M3 | Connect | 🔵 Current |
 | M4 | Find | Not started |
 | M5 | Extend | Not started |
 

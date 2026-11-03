@@ -22,7 +22,7 @@ use itala_vault::Vault;
 /// Link-graph queries and maintenance.
 #[derive(Debug, Subcommand)]
 pub enum GraphAction {
-    /// Notes linking to <note>: incoming resolved edges with snippets.
+    /// Notes linking to `<note>`: incoming resolved edges with snippets.
     Backlinks {
         /// Vault root directory. Default: current directory.
         #[arg(long, default_value = ".")]
@@ -30,7 +30,7 @@ pub enum GraphAction {
         /// Note path (e.g. `Notes/x-<ulid>.md`) or ULID.
         note: String,
     },
-    /// <note>'s outgoing links with resolution status.
+    /// `<note>`'s outgoing links with resolution status.
     Links {
         /// Vault root directory. Default: current directory.
         #[arg(long, default_value = ".")]
@@ -38,7 +38,7 @@ pub enum GraphAction {
         /// Note path (e.g. `Notes/x-<ulid>.md`) or ULID.
         note: String,
     },
-    /// Unlinked prose mentions of <note>'s key.
+    /// Unlinked prose mentions of `<note>`'s key.
     Mentions {
         /// Vault root directory. Default: current directory.
         #[arg(long, default_value = ".")]
