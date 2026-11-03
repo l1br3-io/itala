@@ -209,6 +209,15 @@ pub enum Resolution {
     /// alike — the extension stays visible in the path, and classifying is
     /// the consumer's job.
     Note(VfsPath),
+    /// More than one note matched the target under the resolution policy.
+    ///
+    /// The resolver never picks silently; every candidate is surfaced so
+    /// the consumer can disambiguate (typically by asking the user).
+    /// Candidates keep census order, and the vector is never empty.
+    Ambiguous {
+        /// Every matching candidate path, in census order.
+        candidates: Vec<VfsPath>,
+    },
     /// An external target (URL) — never vault-resolved.
     External,
     /// Nothing in the vault matches the target.

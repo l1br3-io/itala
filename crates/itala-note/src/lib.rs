@@ -20,6 +20,7 @@ pub mod naming;
 pub mod note;
 pub mod parse;
 pub mod render;
+pub mod resolver;
 pub mod split;
 
 pub use buffer::{BufferError, DocBuffer, Position};
@@ -29,3 +30,4 @@ pub use links::{LinkIndex, LinkTarget};
 pub use model::{DocumentDelta, Edit, History, ModelError, Revision, Span};
 pub use note::{Note, ParseError};
 pub use render::{Decoration, DecorationKind, DecorationSet, RenderKind, RenderNode, RenderTree};
+pub use resolver::NoteCensus;
