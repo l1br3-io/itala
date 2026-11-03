@@ -111,10 +111,11 @@ async fn backlinks(vault: &Vault, graph: &Graph, note: &str) -> Result<()> {
         return Ok(());
     }
     let paths = note_paths(vault).await?;
+    let mut texts = NoteTexts::new(vault);
     for bl in backlinks {
         println!(
             "{}",
-            occurrence_line(vault, &paths, bl.source, &bl.span).await
+            occurrence_line(&mut texts, &paths, bl.source, &bl.span).await
         );
     }
     Ok(())
@@ -147,10 +148,11 @@ async fn mentions(vault: &Vault, graph: &Graph, note: &str) -> Result<()> {
         return Ok(());
     }
     let paths = note_paths(vault).await?;
+    let mut texts = NoteTexts::new(vault);
     for mention in mentions {
         println!(
             "{}",
-            occurrence_line(vault, &paths, mention.source, &mention.span).await
+            occurrence_line(&mut texts, &paths, mention.source, &mention.span).await
         );
     }
     Ok(())
@@ -225,7 +227,7 @@ async fn rebuild(graph: &Graph) -> Result<()> {
 /// One occurrence line: `source-path: sanitized-span-snippet`. Backlinks
 /// and mentions share the shape (the span slices into the source note).
 async fn occurrence_line(
-    vault: &Vault,
+    texts: &mut NoteTexts<'_>,
     paths: &HashMap<NoteId, VfsPath>,
     source: NoteId,
     span: &Span,
@@ -235,7 +237,7 @@ async fn occurrence_line(
         return format!("{source}: ");
     };
     let mut line = format!("{path}: ");
-    if let Some(text) = note_text(vault, path).await {
+    if let Some(text) = texts.get(source, path).await {
         let sliced: String = text
             .chars()
             .skip(span.start)
@@ -244,6 +246,33 @@ async fn occurrence_line(
         crate::doc::push_sanitized(&mut line, &sliced);
     }
     line
+}
+
+/// Per-command text cache for occurrence lines: one read per source
+/// note, however many links or mentions it contributes.
+struct NoteTexts<'v> {
+    vault: &'v Vault,
+    texts: HashMap<NoteId, Option<String>>,
+}
+
+impl<'v> NoteTexts<'v> {
+    fn new(vault: &'v Vault) -> Self {
+        Self {
+            vault,
+            texts: HashMap::new(),
+        }
+    }
+
+    /// The source note's whole text, memoized by id (a failed read is
+    /// cached too — a broken note is not retried per occurrence).
+    async fn get(&mut self, id: NoteId, path: &VfsPath) -> Option<&str> {
+        // entry().or_insert_with cannot hold the await; probe, then fill.
+        if !self.texts.contains_key(&id) {
+            let text = note_text(self.vault, path).await;
+            self.texts.insert(id, text);
+        }
+        self.texts.get(&id)?.as_deref()
+    }
 }
 
 /// id → path over the vault's note list (post-reconcile the graph's world
