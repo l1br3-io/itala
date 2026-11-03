@@ -11,6 +11,7 @@ use itala_kernel::vfs_types::DirEntry;
 use itala_kernel::{Error, HistoryId, NoteId, Result};
 use itala_note::links::{LinkIndex, LinkTarget};
 use itala_note::model::Span;
+use itala_note::naming::{note_id_from_path, slug_from_path, slugify};
 use itala_note::parse::SyntaxModel;
 use itala_note::{Note, ParseError};
 use smol_str::SmolStr;
@@ -54,58 +55,6 @@ pub struct CreatedNote {
     pub note: Note,
     /// The title as supplied to `create_note` (preserves case and spacing).
     pub title: String,
-}
-
-/// Parses a `NoteId` from a note file's path, expecting the filename to
-/// contain a ULID segment (e.g. `Notes/hello-01JPTULIDXXX.md`).
-///
-/// The first 26-character ASCII-alphanumeric run inside the filename is
-/// taken as the ULID. Returns [`Error::InvalidId`] if no such segment is
-/// found.
-pub fn note_id_from_path(path: &itala_kernel::vfs_types::VfsPath) -> Result<NoteId> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| Error::invalid_id(format!("no filename in {path}")))?;
-    let bytes = name.as_bytes();
-    let mut i = 0;
-    while i + 26 <= bytes.len() {
-        let candidate = &name[i..i + 26];
-        if candidate.chars().all(|c| c.is_ascii_alphanumeric()) {
-            let upper: String = candidate.chars().map(|c| c.to_ascii_uppercase()).collect();
-            return upper
-                .parse()
-                .map_err(|e| Error::invalid_id(format!("path ulid parse: {e}")));
-        }
-        i += 1;
-    }
-    Err(Error::invalid_id(format!(
-        "no 26-char ULID segment in {name}"
-    )))
-}
-
-/// Extracts the human-readable slug portion of a note filename, given the
-/// convention `<slug>-<ulid>.md`. Returns `None` if the convention is not
-/// matched (no `.md`/`.markdown` extension or no ULID suffix).
-pub(crate) fn slug_from_path(path: &itala_kernel::vfs_types::VfsPath) -> Option<SmolStr> {
-    let name = path.file_name()?;
-    let stem = name
-        .strip_suffix(".md")
-        .or_else(|| name.strip_suffix(".markdown"))?;
-    // Need at least "-<26 alphanumerics>" before stem end.
-    if stem.len() < 27 {
-        return None;
-    }
-    let ulid_start = stem.len() - 26;
-    let dash_idx = ulid_start - 1;
-    let bytes = stem.as_bytes();
-    if bytes.get(dash_idx) != Some(&b'-') {
-        return None;
-    }
-    let ulid_part = &stem[ulid_start..];
-    if !ulid_part.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(SmolStr::new(&stem[..dash_idx]))
 }
 
 /// Replaces every `[[<from>#^block-id]]` or `[[<from>]]` or `[[<from>|...]]`
@@ -228,7 +177,7 @@ impl Vault {
     /// VFS write errors propagate.
     pub async fn create_note(&self, title: &str, body: &str) -> Result<CreatedNote> {
         let id = NoteId::new();
-        let slug = crate::slug::slugify(title);
+        let slug = slugify(title);
         let ulid = id.to_string();
         let filename = format!("{slug}-{ulid}.md");
         let path = itala_kernel::vfs_types::VfsPath::new(NOTES_DIR)?.join(filename.as_str())?;
@@ -697,20 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn slug_from_path_extracts_slug() {
-        let id = itala_kernel::VaultId::new().to_string();
-        let p =
-            itala_kernel::vfs_types::VfsPath::new(format!("Notes/hello-world-{id}.md")).unwrap();
-        assert_eq!(slug_from_path(&p).as_deref(), Some("hello-world"));
-    }
-
-    #[test]
-    fn slug_from_path_rejects_non_conforming() {
-        let p = itala_kernel::vfs_types::VfsPath::new("Notes/just-a-name.md").unwrap();
-        assert!(slug_from_path(&p).is_none());
-    }
-
-    #[test]
     fn rewrite_links_preserves_non_matching() {
         let out = rewrite_links("[[a]] [[b]] [[a|display]]", "a", "x");
         assert_eq!(out, "[[x]] [[b]] [[x|display]]");
@@ -763,32 +698,5 @@ mod tests {
         // still trim to stay byte-identical.
         let out = rewrite_links("[[ alpha | disp ]] tail", "alpha", "x");
         assert_eq!(out, "[[x|disp]] tail");
-    }
-
-    #[test]
-    fn note_id_from_path_round_trips() {
-        let id = NoteId::new();
-        let s = id.to_string();
-        let path_str = format!("Notes/anything-{s}.md");
-        let path = itala_kernel::vfs_types::VfsPath::new(&path_str).unwrap();
-        let parsed = note_id_from_path(&path).unwrap();
-        assert_eq!(parsed, id);
-    }
-
-    #[test]
-    fn note_id_from_lowercase_path_round_trips() {
-        let id = NoteId::new();
-        let lower = id.to_string().to_lowercase();
-        let path_str = format!("Notes/x-{lower}.md");
-        let path = itala_kernel::vfs_types::VfsPath::new(&path_str).unwrap();
-        let parsed = note_id_from_path(&path).unwrap();
-        assert_eq!(parsed, id);
-    }
-
-    #[test]
-    fn note_id_from_path_without_ulid_errors() {
-        let path = itala_kernel::vfs_types::VfsPath::new("Notes/just-a-name.md").unwrap();
-        let err = note_id_from_path(&path).unwrap_err();
-        assert!(matches!(err, Error::InvalidId(_)));
     }
 }

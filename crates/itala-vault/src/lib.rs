@@ -7,9 +7,11 @@
 #![warn(missing_docs)]
 
 pub mod notes;
-pub mod slug;
 pub mod vault;
 
-pub use notes::{CreatedNote, NoteMetadata, note_id_from_path};
-pub use slug::slugify;
+// Naming helpers moved to itala-note (M3, graph-resolver): the filename
+// convention is part of the note model. Re-exported so existing
+// `itala_vault::…` paths keep resolving.
+pub use itala_note::naming::{note_id_from_path, slugify};
+pub use notes::{CreatedNote, NoteMetadata};
 pub use vault::Vault;

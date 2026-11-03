@@ -16,6 +16,7 @@ pub mod editor;
 pub mod frontmatter;
 pub mod links;
 pub mod model;
+pub mod naming;
 pub mod note;
 pub mod parse;
 pub mod render;
