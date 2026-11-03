@@ -5,18 +5,22 @@
 //! every note's links into a versioned [`projection::NoteProjection`],
 //! persists those raw projections through the kernel's graph-store port,
 //! and derives the resolved [`edges::EdgeMap`] in memory from
-//! `(all raw projections, census)` — never persisted. The store is a
-//! cache; the filesystem is the truth, and reconciliation repairs any
-//! drift between them.
+//! `(all raw projections, census)` — never persisted. Unlinked
+//! [`mentions`] ride the same projections: keys are matched in prose at
+//! extraction time, and key-census changes re-scan lazily on the next
+//! [`Graph::mentions`] query. The store is a cache; the filesystem is the
+//! truth, and reconciliation repairs any drift between them.
 //!
-//! Lock discipline: queries are synchronous over a `std::sync::RwLock`;
-//! mutators do their awaited I/O first and install results in one
-//! lock-held compute step — a guard never crosses an `.await`.
+//! Lock discipline: queries are synchronous over a `std::sync::RwLock`
+//! (the async [`Graph::mentions`] resolves its lazy re-scan first, then
+//! reads state); mutators do their awaited I/O first and install results
+//! in one lock-held compute step — a guard never crosses an `.await`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod edges;
+pub mod mentions;
 pub mod projection;
 
 use std::collections::{HashMap, HashSet};
@@ -29,7 +33,8 @@ use itala_kernel::vfs::DynVfs;
 use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::{Error, EventBus, KernelEvent, NoteId, Result};
 use itala_note::links::LinkIndex;
-use itala_note::naming::note_id_from_path;
+use itala_note::model::Span;
+use itala_note::naming::{note_id_from_path, slug_from_path};
 use itala_note::parse::SyntaxModel;
 use itala_note::resolver::NoteCensus;
 use time::OffsetDateTime;
@@ -37,6 +42,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 pub use edges::{Backlink, OutgoingLink, UnresolvedLink, UnresolvedReason};
+pub use mentions::{KeyCensus, Mention};
 
 /// Where notes live, vault-root relative (the M1 convention).
 const NOTES_DIR: &str = "Notes";
@@ -62,6 +68,11 @@ struct GraphState {
     /// Bumped whenever the census (the walked note set) changes.
     generation: u64,
     edges: edges::EdgeMap,
+    /// The mention key census (title else slug) over the walked world.
+    mention_census: mentions::KeyCensus,
+    /// Whether any projection's mention hits predate the current key
+    /// census (stale stamp) — the lazy re-scan trigger.
+    mentions_dirty: bool,
 }
 
 impl GraphState {
@@ -73,11 +84,16 @@ impl GraphState {
             projections: HashMap::new(),
             generation: 0,
             edges: edges::EdgeMap::default(),
+            mention_census: mentions::KeyCensus::default(),
+            mentions_dirty: false,
         }
     }
 
     /// Installs a freshly walked world: rebuilds the census (bumping the
-    /// generation when it changed), then recomputes the edge map.
+    /// generation when it changed), recomputes the edge map, and rebuilds
+    /// the mention key census — marking mentions dirty whenever any
+    /// projection's hits were scanned against a different census (which
+    /// is also every v1 payload: never scanned).
     fn install(
         &mut self,
         order: Vec<(NoteId, VfsPath)>,
@@ -87,10 +103,22 @@ impl GraphState {
         if census != *self.census {
             self.generation += 1;
         }
+        let mention_census = mentions::KeyCensus::build(order.iter().filter_map(|(id, path)| {
+            let key = projections
+                .get(id)
+                .map_or_else(|| slug_from_path(path), |p| p.mention_key(path));
+            key.map(|key| (*id, key))
+        }));
+        self.mentions_dirty = order.iter().any(|(id, _)| {
+            projections
+                .get(id)
+                .is_some_and(|p| p.mention_scan != Some(mention_census.fingerprint()))
+        });
         self.paths = order.iter().cloned().collect();
         self.projections = projections;
         self.edges = edges::EdgeMap::build(&order, &self.projections, &census);
         self.census = Arc::new(census);
+        self.mention_census = mention_census;
         self.order = order;
     }
 }
@@ -143,6 +171,19 @@ impl Graph {
             .map(|record| (record.note_id, record))
             .collect();
 
+        // The then-current key census for extraction-time mention scans:
+        // whatever the store still knows about each walked note's key
+        // (stored title, else the slug). On a warm reopen this is the
+        // last session's final census, so body-only edits stay clean.
+        let scan_census = mentions::KeyCensus::build(walked.iter().filter_map(|note| {
+            let key = stored
+                .get(&note.id)
+                .and_then(|record| projection::NoteProjection::decode(&record.payload).ok())
+                .and_then(|p| p.mention_key(&note.path))
+                .or_else(|| slug_from_path(&note.path));
+            key.map(|key| (note.id, key))
+        }));
+
         let mut report = ReconcileReport::default();
         let mut live: HashMap<NoteId, projection::NoteProjection> =
             HashMap::with_capacity(walked.len());
@@ -158,7 +199,14 @@ impl Graph {
             }
             let bytes = self.vfs.read(&note.path).await?;
             if let Some(fresh) = self
-                .store_projection(note.id, &note.path, &bytes, note.len, note.modified)
+                .store_projection(
+                    note.id,
+                    &note.path,
+                    &bytes,
+                    note.len,
+                    note.modified,
+                    &scan_census,
+                )
                 .await?
             {
                 live.insert(note.id, fresh);
@@ -267,13 +315,14 @@ impl Graph {
     /// re-walk that discovers it.
     async fn on_saved(&self, id: NoteId) -> Result<Vec<NoteId>> {
         let before = self.snapshot();
+        let scan_census = self.read_state().mention_census.clone();
         let (mut order, mut projections) = self.current_world();
         let known = order
             .iter()
             .find(|(nid, _)| *nid == id)
             .map(|(_, path)| path.clone());
         if let Some(path) = known {
-            if let Some(fresh) = self.refresh_note(id, &path).await? {
+            if let Some(fresh) = self.refresh_note(id, &path, &scan_census).await? {
                 projections.insert(id, fresh);
             } else {
                 // Vanished between event and handling: fall back to
@@ -287,7 +336,7 @@ impl Graph {
             order = walked.iter().map(|n| (n.id, n.path.clone())).collect();
             for (nid, path) in &order {
                 if !projections.contains_key(nid)
-                    && let Some(fresh) = self.refresh_note(*nid, path).await?
+                    && let Some(fresh) = self.refresh_note(*nid, path, &scan_census).await?
                 {
                     projections.insert(*nid, fresh);
                 }
@@ -312,6 +361,7 @@ impl Graph {
     /// affected edge are recomputed.
     async fn on_renamed(&self, from: NoteId, to: NoteId) -> Result<Vec<NoteId>> {
         let before = self.snapshot();
+        let scan_census = self.read_state().mention_census.clone();
         let (mut order, mut projections) = self.current_world();
         self.store.remove(from).await?;
         order.retain(|(nid, _)| *nid != from);
@@ -320,7 +370,7 @@ impl Graph {
         order = walked.iter().map(|n| (n.id, n.path.clone())).collect();
         for note in &walked {
             if !projections.contains_key(&note.id)
-                && let Some(fresh) = self.refresh_note(note.id, &note.path).await?
+                && let Some(fresh) = self.refresh_note(note.id, &note.path, &scan_census).await?
             {
                 projections.insert(note.id, fresh);
             }
@@ -335,6 +385,7 @@ impl Graph {
         &self,
         id: NoteId,
         path: &VfsPath,
+        scan_census: &mentions::KeyCensus,
     ) -> Result<Option<projection::NoteProjection>> {
         let meta = match self.vfs.stat(path).await {
             Ok(meta) => meta,
@@ -342,12 +393,14 @@ impl Graph {
             Err(e) => return Err(e),
         };
         let bytes = self.vfs.read(path).await?;
-        self.store_projection(id, path, &bytes, meta.len, meta.modified)
+        self.store_projection(id, path, &bytes, meta.len, meta.modified, scan_census)
             .await
     }
 
-    /// Hashes, extracts, and persists one note's fresh projection.
-    /// `None` when the bytes are not UTF-8 — junk, not a walk failure.
+    /// Hashes, extracts, and persists one note's fresh projection, mention
+    /// hits included — scanned against `scan_census`, the census current
+    /// when extraction began. `None` when the bytes are not UTF-8 — junk,
+    /// not a walk failure.
     async fn store_projection(
         &self,
         id: NoteId,
@@ -355,6 +408,7 @@ impl Graph {
         bytes: &Bytes,
         len: u64,
         modified: Option<OffsetDateTime>,
+        scan_census: &mentions::KeyCensus,
     ) -> Result<Option<projection::NoteProjection>> {
         let Some(text) = std::str::from_utf8(bytes).map_err(|_| ()).ok() else {
             // The vault reads notes as UTF-8; a stray binary file with a
@@ -363,8 +417,25 @@ impl Graph {
             return Ok(None);
         };
         let checksum = *blake3::hash(bytes).as_bytes();
-        let index = extract_index(text);
-        let fresh = projection::NoteProjection::from_link_index(&index, len, modified)?;
+        // One parse feeds both extractions — the mention scan reuses the
+        // link index's model instead of re-parsing.
+        let model = parse_model(text);
+        let index = LinkIndex::extract(&model, text);
+        let own_key = mentions::note_key(text, path);
+        let hits = mentions::scan(
+            text,
+            &model,
+            scan_census.keys(),
+            own_key.as_deref().unwrap_or_default(),
+        );
+        let fresh = projection::NoteProjection::from_extraction(
+            &index,
+            own_key,
+            hits,
+            Some(scan_census.fingerprint()),
+            len,
+            modified,
+        )?;
         self.store.put(id, checksum, fresh.encode()?).await?;
         Ok(Some(fresh))
     }
@@ -437,7 +508,8 @@ impl Graph {
     }
 
     /// Notes with zero resolved incoming edges, path-ordered. Embeds
-    /// count; mentions (M4 surface, not yet built) will not.
+    /// count; mentions never do — they are a different relation, surfaced
+    /// by [`Self::mentions`].
     #[must_use]
     pub fn orphans(&self) -> Vec<NoteId> {
         let state = self.read_state();
@@ -454,6 +526,98 @@ impl Graph {
     #[must_use]
     pub fn resolver(&self) -> Arc<NoteCensus> {
         Arc::clone(&self.read_state().census)
+    }
+
+    /// Notes whose prose mentions `note`'s key without linking it, walked
+    /// order, spans slicing into each source note's text.
+    ///
+    /// Recompute is lazy (R4): key-census changes — title edits, renames,
+    /// creates — mark the index dirty and nothing else; the first call
+    /// after that performs exactly one full re-scan before answering,
+    /// while plain body edits were already answered by their
+    /// extraction-time scan. Concurrent calls may race and re-scan more
+    /// than once; results stay correct. Mentions never count as edges
+    /// ([`Self::orphans`] ignores them).
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures from the lazy re-scan.
+    pub async fn mentions(&self, note: NoteId) -> Result<Vec<Mention>> {
+        // One pass can discover a different census than it scanned
+        // against: v1 payloads resolve to slugs until their first read
+        // reveals a title, and un-reconciled drift behaves alike. The
+        // pass installs the fresh keys, so a second pass scans against
+        // them and converges (absent concurrent writes; further drift
+        // defers to the next query rather than looping).
+        for _ in 0..2 {
+            if !self.read_state().mentions_dirty {
+                break;
+            }
+            self.rescan_mentions().await?;
+        }
+        let out = {
+            let state = self.read_state();
+            let Some(key) = state.mention_census.key_of(note) else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::new();
+            for (id, _) in &state.order {
+                // Self-mentions cannot appear: the scan skips the
+                // source's own key, so no id==note guard is needed here.
+                let Some(projection) = state.projections.get(id) else {
+                    continue;
+                };
+                for hit in &projection.mentions {
+                    if hit.key == *key {
+                        out.push(Mention {
+                            source: *id,
+                            span: Span {
+                                start: hit.span.start,
+                                end: hit.span.end,
+                            },
+                        });
+                    }
+                }
+            }
+            drop(state); // release the read guard before returning
+            out
+        };
+        Ok(out)
+    }
+
+    /// The lazy full re-scan behind a dirty mention index: re-reads every
+    /// walked note, re-derives its projection against the current key
+    /// census, and re-puts it — v1 payloads upgrade to v2 here. Vanished
+    /// or non-UTF-8 notes keep their previous projection; the next
+    /// reconcile repairs those ids.
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    async fn rescan_mentions(&self) -> Result<()> {
+        let (order, census) = {
+            let state = self.read_state();
+            (state.order.clone(), state.mention_census.clone())
+        };
+        let mut fresh = HashMap::with_capacity(order.len());
+        for (id, path) in &order {
+            let meta = match self.vfs.stat(path).await {
+                Ok(meta) => meta,
+                Err(Error::NotFound { .. }) => continue, // drift; reconcile repairs
+                Err(e) => return Err(e),
+            };
+            let bytes = self.vfs.read(path).await?;
+            if let Some(projection) = self
+                .store_projection(*id, path, &bytes, meta.len, meta.modified, &census)
+                .await?
+            {
+                fresh.insert(*id, projection);
+            }
+        }
+        let (order, mut projections) = self.current_world();
+        for (id, projection) in fresh {
+            projections.insert(id, projection);
+        }
+        self.write_state().install(order, projections);
+        Ok(())
     }
 
     /// How many notes the walked vault holds.
@@ -621,12 +785,11 @@ fn is_note_file(path: &VfsPath) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-/// Extracts one note's raw link index.
+/// Parses one note into the typed syntax model shared by link extraction
+/// and the mention scan.
 ///
 /// Panics never in practice: parse only fails on engine timeouts, which
 /// Itala never sets — the same stance as the vault's rewrite path.
-fn extract_index(text: &str) -> LinkIndex {
-    let model = SyntaxModel::parse(text)
-        .expect("parse only fails on engine timeouts, which Itala never sets");
-    LinkIndex::extract(&model, text)
+fn parse_model(text: &str) -> SyntaxModel {
+    SyntaxModel::parse(text).expect("parse only fails on engine timeouts, which Itala never sets")
 }

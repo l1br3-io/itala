@@ -45,9 +45,13 @@ async fn fresh_build_populates_one_projection_per_note() {
         .find(|s| s.note_id == alpha_id)
         .expect("alpha projection stored");
 
-    // The projection decodes to schema v1 and carries the raw entries.
+    // The projection decodes to the current schema and carries the raw
+    // entries (the mention fields landed in v2, additively).
     let projection = NoteProjection::decode(&alpha.payload).expect("decode alpha projection");
-    assert_eq!(projection.version, 1);
+    assert_eq!(
+        projection.version,
+        itala_graph::projection::PROJECTION_VERSION
+    );
     let targets: Vec<_> = projection
         .entries()
         .iter()

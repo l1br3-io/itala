@@ -792,6 +792,7 @@ dependencies = [
  "itala-note",
  "itala-store-files",
  "itala-vfs-fs",
+ "proptest",
  "serde",
  "serde_json",
  "smol_str",
