@@ -13,7 +13,7 @@
 
 pub mod projection;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -65,9 +65,12 @@ impl Graph {
     /// recovery: changed and missing notes are re-extracted and re-put;
     /// stored-but-gone ids are evicted.
     ///
+    /// A second pass over a clean state reports all zeroes for `changed`
+    /// and `removed` and issues no store writes.
+    ///
     /// # Errors
     /// Propagates VFS and store failures.
-    pub async fn reconcile(&self) -> Result<()> {
+    pub async fn reconcile(&self) -> Result<ReconcileReport> {
         let walked = walk_notes(self.vfs.as_ref()).await?;
         let stored: HashMap<NoteId, StoredNoteLinks> = self
             .store
@@ -77,12 +80,14 @@ impl Graph {
             .map(|record| (record.note_id, record))
             .collect();
 
+        let mut report = ReconcileReport::default();
         for note in &walked {
             // Fast path: the walk's len + mtime match the projection's
             // recorded pair, so the stored checksum is trusted — no read.
             if let Some(record) = stored.get(&note.id)
                 && is_fresh(note, &record.payload)
             {
+                report.kept += 1;
                 continue;
             }
             let bytes = self.vfs.read(&note.path).await?;
@@ -99,9 +104,33 @@ impl Graph {
             self.store
                 .put(note.id, checksum, projection.encode()?)
                 .await?;
+            report.changed += 1;
         }
-        Ok(())
+
+        // Eviction: ids with a stored projection but no walked file —
+        // deleted, or renamed away (the id is re-derived from the
+        // destination filename).
+        let walked_ids: HashSet<NoteId> = walked.iter().map(|note| note.id).collect();
+        for id in stored.keys() {
+            if !walked_ids.contains(id) {
+                self.store.remove(*id).await?;
+                report.removed += 1;
+            }
+        }
+        Ok(report)
     }
+}
+
+/// What one reconciliation pass did — feeds `graph stats` output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Notes re-extracted and re-put (changed, missing, or corrupt
+    /// projections).
+    pub changed: usize,
+    /// Notes trusted via the len+mtime fast path (no read, no put).
+    pub kept: usize,
+    /// Stored-but-gone ids evicted.
+    pub removed: usize,
 }
 
 /// Freshness test for the fast path: the payload decodes and its recorded

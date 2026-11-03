@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use itala_kernel::graph::{DynGraphStore, GraphStore, StoredNoteLinks};
-use itala_kernel::test_support::MemoryGraphStore;
+use itala_kernel::graph::{DynGraphStore, StoredNoteLinks};
 use itala_kernel::vfs::{DynVfs, Vfs};
 use itala_kernel::vfs_types::{DirEntry, Metadata, VfsEvent, VfsPath};
 use itala_kernel::{NoteId, Result};
@@ -38,8 +37,6 @@ impl CallCounts {
     }
 
     /// Current `remove` count.
-    // Used from the eviction tests (GI-2); kept with the sibling accessors.
-    #[allow(dead_code)]
     pub fn removes(&self) -> usize {
         self.removes.load(Ordering::SeqCst)
     }
@@ -55,16 +52,16 @@ impl CallCounts {
     }
 }
 
-/// A `DynGraphStore` wrapper that counts calls and delegates to a
-/// [`MemoryGraphStore`].
+/// A `DynGraphStore` wrapper that counts calls and delegates to any
+/// backing store.
 pub struct CountingStore {
-    inner: MemoryGraphStore,
+    inner: Arc<dyn DynGraphStore>,
     counts: Arc<CallCounts>,
 }
 
 impl CountingStore {
     /// Wraps `inner`, returning the wrapper plus a shared counter handle.
-    pub fn wrap(inner: MemoryGraphStore) -> (Self, Arc<CallCounts>) {
+    pub fn wrap(inner: Arc<dyn DynGraphStore>) -> (Self, Arc<CallCounts>) {
         let counts = Arc::new(CallCounts::default());
         (
             Self {
@@ -80,22 +77,21 @@ impl CountingStore {
 impl DynGraphStore for CountingStore {
     async fn put(&self, note_id: NoteId, checksum: [u8; 32], payload: Bytes) -> Result<()> {
         self.counts.puts.fetch_add(1, Ordering::SeqCst);
-        // MemoryGraphStore implements the native port, not the dyn shadow.
-        GraphStore::put(&self.inner, note_id, checksum, payload).await
+        self.inner.put(note_id, checksum, payload).await
     }
 
     async fn remove(&self, note_id: NoteId) -> Result<()> {
         self.counts.removes.fetch_add(1, Ordering::SeqCst);
-        GraphStore::remove(&self.inner, note_id).await
+        self.inner.remove(note_id).await
     }
 
     async fn load(&self) -> Result<Vec<StoredNoteLinks>> {
         self.counts.loads.fetch_add(1, Ordering::SeqCst);
-        GraphStore::load(&self.inner).await
+        self.inner.load().await
     }
 
     async fn clear(&self) -> Result<()> {
-        GraphStore::clear(&self.inner).await
+        self.inner.clear().await
     }
 }
 

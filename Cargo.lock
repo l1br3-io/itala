@@ -790,6 +790,7 @@ dependencies = [
  "futures",
  "itala-kernel",
  "itala-note",
+ "itala-store-files",
  "itala-vfs-fs",
  "serde",
  "serde_json",
