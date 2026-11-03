@@ -58,17 +58,18 @@ pub fn note_id_from_path(path: &VfsPath) -> Result<NoteId> {
     let name = path
         .file_name()
         .ok_or_else(|| itala_kernel::Error::invalid_id(format!("no filename in {path}")))?;
+    // Scan byte windows: an all-ASCII window's endpoints are char
+    // boundaries by construction, so a multibyte slug can never put the
+    // cursor mid-char the way a str slice at the same offsets would.
     let bytes = name.as_bytes();
-    let mut i = 0;
-    while i + 26 <= bytes.len() {
-        let candidate = &name[i..i + 26];
-        if candidate.chars().all(|c| c.is_ascii_alphanumeric()) {
+    for (i, window) in bytes.windows(26).enumerate() {
+        if window.iter().all(u8::is_ascii_alphanumeric) {
+            let candidate = &name[i..i + 26];
             let upper: String = candidate.chars().map(|c| c.to_ascii_uppercase()).collect();
             return upper
                 .parse()
                 .map_err(|e| itala_kernel::Error::invalid_id(format!("path ulid parse: {e}")));
         }
-        i += 1;
     }
     Err(itala_kernel::Error::invalid_id(format!(
         "no 26-char ULID segment in {name}"
@@ -175,5 +176,34 @@ mod tests {
         let path = VfsPath::new("Notes/just-a-name.md").unwrap();
         let err = note_id_from_path(&path).unwrap_err();
         assert!(matches!(err, itala_kernel::Error::InvalidId(_)));
+    }
+
+    #[test]
+    fn note_id_from_path_multibyte_slug_round_trips() {
+        // A multibyte slug before the ULID puts the scan's byte cursor
+        // mid-char; slicing there must not panic.
+        let id = NoteId::new();
+        let s = id.to_string();
+        let path = VfsPath::new(format!("Notes/日本語-{s}.md")).unwrap();
+        assert_eq!(note_id_from_path(&path).unwrap(), id);
+    }
+
+    #[test]
+    fn note_id_from_path_multibyte_without_ulid_errors() {
+        // 39 bytes (≥ 26) with no 26-char ASCII-alnum run: the scan must
+        // reject it, not panic. Shorter names never enter the loop at all.
+        let path = VfsPath::new("Notes/日本語のノートブック名前.md").unwrap();
+        let err = note_id_from_path(&path).unwrap_err();
+        assert!(matches!(err, itala_kernel::Error::InvalidId(_)));
+    }
+
+    #[test]
+    fn note_id_from_path_multibyte_after_ulid_round_trips() {
+        // Multibyte after the ULID is never reached: the scan stops at the
+        // first ASCII-alnum run. Guards the scan direction.
+        let id = NoteId::new();
+        let s = id.to_string();
+        let path = VfsPath::new(format!("Notes/x-{s}-日本語.md")).unwrap();
+        assert_eq!(note_id_from_path(&path).unwrap(), id);
     }
 }
