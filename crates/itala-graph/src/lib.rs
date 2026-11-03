@@ -24,6 +24,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use bytes::Bytes;
 use itala_kernel::graph::{DynGraphStore, StoredNoteLinks};
+use itala_kernel::link_lookup::LinkOccurrence;
 use itala_kernel::vfs::DynVfs;
 use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::{Error, EventBus, KernelEvent, NoteId, Result};
@@ -486,6 +487,38 @@ impl Graph {
         self.state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl itala_kernel::link_lookup::LinkOccurrenceLookup for Graph {
+    fn occurrences_of(&self, note_path: &VfsPath) -> Vec<LinkOccurrence> {
+        // Sync read of the edge map: one lock scope, no I/O, nothing held
+        // across a caller's awaits. The incoming lists hold exactly the
+        // links (any layer) whose resolution is this path.
+        let mut out: Vec<LinkOccurrence> = {
+            let state = self.read_state();
+            state
+                .edges
+                .backlinks(note_path)
+                .iter()
+                .filter_map(|backlink| {
+                    let path = state.paths.get(&backlink.source)?;
+                    Some(LinkOccurrence {
+                        note_id: backlink.source,
+                        path: path.clone(),
+                        start: backlink.span.start,
+                        end: backlink.span.end,
+                    })
+                })
+                .collect()
+        };
+        out.sort_by(|a, b| {
+            a.path
+                .as_str()
+                .cmp(b.path.as_str())
+                .then(a.start.cmp(&b.start))
+        });
+        out
     }
 }
 
