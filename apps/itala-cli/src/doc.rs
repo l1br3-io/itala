@@ -116,7 +116,7 @@ fn emit_node(out: &mut String, node: &RenderNode, text: &str, floor: usize) {
 /// planted terminal sequences (OSC clipboard writes, forged SGR, C1
 /// controls) that must never reach the terminal. Newlines and tabs
 /// survive: they are document layout, not terminal commands.
-fn push_sanitized(out: &mut String, text: &str) {
+pub fn push_sanitized(out: &mut String, text: &str) {
     out.extend(
         text.chars()
             .filter(|c| *c == '\n' || *c == '\t' || !c.is_control()),

@@ -10,10 +10,13 @@
 //! - `history {list,show,restore}` (added in F10)
 //! - `notes move`                 (added in F12)
 //! - `doc render`                 — ANSI render of a note (added in M2 DR-3)
+//! - `graph {backlinks,links,mentions,unresolved,orphans,stats,rebuild}`
+//!   (added in M3 GC-2)
 
 #![forbid(unsafe_code)]
 
 mod doc;
+mod graph;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,6 +61,11 @@ enum Commands {
     History {
         #[command(subcommand)]
         action: HistoryAction,
+    },
+    /// Link-graph queries and maintenance.
+    Graph {
+        #[command(subcommand)]
+        action: graph::GraphAction,
     },
     /// Print the version and exit.
     Version,
@@ -161,6 +169,7 @@ async fn main() -> Result<()> {
         Commands::Notes { action } => handle_notes(action).await,
         Commands::Doc { action } => doc::handle_doc(action),
         Commands::History { action } => handle_history(action).await,
+        Commands::Graph { action } => graph::handle_graph(action).await,
     }
 }
 
@@ -358,11 +367,19 @@ async fn open_vault(root: &Path) -> Result<Box<Vault>> {
     Ok(Box::new(v))
 }
 
-/// Opens a vault and attaches a [`itala_store_files::FilesHistoryStore`] over
-/// its VFS, plus the reconciled link graph injected as the vault's
-/// `LinkOccurrenceLookup` (M3 GC-1) — every CLI path that opens through
-/// this helper gets resolver-aligned move rewrites.
-async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
+/// One opened CLI session: the vault (history + graph lookup injected)
+/// plus the graph handle itself for `graph` queries.
+struct Session {
+    vault: Box<Vault>,
+    graph: Arc<itala_graph::Graph>,
+}
+
+/// Opens a full session: the vault with a
+/// [`itala_store_files::FilesHistoryStore`] attached and the reconciled
+/// link graph injected as the vault's `LinkOccurrenceLookup` (M3 GC-1) —
+/// every CLI path that opens through this helper gets resolver-aligned
+/// move rewrites.
+async fn open_session(root: &Path) -> Result<Session> {
     use std::sync::OnceLock;
     // The history adapter needs its own VFS handle to the same root, since
     // `Vault` consumes the Box<dyn DynVfs>. We construct a second LocalFsVfs
@@ -379,7 +396,16 @@ async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
     let graph = open_graph(&abs).await?;
     v.set_link_lookup(Box::new(SharedGraph(Arc::clone(&graph))));
     let _ = OnceLock::<()>::new(); // anchor for future global state
-    Ok(Box::new(v))
+    Ok(Session {
+        vault: Box::new(v),
+        graph,
+    })
+}
+
+/// Opens a vault with history and the injected graph lookup (the graph
+/// handle stays inside the vault's injection).
+async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
+    Ok(open_session(root).await?.vault)
 }
 
 /// The only M3 graph backend (`[storage.graph] backend`, ADR-0004 §4).
