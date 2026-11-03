@@ -412,9 +412,10 @@ async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
 const FILES_BACKEND: &str = "files";
 
 /// Reads the graph storage backend from `[storage.graph]` in
-/// `.itala/config.toml`. A missing file or section selects the default
-/// `"files"`; the reserved-but-unimplemented `"sqlite"` and any unknown
-/// value are typed errors naming the available backend.
+/// `.itala/config.toml`. A missing file, section, or key selects the
+/// default `"files"`; a present `backend` that is not a string, the
+/// reserved-but-unimplemented `"sqlite"`, and any unknown value are
+/// typed errors naming the available backend.
 fn select_graph_backend(root: &camino::Utf8Path) -> Result<&'static str> {
     let cfg = root.join(".itala").join("config.toml");
     let text = match std::fs::read_to_string(&cfg) {
@@ -423,20 +424,27 @@ fn select_graph_backend(root: &camino::Utf8Path) -> Result<&'static str> {
         Err(e) => return Err(anyhow!("reading {cfg}: {e}")),
     };
     let table = toml::from_str::<toml::Table>(&text).with_context(|| format!("parsing {cfg}"))?;
-    let backend = table
+    // Key absent anywhere along the walk → the default; present but not a
+    // string → typed error. A silent `unwrap_or` here would turn a broken
+    // config into a quietly different backend.
+    let Some(backend) = table
         .get("storage")
         .and_then(|storage| storage.get("graph"))
         .and_then(|graph| graph.get("backend"))
-        .and_then(toml::Value::as_str)
-        .unwrap_or(FILES_BACKEND);
-    match backend {
-        FILES_BACKEND => Ok(FILES_BACKEND),
-        "sqlite" => Err(anyhow!(
+    else {
+        return Ok(FILES_BACKEND);
+    };
+    match backend.as_str() {
+        Some(FILES_BACKEND) => Ok(FILES_BACKEND),
+        Some("sqlite") => Err(anyhow!(
             "the \"sqlite\" graph backend is reserved for a future adapter; \
              the available backend is \"{FILES_BACKEND}\""
         )),
-        other => Err(anyhow!(
+        Some(other) => Err(anyhow!(
             "unknown graph backend \"{other}\"; the available backend is \"{FILES_BACKEND}\""
+        )),
+        None => Err(anyhow!(
+            "graph backend must be a string; the available backend is \"{FILES_BACKEND}\""
         )),
     }
 }

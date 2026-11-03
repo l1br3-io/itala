@@ -308,11 +308,18 @@ fn snapshot_and_restore_round_trip() {
 
 // --- graph backend selection (GC-1) ------------------------------------
 
+/// Writes raw TOML into the vault's config.
+fn write_config(vault: &TempDir, text: &str) {
+    let cfg = vault.path().join(".itala").join("config.toml");
+    std::fs::write(&cfg, text).expect("write config");
+}
+
 /// Writes a `[storage.graph]` section into the vault's config.
 fn set_graph_backend(vault: &TempDir, backend: &str) {
-    let cfg = vault.path().join(".itala").join("config.toml");
-    std::fs::write(&cfg, format!("[storage.graph]\nbackend = \"{backend}\"\n"))
-        .expect("write config");
+    write_config(
+        vault,
+        &format!("[storage.graph]\nbackend = \"{backend}\"\n"),
+    );
 }
 
 #[test]
@@ -377,5 +384,22 @@ fn reserved_sqlite_backend_names_files_as_available() {
         .stderr(predicates::str::contains(
             "\"sqlite\" graph backend is reserved for a future adapter",
         ))
+        .stderr(predicates::str::contains("\"files\""));
+}
+
+#[test]
+fn non_string_graph_backend_names_files_as_available() {
+    let tmp = fresh_vault();
+    // A present-but-wrong-type value must not fall through to the
+    // default: the config is broken, so the selector says so.
+    write_config(&tmp, "[storage.graph]\nbackend = 42\n");
+    cli()
+        .arg("notes")
+        .arg("list")
+        .arg("--vault")
+        .arg(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("graph backend must be a string"))
         .stderr(predicates::str::contains("\"files\""));
 }
