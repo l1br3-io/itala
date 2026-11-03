@@ -1,0 +1,19 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: wiki
+  target: Note
+  resolution: "Note(VfsPath(\"Note.md\"))"
+- kind: wiki
+  target: Note
+  resolution: "Note(VfsPath(\"Note.md\"))"
+- kind: wiki
+  target: "Note#Section Title"
+  resolution: "Note(VfsPath(\"Note.md\"))"
+- kind: wiki
+  target: "Note#^block-id"
+  resolution: "Note(VfsPath(\"Note.md\"))"
+- kind: wiki
+  target: "#local anchor"
+  resolution: Missing

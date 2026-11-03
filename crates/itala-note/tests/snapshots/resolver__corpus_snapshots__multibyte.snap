@@ -1,0 +1,7 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: url
+  target: "https://example.jp/パス"
+  resolution: External

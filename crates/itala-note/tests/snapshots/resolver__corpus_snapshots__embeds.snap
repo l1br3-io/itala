@@ -1,0 +1,16 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: embed
+  target: Note.png
+  resolution: Missing
+- kind: embed
+  target: "Note#Section"
+  resolution: "Note(VfsPath(\"Note.md\"))"
+- kind: embed
+  target: media/video.mp4
+  resolution: Missing
+- kind: wiki
+  target: Note.png
+  resolution: Missing

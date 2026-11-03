@@ -1,0 +1,25 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: url
+  target: "https://example.com/titled"
+  resolution: External
+- kind: url
+  target: "https://example.com/a b"
+  resolution: External
+- kind: url
+  target: "https://example.com/auto"
+  resolution: External
+- kind: url
+  target: "mailto:someone@example.com"
+  resolution: External
+- kind: url
+  target: "https://example.com/logo.png"
+  resolution: External
+- kind: url
+  target: image.png
+  resolution: External
+- kind: embed
+  target: Note.png
+  resolution: Missing

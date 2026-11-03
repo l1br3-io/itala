@@ -1,0 +1,22 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: wiki
+  target: 日本語ノート
+  resolution: Missing
+- kind: wiki
+  target: "中国語ノート#見出し"
+  resolution: Missing
+- kind: embed
+  target: 画像.png
+  resolution: Missing
+- kind: tag
+  target: 日本語タグ
+  resolution: Missing
+- kind: tag
+  target: project/進行中
+  resolution: Missing
+- kind: wiki
+  target: "한국어 노트#제목"
+  resolution: Missing

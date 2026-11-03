@@ -1,0 +1,22 @@
+---
+source: crates/itala-note/tests/resolver.rs
+expression: decisions
+---
+- kind: tag
+  target: inbox
+  resolution: Missing
+- kind: tag
+  target: project/active
+  resolution: Missing
+- kind: tag
+  target: 中文标签
+  resolution: Missing
+- kind: tag
+  target: tag_with_underscore
+  resolution: Missing
+- kind: tag
+  target: tag-with-dash
+  resolution: Missing
+- kind: url
+  target: "https://example.com"
+  resolution: External
