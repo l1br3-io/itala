@@ -168,8 +168,9 @@ impl NoteProjection {
     /// Decodes a stored payload back into a projection.
     ///
     /// # Errors
-    /// [`Error::Config`] on corrupt JSON or a version this build does not
-    /// know (newer included). Callers treat failure as "not fresh" and
+    /// [`Error::Config`] on corrupt JSON, a version this build does not
+    /// know (newer included), or an entry span that is inverted
+    /// (`start > end`). Callers treat failure as "not fresh" and
     /// re-derive — the store is a cache.
     pub fn decode(payload: &[u8]) -> Result<Self> {
         let projection: Self = serde_json::from_slice(payload)
@@ -179,6 +180,9 @@ impl NoteProjection {
                 "decode note projection: unknown version {}",
                 projection.version
             )));
+        }
+        if projection.entries.iter().any(|e| e.span.start > e.span.end) {
+            return Err(Error::config("decode note projection: inverted entry span"));
         }
         Ok(projection)
     }

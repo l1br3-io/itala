@@ -4,6 +4,9 @@
 //! ULID-convention note writers, and counting wrappers that make the
 //! reconcile fast path observable (no reads, no re-puts).
 
+// Each test binary links this module but uses a subset of it.
+#![allow(dead_code)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
