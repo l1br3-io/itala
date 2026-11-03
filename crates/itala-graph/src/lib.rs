@@ -183,6 +183,19 @@ impl Graph {
         Ok(report)
     }
 
+    /// Drops every stored projection and re-derives the whole vault from
+    /// canonical Markdown — the explicit repair path for whatever the
+    /// len+mtime fast path cannot see (granularity misses, corrupt
+    /// records). Publishes nothing (R3: a 10k-note rebuild must not flood
+    /// the 1024-capacity bus into `Lagged` storms; live views reconcile).
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    pub async fn rebuild(&self) -> Result<ReconcileReport> {
+        self.store.clear().await?;
+        self.reconcile().await
+    }
+
     /// Applies one kernel event to the graph — the event-mode core the
     /// [`spawn`](Self::spawn) helper pumps the bus into.
     ///

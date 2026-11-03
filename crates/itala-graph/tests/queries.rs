@@ -5,14 +5,17 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use itala_graph::edges::UnresolvedReason;
 use itala_graph::{Graph, OutgoingLink};
 use itala_kernel::graph::DynGraphStore;
+use itala_kernel::test_support::MemoryGraphStore;
 use itala_kernel::vfs::into_dyn;
 use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::{NoteId, Vfs};
 use itala_note::links::{LinkTarget, Resolution};
+use tokio_util::sync::CancellationToken;
 
 /// The fixture graph (six notes):
 ///
@@ -233,4 +236,145 @@ fn queries_are_synchronous() {
     {
     }
     assert_sync(Graph::outgoing);
+}
+
+// ---------------------------------------------------------------------------
+// GI-5: rebuild() + budgets
+// ---------------------------------------------------------------------------
+
+/// Recorded 2026-11-03 (dev machine, debug build): full build of a
+/// 1000-note vault ≈ 133 ms; warm backlinks over it ≈ 4.6 µs (run with
+/// `--nocapture` to re-measure). Bounds are ~10x the observed cost so
+/// `just test` never flakes on timing.
+const THOUSAND_NOTE_BUILD_BUDGET: Duration = Duration::from_millis(1500);
+const WARM_BACKLINKS_BUDGET: Duration = Duration::from_micros(50);
+
+#[tokio::test]
+async fn rebuild_leaves_state_equal_to_a_fresh_build() {
+    let vault = common::VaultDir::new();
+    let vfs = vault.vfs();
+    let (t1, _) = common::write_note(&vfs, "Tuesday", "One.\n").await;
+    let (t2, t2_path) = common::write_note(&vfs, "Tuesday", "Two.\n").await;
+    let (gamma, _) = common::write_note(&vfs, "Gamma", "Picks [[tuesday]].\n").await;
+    let (delta, _) = common::write_note(&vfs, "Delta", "Orphaned.\n").await;
+
+    let mem = MemoryGraphStore::new();
+    let handle = mem.clone();
+    let graph = Graph::open(into_dyn(vfs), Arc::from(itala_kernel::into_dyn_graph(mem)))
+        .await
+        .expect("open");
+
+    // Corrupt one record: rebuild is the documented repair for anything
+    // the len+mtime fast path cannot see.
+    handle.inject_raw_record(gamma, bytes::Bytes::from_static(b"garbage"));
+    graph.rebuild().await.expect("rebuild");
+
+    let fresh = Graph::open(
+        into_dyn(vault.vfs()),
+        Arc::from(itala_kernel::into_dyn_graph(MemoryGraphStore::new())),
+    )
+    .await
+    .expect("fresh open");
+
+    assert_eq!(graph.note_count(), fresh.note_count());
+    assert_eq!(graph.resolved_edge_count(), fresh.resolved_edge_count());
+    assert_eq!(graph.unresolved(), fresh.unresolved());
+    assert_eq!(graph.orphans(), fresh.orphans());
+    assert_eq!(graph.resolver(), fresh.resolver());
+    for id in [t1, t2, gamma, delta] {
+        assert_eq!(graph.outgoing(id), fresh.outgoing(id), "outgoing for {id}");
+        assert_eq!(
+            graph.backlinks(id),
+            fresh.backlinks(id),
+            "backlinks for {id}"
+        );
+    }
+    assert_eq!(graph.backlinks(t2).len(), 0, "ambiguous link backs nobody");
+    let _ = t2_path;
+}
+
+#[tokio::test]
+async fn rebuild_publishes_no_links_updated() {
+    let vault = common::VaultDir::new();
+    let vfs = vault.vfs();
+    common::write_note(&vfs, "Alpha", "Links [[beta]].\n").await;
+    common::write_note(&vfs, "Beta", "Links [[alpha]].\n").await;
+
+    let mem = MemoryGraphStore::new();
+    let graph = Arc::new(
+        Graph::open(into_dyn(vfs), Arc::from(itala_kernel::into_dyn_graph(mem)))
+            .await
+            .expect("open"),
+    );
+    let bus = itala_kernel::EventBus::new();
+    let mut sub = bus.subscribe();
+    let token = CancellationToken::new();
+    let _task = Graph::spawn(Arc::clone(&graph), bus.clone(), token.clone());
+
+    // Rebuild re-puts every note; none of that may reach the bus (R3).
+    graph.rebuild().await.expect("rebuild");
+    let received = tokio::time::timeout(std::time::Duration::from_millis(50), sub.recv()).await;
+    assert!(
+        received.is_err(),
+        "rebuild published something: {received:?}"
+    );
+
+    token.cancel();
+}
+
+#[tokio::test]
+async fn builds_and_queries_a_thousand_note_vault_within_budgets() {
+    // 1000 notes, each linking the next by stem (a ring: everything
+    // resolves, everything has exactly one backlink).
+    const N: usize = 1000;
+    let vault = common::VaultDir::new();
+    let vfs = vault.vfs();
+    let mut paths = Vec::with_capacity(N);
+    for _ in 0..N {
+        let (id, path) = common::write_note(&vfs, "Ring", "-\n").await;
+        paths.push((id, path));
+    }
+    for (i, (_, path)) in paths.iter().enumerate() {
+        let next = &paths[(i + 1) % N];
+        let next_stem = next
+            .1
+            .file_name()
+            .and_then(|n| n.strip_suffix(".md"))
+            .expect("convention stem");
+        vfs.write(
+            path,
+            bytes::Bytes::from(format!("Ring {i}, sees [[{next_stem}]].\n")),
+        )
+        .await
+        .expect("fill note");
+    }
+
+    let start = std::time::Instant::now();
+    let graph = Graph::open(
+        into_dyn(vfs),
+        Arc::from(itala_kernel::into_dyn_graph(MemoryGraphStore::new())),
+    )
+    .await
+    .expect("open 1000-note vault");
+    let build = start.elapsed();
+    eprintln!("budget: full build of {N} notes: {build:?}");
+
+    // Sanity on the ring itself: every note has exactly one backlink.
+    assert_eq!(graph.note_count(), N);
+    assert_eq!(graph.resolved_edge_count(), N);
+
+    let start = std::time::Instant::now();
+    let backlinks = graph.backlinks(paths[42].0);
+    let query = start.elapsed();
+    eprintln!("budget: warm backlinks over {N} notes: {query:?}");
+    assert_eq!(backlinks.len(), 1);
+
+    assert!(
+        build < THOUSAND_NOTE_BUILD_BUDGET,
+        "full build {build:?} exceeded budget {THOUSAND_NOTE_BUILD_BUDGET:?}"
+    );
+    assert!(
+        query < WARM_BACKLINKS_BUDGET,
+        "warm backlinks {query:?} exceeded budget {WARM_BACKLINKS_BUDGET:?}"
+    );
 }
