@@ -221,6 +221,37 @@ async fn slug_fallback_covers_hand_authored_notes() {
 }
 
 #[tokio::test]
+async fn shared_keys_answer_for_every_note_carrying_the_key() {
+    // Pinned semantics (review I1): mention identity is the key STRING,
+    // not the note id. Two notes titled "mornings" both see every prose
+    // hit of that key — the prose does mention both notes' title.
+    let vault = common::VaultDir::new();
+    let vfs = vault.vfs();
+    let (first, _) =
+        common::write_note(&vfs, "First", "---\ntitle: mornings\n---\n\nQuiet.\n").await;
+    let (second, _) =
+        common::write_note(&vfs, "Second", "---\ntitle: mornings\n---\n\nAlso quiet.\n").await;
+    let body = "Thinking of mornings again.\n";
+    let (talker, _) = common::write_note(&vfs, "Talker", body).await;
+
+    let graph = open_plain(&vault).await;
+    for mentioned in [first, second] {
+        let mentions = graph.mentions(mentioned).await.expect("mentions");
+        assert_eq!(
+            mentions,
+            vec![Mention {
+                source: talker,
+                span: Span { start: 12, end: 20 },
+            }],
+            "every note carrying the shared key sees the same hit"
+        );
+    }
+    // And the span still slices each source note to the exact word.
+    let mentions = graph.mentions(first).await.expect("mentions");
+    assert_eq!(slice(body, mentions[0].span), "mornings");
+}
+
+#[tokio::test]
 async fn keys_shorter_than_three_chars_are_suppressed() {
     let vault = common::VaultDir::new();
     let vfs = vault.vfs();

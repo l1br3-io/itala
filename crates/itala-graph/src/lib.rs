@@ -549,6 +549,12 @@ impl Graph {
     /// Notes whose prose mentions `note`'s key without linking it, walked
     /// order, spans slicing into each source note's text.
     ///
+    /// Mention identity is the key string, not the note id: when several
+    /// notes share a key — the same frontmatter `title`, or the same
+    /// slug fallback — every prose hit of that key is returned for EACH
+    /// of them, since the prose does mention every note carrying that
+    /// title. Spans still slice into each source note's own text.
+    ///
     /// Recompute is lazy (R4): key-census changes — title edits, renames,
     /// creates — mark the index dirty and nothing else; the first call
     /// after that performs exactly one full re-scan before answering,
