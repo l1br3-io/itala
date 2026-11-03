@@ -26,12 +26,14 @@ use bytes::Bytes;
 use itala_kernel::graph::{DynGraphStore, StoredNoteLinks};
 use itala_kernel::vfs::DynVfs;
 use itala_kernel::vfs_types::VfsPath;
-use itala_kernel::{Error, NoteId, Result};
+use itala_kernel::{Error, EventBus, KernelEvent, NoteId, Result};
 use itala_note::links::LinkIndex;
 use itala_note::naming::note_id_from_path;
 use itala_note::parse::SyntaxModel;
 use itala_note::resolver::NoteCensus;
 use time::OffsetDateTime;
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
 
 pub use edges::{Backlink, OutgoingLink, UnresolvedLink, UnresolvedReason};
 
@@ -154,18 +156,12 @@ impl Graph {
                 continue;
             }
             let bytes = self.vfs.read(&note.path).await?;
-            let Some(text) = std::str::from_utf8(&bytes).map_err(|_| ()).ok() else {
-                // The vault reads notes as UTF-8; a stray binary file with
-                // a conforming name is junk, not a reason to fail the walk.
-                tracing::warn!(path = %note.path, "skipping non-UTF-8 note in graph reconcile");
-                continue;
-            };
-            let checksum = *blake3::hash(&bytes).as_bytes();
-            let index = extract_index(text);
-            let fresh =
-                projection::NoteProjection::from_link_index(&index, note.len, note.modified)?;
-            self.store.put(note.id, checksum, fresh.encode()?).await?;
-            live.insert(note.id, fresh);
+            if let Some(fresh) = self
+                .store_projection(note.id, &note.path, &bytes, note.len, note.modified)
+                .await?
+            {
+                live.insert(note.id, fresh);
+            }
             report.changed += 1;
         }
 
@@ -185,6 +181,220 @@ impl Graph {
         let order: Vec<(NoteId, VfsPath)> = walked.into_iter().map(|n| (n.id, n.path)).collect();
         self.write_state().install(order, live);
         Ok(report)
+    }
+
+    /// Applies one kernel event to the graph — the event-mode core the
+    /// [`spawn`](Self::spawn) helper pumps the bus into.
+    ///
+    /// Returns the ids whose link state changed (outgoing or backlinks)
+    /// plus the event's own ids; the caller publishes
+    /// [`KernelEvent::LinksUpdated`] per id. Handlers are idempotent —
+    /// duplicates are valid (best-effort delivery, ADR-0007).
+    /// `NoteChanged` is deliberately ignored (hot path, editor milestone).
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    pub async fn handle_event(&self, event: KernelEvent) -> Result<Vec<NoteId>> {
+        match event {
+            KernelEvent::NoteSaved { id } => self.on_saved(id).await,
+            KernelEvent::NoteDeleted { id } => self.on_deleted(id).await,
+            KernelEvent::NoteRenamed { from, to } => self.on_renamed(from, to).await,
+            // NoteChanged is deliberately unhooked (hot path, editor
+            // milestone), as is everything the graph does not own.
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Spawns the event-mode subscriber: a task that pumps the bus into
+    /// [`Graph::handle_event`], publishes `LinksUpdated { id }` for every
+    /// changed id, falls back to a full [`Graph::reconcile`] on `Lagged`
+    /// (ADR-0007), and stops when `token` is cancelled. `await` the join
+    /// handle to confirm shutdown.
+    ///
+    /// The subscription is created synchronously, so every event
+    /// published after this call returns is received.
+    pub fn spawn(
+        graph: Arc<Self>,
+        bus: EventBus,
+        token: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let mut subscriber = bus.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => break,
+                    received = subscriber.recv() => match received {
+                        Ok(event) => match graph.handle_event(event).await {
+                            Ok(changed) => {
+                                for id in changed {
+                                    bus.publish(KernelEvent::LinksUpdated { id });
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "graph event handler failed");
+                            }
+                        },
+                        Err(RecvError::Lagged(skipped)) => {
+                            tracing::warn!(skipped, "graph subscriber lagged: full reconcile");
+                            if let Err(e) = graph.reconcile().await {
+                                tracing::warn!(error = %e, "graph lagged reconcile failed");
+                            }
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        })
+    }
+
+    /// `NoteSaved`: re-extract the note at its known path; an unknown id
+    /// (a create, or a save racing the census) triggers a light metadata
+    /// re-walk that discovers it.
+    async fn on_saved(&self, id: NoteId) -> Result<Vec<NoteId>> {
+        let before = self.snapshot();
+        let (mut order, mut projections) = self.current_world();
+        let known = order
+            .iter()
+            .find(|(nid, _)| *nid == id)
+            .map(|(_, path)| path.clone());
+        if let Some(path) = known {
+            if let Some(fresh) = self.refresh_note(id, &path).await? {
+                projections.insert(id, fresh);
+            } else {
+                // Vanished between event and handling: fall back to
+                // eviction semantics.
+                self.store.remove(id).await?;
+                order.retain(|(nid, _)| *nid != id);
+                projections.remove(&id);
+            }
+        } else {
+            let walked = walk_notes(self.vfs.as_ref()).await?;
+            order = walked.iter().map(|n| (n.id, n.path.clone())).collect();
+            for (nid, path) in &order {
+                if !projections.contains_key(nid)
+                    && let Some(fresh) = self.refresh_note(*nid, path).await?
+                {
+                    projections.insert(*nid, fresh);
+                }
+            }
+        }
+        Ok(self.install_and_diff(&before, order, projections, [id]))
+    }
+
+    /// `NoteDeleted`: evict the projection and rebuild the census.
+    async fn on_deleted(&self, id: NoteId) -> Result<Vec<NoteId>> {
+        let before = self.snapshot();
+        let (mut order, mut projections) = self.current_world();
+        self.store.remove(id).await?;
+        order.retain(|(nid, _)| *nid != id);
+        projections.remove(&id);
+        Ok(self.install_and_diff(&before, order, projections, [id]))
+    }
+
+    /// `NoteRenamed { from, to }`: the two-`NoteId` reality. `from` is
+    /// evicted; a light walk discovers the destination (its id is
+    /// re-derived from the destination filename); the census and every
+    /// affected edge are recomputed.
+    async fn on_renamed(&self, from: NoteId, to: NoteId) -> Result<Vec<NoteId>> {
+        let before = self.snapshot();
+        let (mut order, mut projections) = self.current_world();
+        self.store.remove(from).await?;
+        order.retain(|(nid, _)| *nid != from);
+        projections.remove(&from);
+        let walked = walk_notes(self.vfs.as_ref()).await?;
+        order = walked.iter().map(|n| (n.id, n.path.clone())).collect();
+        for note in &walked {
+            if !projections.contains_key(&note.id)
+                && let Some(fresh) = self.refresh_note(note.id, &note.path).await?
+            {
+                projections.insert(note.id, fresh);
+            }
+        }
+        Ok(self.install_and_diff(&before, order, projections, [from, to]))
+    }
+
+    /// Stats, reads, extracts, and persists one note at `path`. `None`
+    /// when the file is gone or not UTF-8 (callers decide what that
+    /// means for their flow).
+    async fn refresh_note(
+        &self,
+        id: NoteId,
+        path: &VfsPath,
+    ) -> Result<Option<projection::NoteProjection>> {
+        let meta = match self.vfs.stat(path).await {
+            Ok(meta) => meta,
+            Err(Error::NotFound { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let bytes = self.vfs.read(path).await?;
+        self.store_projection(id, path, &bytes, meta.len, meta.modified)
+            .await
+    }
+
+    /// Hashes, extracts, and persists one note's fresh projection.
+    /// `None` when the bytes are not UTF-8 — junk, not a walk failure.
+    async fn store_projection(
+        &self,
+        id: NoteId,
+        path: &VfsPath,
+        bytes: &Bytes,
+        len: u64,
+        modified: Option<OffsetDateTime>,
+    ) -> Result<Option<projection::NoteProjection>> {
+        let Some(text) = std::str::from_utf8(bytes).map_err(|_| ()).ok() else {
+            // The vault reads notes as UTF-8; a stray binary file with a
+            // conforming name is junk, not a reason to fail the walk.
+            tracing::warn!(path = %path, "skipping non-UTF-8 note in graph reconcile");
+            return Ok(None);
+        };
+        let checksum = *blake3::hash(bytes).as_bytes();
+        let index = extract_index(text);
+        let fresh = projection::NoteProjection::from_link_index(&index, len, modified)?;
+        self.store.put(id, checksum, fresh.encode()?).await?;
+        Ok(Some(fresh))
+    }
+
+    /// Pre-mutation world snapshot for publication diffing.
+    fn snapshot(&self) -> Snapshot {
+        let state = self.read_state();
+        Snapshot {
+            paths: state.paths.clone(),
+            edges: state.edges.clone(),
+        }
+    }
+
+    /// Clones the walked set and live projections for an event mutation.
+    fn current_world(
+        &self,
+    ) -> (
+        Vec<(NoteId, VfsPath)>,
+        HashMap<NoteId, projection::NoteProjection>,
+    ) {
+        let state = self.read_state();
+        (state.order.clone(), state.projections.clone())
+    }
+
+    /// Installs the post-mutation world and returns the sorted, deduped
+    /// union of link-state changes and `mutated` (the event's own ids).
+    fn install_and_diff(
+        &self,
+        before: &Snapshot,
+        order: Vec<(NoteId, VfsPath)>,
+        projections: HashMap<NoteId, projection::NoteProjection>,
+        mutated: impl IntoIterator<Item = NoteId>,
+    ) -> Vec<NoteId> {
+        let changed = {
+            let mut state = self.write_state();
+            state.install(order, projections);
+            let changed = link_state_changed(before, &state);
+            drop(state); // release before returning into caller flows
+            changed
+        };
+        let mut ids: Vec<NoteId> = changed.into_iter().chain(mutated).collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// One note's outgoing links, span-ordered (empty for unknown ids).
@@ -264,6 +474,42 @@ impl Graph {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Pre-mutation world snapshot: what publication diffing compares against.
+struct Snapshot {
+    paths: HashMap<NoteId, VfsPath>,
+    edges: edges::EdgeMap,
+}
+
+/// Ids whose link state (outgoing or backlinks) differed between the
+/// pre-mutation snapshot and the installed state.
+fn link_state_changed(before: &Snapshot, state: &GraphState) -> Vec<NoteId> {
+    before
+        .paths
+        .keys()
+        .chain(state.paths.keys())
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter(|id| {
+            before.edges.outgoing(*id) != state.edges.outgoing(*id)
+                || backlinks_of(&before.paths, &before.edges, *id)
+                    != backlinks_of(&state.paths, &state.edges, *id)
+        })
+        .collect()
+}
+
+/// Backlinks for a note id resolved through a paths map.
+fn backlinks_of(
+    paths: &HashMap<NoteId, VfsPath>,
+    edges: &edges::EdgeMap,
+    id: NoteId,
+) -> Vec<Backlink> {
+    paths
+        .get(&id)
+        .map(|path| edges.backlinks(path))
+        .unwrap_or_default()
 }
 
 /// What one reconciliation pass did — feeds `graph stats` output.

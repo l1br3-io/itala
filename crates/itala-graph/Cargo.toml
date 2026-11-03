@@ -18,13 +18,15 @@ serde.workspace = true
 serde_json.workspace = true
 smol_str.workspace = true
 time.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 futures.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 itala-kernel = { workspace = true, features = ["test-support"] }
 itala-store-files.workspace = true
 itala-vfs-fs.workspace = true
