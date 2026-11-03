@@ -302,19 +302,47 @@ fn stats_report_counts_and_reconcile() {
         "missing + ambiguous:\n{out}"
     );
     assert!(
-        out.contains("reconcile: kept 7, changed 0, removed 0"),
-        "warm-store reconcile report missing:\n{out}"
+        out.contains("reconcile: kept 6, changed 1, removed 0"),
+        "open-time reconcile caught up the note the last seeding create left unindexed:\n{out}"
     );
 }
 
 #[test]
-fn rebuild_reindexes_after_store_loss() {
+fn stats_reports_drift_repaired_at_open() {
     let s = seed();
+    wipe_graph_store(&s);
+    // The repair is only observable at open: the open-time report must
+    // surface it, not a second pass over the already-repaired state.
+    let out = cli()
+        .arg("graph")
+        .arg("stats")
+        .arg("--vault")
+        .arg(s.dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("reconcile: kept 0, changed 7, removed 0"),
+        "open-time repair missing from stats:\n{out}"
+    );
+}
+
+/// Removes every persisted projection, simulating store loss.
+fn wipe_graph_store(s: &Seeded) {
     let store = s.dir.path().join(".itala").join("graph").join("notes");
     for entry in std::fs::read_dir(&store).expect("store populated") {
         let entry = entry.expect("store entry");
         std::fs::remove_file(entry.path()).expect("remove record");
     }
+}
+
+#[test]
+fn rebuild_reindexes_after_store_loss() {
+    let s = seed();
+    wipe_graph_store(&s);
     cli()
         .arg("graph")
         .arg("rebuild")
@@ -324,6 +352,7 @@ fn rebuild_reindexes_after_store_loss() {
         .success()
         .stdout(predicates::str::contains("rebuilt:"));
     // The store is repopulated and queries still answer.
+    let store = s.dir.path().join(".itala").join("graph").join("notes");
     let records = std::fs::read_dir(&store).expect("store dir after rebuild");
     assert!(records.count() >= 7, "records re-persisted");
     cli()

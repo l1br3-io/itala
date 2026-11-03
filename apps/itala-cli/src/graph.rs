@@ -94,7 +94,10 @@ pub async fn handle_graph(action: GraphAction) -> Result<()> {
         GraphAction::Mentions { note, .. } => mentions(vault, graph, &note).await,
         GraphAction::Unresolved { .. } => unresolved(vault, graph).await,
         GraphAction::Orphans { .. } => orphans(vault, graph).await,
-        GraphAction::Stats { .. } => stats(graph).await,
+        GraphAction::Stats { .. } => {
+            stats(graph);
+            Ok(())
+        }
         GraphAction::Rebuild { .. } => rebuild(graph).await,
     }
 }
@@ -194,13 +197,12 @@ async fn orphans(vault: &Vault, graph: &Graph) -> Result<()> {
     Ok(())
 }
 
-/// `graph stats`: index counts plus a reconcile report.
-///
-/// `Graph::open` already reconciled once and dropped the report; this
-/// pass over the just-opened state is the health check stats shows (warm
-/// store → all kept; no store mutation).
-async fn stats(graph: &Graph) -> Result<()> {
-    let report = graph.reconcile().await.context("reconcile failed")?;
+/// `graph stats`: index counts plus the reconcile pass `Graph::open`
+/// ran. The repair numbers (changed, removed) are only observable at
+/// open — a fresh pass over the just-repaired state would report
+/// nothing but zeroes.
+fn stats(graph: &Graph) {
+    let report = graph.last_reconcile();
     println!("notes: {}", graph.note_count());
     println!("resolved links: {}", graph.resolved_edge_count());
     println!("unresolved links: {}", graph.unresolved_count());
@@ -208,7 +210,6 @@ async fn stats(graph: &Graph) -> Result<()> {
         "reconcile: kept {}, changed {}, removed {}",
         report.kept, report.changed, report.removed
     );
-    Ok(())
 }
 
 /// `graph rebuild`: clear the store and re-index from canonical Markdown.

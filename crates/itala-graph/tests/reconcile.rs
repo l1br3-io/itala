@@ -33,7 +33,7 @@ async fn fresh_build_populates_one_projection_per_note() {
 
     let store = MemoryGraphStore::new();
     let handle = store.clone();
-    let _graph = Graph::open(into_dyn(vfs), Arc::from(into_dyn_graph(store)))
+    let graph = Graph::open(into_dyn(vfs), Arc::from(into_dyn_graph(store)))
         .await
         .expect("open");
 
@@ -66,6 +66,16 @@ async fn fresh_build_populates_one_projection_per_note() {
             },
             ProjectionTarget::Url("https://example.com".into()),
         ]
+    );
+
+    // The open-time pass is retained: a caller can show what open
+    // repaired without running another reconcile (which, over the
+    // just-repaired state, could only report zeroes).
+    let report = graph.last_reconcile();
+    assert_eq!(
+        (report.kept, report.changed, report.removed),
+        (0, 3, 0),
+        "fresh build re-extracted every note"
     );
 }
 

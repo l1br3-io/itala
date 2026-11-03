@@ -73,6 +73,10 @@ struct GraphState {
     /// Whether any projection's mention hits predate the current key
     /// census (stale stamp) — the lazy re-scan trigger.
     mentions_dirty: bool,
+    /// The report of the last full reconcile pass (open, `Lagged`
+    /// recovery, or `rebuild`). Event-path installs leave it alone:
+    /// they are not reconcile passes.
+    last_reconcile: ReconcileReport,
 }
 
 impl GraphState {
@@ -86,6 +90,7 @@ impl GraphState {
             edges: edges::EdgeMap::default(),
             mention_census: mentions::KeyCensus::default(),
             mentions_dirty: false,
+            last_reconcile: ReconcileReport::default(),
         }
     }
 
@@ -228,8 +233,21 @@ impl Graph {
         // All awaited I/O is done; install the new world in one
         // lock-held compute step.
         let order: Vec<(NoteId, VfsPath)> = walked.into_iter().map(|n| (n.id, n.path)).collect();
-        self.write_state().install(order, live);
+        {
+            let mut state = self.write_state();
+            state.install(order, live);
+            state.last_reconcile = report;
+        }
         Ok(report)
+    }
+
+    /// The report of the most recent full reconcile pass — the one
+    /// [`Graph::open`](Self::open) ran, unless [`reconcile`](Self::reconcile)
+    /// or [`rebuild`](Self::rebuild) has run since. Surfaces the real
+    /// repair numbers without re-running a pass that, over just-opened
+    /// state, could only report zeroes.
+    pub fn last_reconcile(&self) -> ReconcileReport {
+        self.read_state().last_reconcile
     }
 
     /// Drops every stored projection and re-derives the whole vault from
