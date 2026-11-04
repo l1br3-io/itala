@@ -503,7 +503,10 @@ fn frontmatter_tags(frontmatter: &Frontmatter, out: &mut Vec<SmolStr>) {
 
 /// Normalizes one tag: drop `#` and path separators (`/`, `\`), Unicode
 /// lowercase. `None` when nothing survives.
-fn normalize_tag(raw: &str) -> Option<SmolStr> {
+///
+/// Crate-visible: the query parser normalizes `tag:` needles with the
+/// same rules, so exact match really is exact.
+pub(crate) fn normalize_tag(raw: &str) -> Option<SmolStr> {
     let normalized: String = raw
         .chars()
         .filter(|&c| c != '#' && c != '/' && c != '\\')
