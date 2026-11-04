@@ -1,0 +1,157 @@
+// Itala plugin component contract, version 0.2.0.
+//
+// This package defines the four M5 extension surfaces as component
+// worlds. Every world imports only `itala:plugin/host` — never WASI —
+// so guests hold no ambient authority: vault access flows through the
+// host, which enforces capability grants and audit. Data crossing the
+// boundary is pure values (strings, lists, records of primitives);
+// there are no handles or resources, hence no cross-call state. The
+// contract's validity is proven by compilation — the fixture guest
+// builds against this file (`just build-plugins`).
+package itala:plugin@0.2.0;
+
+/// Privileged host imports — the only functions a guest may call.
+///
+/// All authority stays host-side: the implementing host checks the
+/// plugin's granted capabilities before touching the vault and records
+/// the call in the audit log. `denied` carries the capability-reason
+/// text; `io` carries the host I/O error text.
+interface host {
+    /// Why a host call failed.
+    record host-error {
+        denied: option<string>,
+        io: option<string>,
+    }
+
+    /// Reads the vault file at `path`.
+    read-vault-file: func(path: string) -> result<list<u8>, host-error>;
+
+    /// Writes `data` to the vault file at `path`.
+    write-vault-file: func(path: string, data: list<u8>) -> result<_, host-error>;
+}
+
+/// Tool surface (`ext-tool`): transforms text, optionally in the
+/// context of one note. Dispatched by `itala plugin run`.
+world tool {
+    import host;
+
+    /// Declared identity, shown by the host in listings and help.
+    record tool-meta {
+        id: string,
+        name: string,
+        description: string,
+    }
+
+    /// The text to transform plus, when invoked from a note, its path.
+    record tool-input {
+        text: string,
+        note-path: option<string>,
+    }
+
+    /// The transformed text.
+    record tool-output {
+        text: string,
+    }
+
+    /// Static metadata; hosts may cache this per component instance.
+    export describe: func() -> tool-meta;
+
+    /// Runs the tool. The error string is guest-authored; the host
+    /// shows it to the user without interpreting it.
+    export run: func(input: tool-input) -> result<tool-output, string>;
+}
+
+/// Exporter surface (`ext-export`): renders one note's markdown source
+/// into an arbitrary output format.
+world exporter {
+    import host;
+
+    /// Declared identity and the output format's human name.
+    record exporter-meta {
+        id: string,
+        name: string,
+        description: string,
+    }
+
+    /// One caller-supplied option (e.g. `theme=dark`).
+    record export-option {
+        key: string,
+        value: string,
+    }
+
+    /// The note's markdown source plus caller options.
+    record export-input {
+        note: string,
+        options: list<export-option>,
+    }
+
+    /// The rendered bytes and how to name and type them.
+    record export-output {
+        data: list<u8>,
+        media-type: string,
+        extension: string,
+    }
+
+    export describe: func() -> exporter-meta;
+    export run: func(input: export-input) -> result<export-output, string>;
+}
+
+/// Command surface (`ext-command`): a plugin-provided CLI verb, run via
+/// `itala plugin exec <name>`.
+world command {
+    import host;
+
+    /// Declared identity; the CLI routes on `name`.
+    record command-spec {
+        id: string,
+        name: string,
+        description: string,
+    }
+
+    /// Command-line arguments, verbatim.
+    record command-input {
+        args: list<string>,
+    }
+
+    /// Output text and a process-style exit code (0 = success).
+    record command-output {
+        text: string,
+        exit-code: u32,
+    }
+
+    export describe: func() -> command-spec;
+    export run: func(input: command-input) -> result<command-output, string>;
+}
+
+/// Renderer surface (`ext-render`): renders the code blocks whose fence
+/// info tag it claims (e.g. `mermaid`), block-at-a-time.
+world renderer {
+    import host;
+
+    /// The fence info tag this renderer claims; the host routes a block
+    /// to the renderer whose claim matches the block's info tag.
+    record renderer-claim {
+        info-tag: string,
+    }
+
+    /// The verbatim block text (fence body, markers excluded).
+    record render-input {
+        block: string,
+    }
+
+    /// Accessibility metadata for the rendered replacement.
+    record a11y {
+        role: string,
+        label: string,
+    }
+
+    /// The rendered replacement text plus its accessibility metadata;
+    /// a11y is required, not defaulted.
+    record rendered-block {
+        text: string,
+        a11y: a11y,
+    }
+
+    export describe: func() -> renderer-claim;
+    export run: func(input: render-input) -> result<rendered-block, string>;
+}

@@ -14,7 +14,7 @@ use crate::capability::Capability;
 ///
 /// Manifests declare an `api_range` that must match this version for a plugin
 /// to load. Bump the major version for breaking API changes.
-pub const HOST_API_VERSION: Version = Version::new(0, 1, 0);
+pub const HOST_API_VERSION: Version = Version::new(0, 2, 0);
 
 /// A parsed `plugin.toml` manifest.
 ///

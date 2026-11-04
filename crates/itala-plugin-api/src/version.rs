@@ -30,7 +30,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn api_version_is_0_1() {
-        assert_eq!(api_version(), Version::new(0, 1, 0));
+    fn api_version_is_0_2() {
+        assert_eq!(api_version(), Version::new(0, 2, 0));
     }
 }
