@@ -142,6 +142,8 @@ fn run_find(index: &Search, fuzzy: &str) {
 /// the last matched body span, matched spans wrapped in `[...]`. Hits
 /// that matched only in title/tags/file carry no body spans and render
 /// as the bare path (the path is the payload, `graph orphans`-style).
+/// The path is flattened like snippet text: externally created files
+/// can carry control bytes or newlines in their names.
 async fn hit_line(
     texts: &mut NoteTexts<'_>,
     paths: &HashMap<NoteId, VfsPath>,
@@ -151,13 +153,15 @@ async fn hit_line(
         // Post-reconcile the worlds agree; drift still deserves a line.
         return hit.note_id.to_string();
     };
+    let mut line = String::new();
+    push_flat(&mut line, &path.to_string());
     if hit.snippet.is_empty() {
-        return path.to_string();
+        return line;
     }
     let Some(text) = texts.get(hit.note_id, path).await else {
-        return path.to_string();
+        return line;
     };
-    let mut line = format!("{path}: ");
+    line.push_str(": ");
     push_snippet(&mut line, text, &hit.snippet);
     line
 }

@@ -365,9 +365,14 @@ fn tag_filter_matches_inline_tags() {
 
 #[test]
 fn find_renders_file_and_title_lines() {
-    let s = seed_operators();
-    let out = find_stdout(&s.dir, "zeph");
-    let file = s.zephyr.strip_suffix(".md").expect("note path .md");
+    // A single-note vault: `find` subsequence-matches the whole
+    // file+title string, and a seeded note's random ULID tail can
+    // accidentally contain a short needle — with one note the line
+    // set is deterministic.
+    let dir = fresh_vault();
+    let zephyr = create_note(&dir, "Zephyr", "just wind\n");
+    let out = find_stdout(&dir, "zephyr");
+    let file = zephyr.strip_suffix(".md").expect("note path .md");
     // `file — title`; the stem-fallback title preserves the created
     // title's casing.
     assert_eq!(out, format!("{file} — Zephyr\n"), "find line wrong:\n{out}");
@@ -473,6 +478,59 @@ fn terminal_control_bytes_never_reach_search_output() {
     );
 }
 
+#[test]
+fn control_bytes_in_filenames_never_reach_hit_lines() {
+    let dir = fresh_vault();
+    // Externally created files (sync, import) can carry control bytes in
+    // names: the emitted path is flattened like snippet text. The escape
+    // rides the filename; the newline rides a directory name. `init`
+    // creates no Notes/ dir — only `notes create` does.
+    let notes = dir.path().join("Notes");
+    std::fs::create_dir_all(&notes).expect("create Notes dir");
+    std::fs::write(
+        notes.join("ev\u{1b}]52;c;aGVsbG8=\u{7}il-01JPTV7Z9ABCDEFGHJKMNPQRSV.md"),
+        "harbor beacon text\n",
+    )
+    .expect("write note");
+    let forged = notes.join("fake\nspoof");
+    std::fs::create_dir_all(&forged).expect("create dir");
+    std::fs::write(
+        forged.join("x-01JPTV7Z9ABCDEFGHJKMNPQRSW.md"),
+        "harbor beacon text\n",
+    )
+    .expect("write note");
+    let out = search_stdout(&dir, "beacon");
+    // One hit per line even when a directory name carries a newline, and
+    // no raw escape bytes on the path channel.
+    assert_eq!(out.lines().count(), 2, "one line per hit:\n{out:?}");
+    assert!(!out.contains('\u{1b}'), "escape byte in path:\n{out:?}");
+    let found = find_stdout(&dir, "ev");
+    assert!(
+        !found.contains('\u{1b}'),
+        "escape byte in find path:\n{found:?}"
+    );
+}
+
+#[test]
+fn external_edits_and_deletes_are_repaired_at_open() {
+    let s = seed_operators();
+    // Rewrite behind the index's back: len/mtime moved, so the next
+    // open re-extracts — the new term answers, the old one stops.
+    std::fs::write(s.dir.path().join(&s.kayak), "evergreen content\n").expect("rewrite note");
+    let out = search_stdout(&s.dir, "evergreen");
+    assert_eq!(
+        out,
+        format!("{}: [evergreen]\n", s.kayak),
+        "edit not repaired at open:\n{out}"
+    );
+    let stale = search_stdout(&s.dir, "kayak");
+    assert_eq!(stale, "", "stale term answered after repair:\n{stale}");
+    // External delete: no ghost at the next open.
+    std::fs::remove_file(s.dir.path().join(&s.kayaks)).expect("remove kayaks note");
+    let ghost = search_stdout(&s.dir, "stable");
+    assert_eq!(ghost, "", "ghost answered after delete:\n{ghost}");
+}
+
 // --- SC-3: rebuild + stats -------------------------------------------------
 
 /// Removes every persisted search record, simulating store loss.
@@ -563,4 +621,20 @@ fn rebuild_is_idempotent_and_ghost_free() {
         prefix.contains(&format!("{}: [kayak]", s.kayak)),
         "survivor missing:\n{prefix}"
     );
+}
+
+#[test]
+fn runtime_failures_exit_one_with_typed_error() {
+    // A directory that was never `init`ed: the pinned 2/1/0 taxonomy's
+    // exit-1 member (session-open failure), distinct from usage errors.
+    let nowhere = tempfile::tempdir().expect("tempdir");
+    cli()
+        .arg("search")
+        .arg("--vault")
+        .arg(nowhere.path())
+        .arg("anything")
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicates::str::contains("not an Itala vault"));
 }
