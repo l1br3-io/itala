@@ -22,9 +22,11 @@ use bytes::Bytes;
 use itala_kernel::search::{DynSearchStore, StoredSearchDoc};
 use itala_kernel::vfs::DynVfs;
 use itala_kernel::vfs_types::VfsPath;
-use itala_kernel::{Error, NoteId, Result};
+use itala_kernel::{Error, EventBus, KernelEvent, NoteId, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::SearchEngine;
 use crate::text::{self, SearchDoc};
@@ -250,12 +252,177 @@ impl Search {
 
     /// The report of the most recent full reconcile pass — the one
     /// [`Search::open`](Self::open) ran, unless
-    /// [`reconcile`](Self::reconcile) has run since. Surfaces the real
-    /// repair numbers without re-running a pass that, over just-opened
-    /// state, could only report zeroes.
+    /// [`reconcile`](Self::reconcile) or [`rebuild`](Self::rebuild) has
+    /// run since. Surfaces the real repair numbers without re-running a
+    /// pass that, over just-opened state, could only report zeroes.
     #[must_use]
     pub fn last_reconcile(&self) -> ReconcileReport {
         self.read_state().last_reconcile
+    }
+
+    /// Drops every stored document and re-derives the whole vault from
+    /// canonical Markdown — the explicit repair path for whatever the
+    /// len+mtime fast path cannot see (granularity misses, corrupt
+    /// records), and the [`KernelEvent::IndexRebuildRequested`] handler.
+    /// Publishes nothing (R3: a rebuild must not flood the bus into
+    /// `Lagged` storms; live views reconcile).
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    pub async fn rebuild(&self) -> Result<ReconcileReport> {
+        self.store.clear().await?;
+        self.reconcile().await
+    }
+
+    /// Applies one kernel event to the index — the event-mode core the
+    /// [`spawn`](Self::spawn) helper pumps the bus into.
+    ///
+    /// Returns the ids whose documents changed. Handlers are idempotent —
+    /// duplicates are valid (best-effort delivery, ADR-0007).
+    /// `NoteChanged` is deliberately ignored (hot path, editor milestone),
+    /// as is everything search does not own.
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    pub async fn handle_event(&self, event: KernelEvent) -> Result<Vec<NoteId>> {
+        match event {
+            KernelEvent::NoteSaved { id } => self.on_saved(id).await,
+            KernelEvent::NoteDeleted { id } => self.on_deleted(id).await,
+            KernelEvent::NoteRenamed { from, to } => self.on_renamed(from, to).await,
+            KernelEvent::IndexRebuildRequested => {
+                self.rebuild().await?;
+                Ok(self.indexed_ids())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Spawns the event-mode subscriber: a task that pumps the bus into
+    /// [`Search::handle_event`], falls back to a full
+    /// [`Search::reconcile`] on `Lagged` (ADR-0007), and stops when
+    /// `token` is cancelled. `await` the join handle to confirm shutdown.
+    ///
+    /// Search is a terminal consumer — the pump publishes nothing, so the
+    /// bus is borrowed only to subscribe. The subscription is created
+    /// synchronously, so every event published after this call returns is
+    /// received.
+    pub fn spawn(
+        search: Arc<Self>,
+        bus: &EventBus,
+        token: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let mut subscriber = bus.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => break,
+                    received = subscriber.recv() => match received {
+                        Ok(event) => {
+                            if let Err(e) = search.handle_event(event).await {
+                                tracing::warn!(error = %e, "search event handler failed");
+                            }
+                        }
+                        Err(RecvError::Lagged(skipped)) => {
+                            tracing::warn!(skipped, "search subscriber lagged: full reconcile");
+                            if let Err(e) = search.reconcile().await {
+                                tracing::warn!(error = %e, "search lagged reconcile failed");
+                            }
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        })
+    }
+
+    /// `NoteSaved`: re-extract the note at its known path; an unknown id
+    /// (a create, or a save racing the census) triggers a light metadata
+    /// re-walk that discovers it.
+    async fn on_saved(&self, id: NoteId) -> Result<Vec<NoteId>> {
+        let known = self.read_state().paths.get(&id).cloned();
+        if let Some(path) = known {
+            if let Some(doc) = self.refresh_note(id, &path).await? {
+                self.install_doc(id, path, doc);
+            } else {
+                // Vanished or unextractable between event and handling:
+                // fall back to eviction semantics.
+                self.evict(id).await?;
+            }
+        } else {
+            self.discover_new().await?;
+        }
+        Ok(vec![id])
+    }
+
+    /// `NoteDeleted`: evict the document from the engine and the store.
+    async fn on_deleted(&self, id: NoteId) -> Result<Vec<NoteId>> {
+        self.evict(id).await?;
+        Ok(vec![id])
+    }
+
+    /// `NoteRenamed { from, to }`: the two-`NoteId` reality. `from` is
+    /// evicted; a light walk discovers the destination (its id is
+    /// re-derived from the destination filename) and every other walked
+    /// note the index does not yet hold.
+    async fn on_renamed(&self, from: NoteId, to: NoteId) -> Result<Vec<NoteId>> {
+        self.evict(from).await?;
+        self.discover_new().await?;
+        Ok(vec![from, to])
+    }
+
+    /// Stats, reads, extracts, and persists one note at `path`. `None`
+    /// when the file is gone or unextractable (callers decide what that
+    /// means for their flow).
+    async fn refresh_note(&self, id: NoteId, path: &VfsPath) -> Result<Option<SearchDoc>> {
+        let meta = match self.vfs.stat(path).await {
+            Ok(meta) => meta,
+            Err(Error::NotFound { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let bytes = self.vfs.read(path).await?;
+        self.extract_and_put(id, path, &bytes, meta.len, meta.modified)
+            .await
+    }
+
+    /// Indexes every walked note the index does not currently hold (the
+    /// light discovery pass behind saves of unknown ids and renames).
+    async fn discover_new(&self) -> Result<()> {
+        let known: HashSet<NoteId> = self.read_state().paths.keys().copied().collect();
+        for note in walk_notes(self.vfs.as_ref()).await? {
+            if known.contains(&note.id) {
+                continue;
+            }
+            let WalkedNote { id, path, .. } = note;
+            if let Some(doc) = self.refresh_note(id, &path).await? {
+                self.install_doc(id, path, doc);
+            }
+        }
+        Ok(())
+    }
+
+    /// Evicts one note from the engine and the store; its path goes too.
+    /// Evicting an unknown id is a no-op (mirrors the store's remove).
+    async fn evict(&self, id: NoteId) -> Result<()> {
+        self.store.remove(id).await?;
+        {
+            let mut state = self.write_state();
+            state.engine.evict(id);
+            state.paths.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// Installs one fresh document: engine upsert plus the walked path.
+    fn install_doc(&self, id: NoteId, path: VfsPath, doc: SearchDoc) {
+        let mut state = self.write_state();
+        state.engine.upsert(doc);
+        state.paths.insert(id, path);
+    }
+
+    /// Every indexed id, sorted (the affected set a rebuild reports).
+    fn indexed_ids(&self) -> Vec<NoteId> {
+        self.read_state().engine.docs.keys().copied().collect()
     }
 
     /// Reads, extracts, and persists one note's fresh document. `None`
