@@ -1,5 +1,5 @@
-//! Host-side projections of the WIT surface records
-//! ([`itala:plugin@0.2.0`]).
+//! Host-side projections of the WIT surface records of the
+//! `itala:plugin@0.2.0` package.
 //!
 //! These plain Rust types mirror the records in `wit/plugin.wit`
 //! one-to-one so the host tree never depends on guest-side bindgen

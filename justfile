@@ -28,6 +28,15 @@ doc: (quietly 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace')
 # open questions. Requires `rustup target add wasm32-unknown-unknown`.
 check-wasm: (quietly "cargo check -p itala-kernel -p itala-note --target wasm32-unknown-unknown")
 
+# Build plugins/* guests as wasm32-wasip2 components (M5 ext-wit).
+# Requires `rustup target add wasm32-wasip2`. The header check confirms
+# the artifact is a component (version 0xd), not a core module.
+build-plugins:
+    {{just_executable()}} quietly 'cargo build --target wasm32-wasip2 -p fixture-hello'
+    @out=target/wasm32-wasip2/debug/fixture_hello.wasm; \
+        test -f "$out" && [ "$(xxd -p -l 8 "$out")" = "0061736d0d000100" ] \
+        || { echo "component artifact missing or not a component: $out"; exit 1; }
+
 # Run a command via the shell, printing its combined output only when it
 # fails. Kept last so the parameterless `default` above stays just's
 # default recipe (just picks the first recipe when `just` is invoked
