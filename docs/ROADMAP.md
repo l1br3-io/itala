@@ -60,15 +60,15 @@ as a post-launch direction.
 
 ## Milestones
 
-**CURRENT MILESTONE: M3 — Connect** (requirements live in the local `SPEC-*.md` working files, see AGENTS.md).
+**CURRENT MILESTONE: M4 — Find** (requirements live in the local `SPEC-*.md` working files, see AGENTS.md).
 
 | # | Milestone | State |
 |---|-----------|-------|
 | M0 | Foundation | ✅ Shipped |
 | M1 | Vaults & Notes | ✅ Shipped |
 | M2 | Write Engine | ✅ Shipped |
-| M3 | Connect | 🔵 Current |
-| M4 | Find | Not started |
+| M3 | Connect | ✅ Shipped |
+| M4 | Find | 🔵 Current |
 | M5 | Extend | Not started |
 
 The product is built **CLI-first** through M0–M5 to exercise the kernel and plugin host
