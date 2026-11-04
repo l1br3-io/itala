@@ -249,14 +249,15 @@ async fn occurrence_line(
 }
 
 /// Per-command text cache for occurrence lines: one read per source
-/// note, however many links or mentions it contributes.
-struct NoteTexts<'v> {
+/// note, however many links or mentions it contributes. Shared with the
+/// search handlers (the same one-read-per-note discipline).
+pub struct NoteTexts<'v> {
     vault: &'v Vault,
     texts: HashMap<NoteId, Option<String>>,
 }
 
 impl<'v> NoteTexts<'v> {
-    fn new(vault: &'v Vault) -> Self {
+    pub fn new(vault: &'v Vault) -> Self {
         Self {
             vault,
             texts: HashMap::new(),
@@ -265,7 +266,7 @@ impl<'v> NoteTexts<'v> {
 
     /// The source note's whole text, memoized by id (a failed read is
     /// cached too — a broken note is not retried per occurrence).
-    async fn get(&mut self, id: NoteId, path: &VfsPath) -> Option<&str> {
+    pub async fn get(&mut self, id: NoteId, path: &VfsPath) -> Option<&str> {
         // entry().or_insert_with cannot hold the await; probe, then fill.
         if !self.texts.contains_key(&id) {
             let text = note_text(self.vault, path).await;
@@ -277,7 +278,8 @@ impl<'v> NoteTexts<'v> {
 
 /// id → path over the vault's note list (post-reconcile the graph's world
 /// and the vault's agree; the vault is the canonical source for display).
-async fn note_paths(vault: &Vault) -> Result<HashMap<NoteId, VfsPath>> {
+/// Shared with the search handlers.
+pub async fn note_paths(vault: &Vault) -> Result<HashMap<NoteId, VfsPath>> {
     let notes = vault.list_notes().await.context("list_notes failed")?;
     Ok(notes.into_iter().map(|meta| (meta.id, meta.path)).collect())
 }

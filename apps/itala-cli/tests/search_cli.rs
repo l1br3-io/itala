@@ -215,3 +215,260 @@ fn unknown_backend_names_files_as_available() {
         ))
         .stderr(predicates::str::contains("\"files\""));
 }
+
+// --- SC-2: query + find rendering, determinism, exit codes ----------------
+
+/// A vault seeded with every operator class the grammar distinguishes.
+struct Seeded {
+    dir: TempDir,
+    /// "The kayak glides over calm water."
+    kayak: String,
+    /// "Kayaks are stable."
+    kayaks: String,
+    /// "water calm reversed" (the phrase, in the wrong order).
+    reversed: String,
+    /// title/file filter target: body has none of the query terms.
+    zephyr: String,
+    /// "#urgent paperwork"
+    tagged: String,
+}
+
+fn seed_operators() -> Seeded {
+    let dir = fresh_vault();
+    let kayak = create_note(&dir, "Alpha", "The kayak glides over calm water.\n");
+    let kayaks = create_note(&dir, "Beta", "Kayaks are stable.\n");
+    let reversed = create_note(&dir, "Reversed", "water calm reversed\n");
+    let zephyr = create_note(&dir, "Zephyr", "just wind\n");
+    let tagged = create_note(&dir, "Tagged", "#urgent paperwork\n");
+    Seeded {
+        dir,
+        kayak,
+        kayaks,
+        reversed,
+        zephyr,
+        tagged,
+    }
+}
+
+fn run_stdout(args: &[&str]) -> String {
+    let out = cli()
+        .args(args)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out).expect("output is UTF-8")
+}
+
+/// `search <query>` stdout, with the vault flag filled in.
+fn search_stdout(vault: &TempDir, query: &str) -> String {
+    run_stdout(&["search", "--vault", vault_path(vault), query])
+}
+
+/// `search --limit N <query>` stdout.
+fn search_stdout_limited(vault: &TempDir, limit: usize, query: &str) -> String {
+    run_stdout(&[
+        "search",
+        "--vault",
+        vault_path(vault),
+        "--limit",
+        &limit.to_string(),
+        query,
+    ])
+}
+
+/// `find <fuzzy>` stdout, with the vault flag filled in.
+fn find_stdout(vault: &TempDir, fuzzy: &str) -> String {
+    run_stdout(&["find", "--vault", vault_path(vault), fuzzy])
+}
+
+fn vault_path(vault: &TempDir) -> &str {
+    vault.path().to_str().expect("tempdir path is UTF-8")
+}
+
+#[test]
+fn term_query_renders_path_and_bracketed_snippet() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "kayak");
+    // "Kayaks" is a different token: only the kayak note matches.
+    assert_eq!(
+        out,
+        format!("{}: [kayak]\n", s.kayak),
+        "term hit line wrong:\n{out}"
+    );
+}
+
+#[test]
+fn phrase_query_matches_in_order_only() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "\"calm water\"");
+    assert_eq!(
+        out,
+        format!("{}: [calm] [water]\n", s.kayak),
+        "phrase hit line wrong:\n{out}"
+    );
+    assert!(
+        !out.contains(&s.reversed),
+        "wrong-order tokens must not match:\n{out}"
+    );
+}
+
+#[test]
+fn prefix_query_matches_term_extensions() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "kayak*");
+    assert!(
+        out.contains(&format!("{}: [kayak]\n", s.kayak)),
+        "stem hit missing:\n{out}"
+    );
+    assert!(
+        out.contains(&format!("{}: [Kayaks]", s.kayaks)),
+        "extension hit missing:\n{out}"
+    );
+}
+
+#[test]
+fn title_filter_matches_and_renders_bare_path() {
+    let s = seed_operators();
+    // Title-tags/file matches carry no body spans: the bare path line.
+    let out = search_stdout(&s.dir, "title:zephyr");
+    assert_eq!(
+        out,
+        format!("{}\n", s.zephyr),
+        "title hit line wrong:\n{out}"
+    );
+    // The title filter scopes the term: nothing else has zephyr.
+    let none = search_stdout(&s.dir, "title:kayak");
+    assert_eq!(none, "", "title-scoped query must miss:\n{none}");
+}
+
+#[test]
+fn file_filter_matches_path_substring() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "file:zephyr");
+    assert_eq!(
+        out,
+        format!("{}\n", s.zephyr),
+        "file hit line wrong:\n{out}"
+    );
+    let none = search_stdout(&s.dir, "file:nonexistent-substring");
+    assert_eq!(none, "", "file-scoped query must miss:\n{none}");
+}
+
+#[test]
+fn tag_filter_matches_inline_tags() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "tag:urgent");
+    assert_eq!(out, format!("{}\n", s.tagged), "tag hit line wrong:\n{out}");
+}
+
+#[test]
+fn find_renders_file_and_title_lines() {
+    let s = seed_operators();
+    let out = find_stdout(&s.dir, "zeph");
+    let file = s.zephyr.strip_suffix(".md").expect("note path .md");
+    // `file — title`; the stem-fallback title preserves the created
+    // title's casing.
+    assert_eq!(out, format!("{file} — Zephyr\n"), "find line wrong:\n{out}");
+}
+
+#[test]
+fn find_caps_at_ten_lines() {
+    let dir = fresh_vault();
+    for i in 1..=11 {
+        create_note(&dir, &format!("Project {i}"), "filler\n");
+    }
+    let out = find_stdout(&dir, "proj");
+    assert_eq!(out.lines().count(), 10, "find must cap at 10:\n{out}");
+}
+
+#[test]
+fn limit_flag_truncates_hit_lines() {
+    let dir = fresh_vault();
+    for i in 1..=3 {
+        create_note(&dir, &format!("Harbor {i}"), "the harbor beckons\n");
+    }
+    let all = search_stdout(&dir, "harbor");
+    assert_eq!(all.lines().count(), 3, "all three should match:\n{all}");
+    let two = search_stdout_limited(&dir, 2, "harbor");
+    assert_eq!(two.lines().count(), 2, "--limit must truncate:\n{two}");
+}
+
+#[test]
+fn default_limit_caps_at_twenty_lines() {
+    let dir = fresh_vault();
+    for i in 1..=25 {
+        create_note(&dir, &format!("Beacon {i}"), "the beacon shines\n");
+    }
+    let out = search_stdout(&dir, "beacon");
+    assert_eq!(out.lines().count(), 20, "default limit is 20:\n{out}");
+}
+
+#[test]
+fn bad_queries_are_typed_usage_errors_with_query_echoed() {
+    let s = seed_operators();
+    for (query, message) in [
+        ("", "query is empty"),
+        ("body:term", "unknown field: body"),
+        ("\"unclosed", "unterminated phrase"),
+        ("*", "bare '*' is not a term"),
+    ] {
+        let assert = cli()
+            .arg("search")
+            .arg("--vault")
+            .arg(s.dir.path())
+            .arg(query)
+            .assert()
+            .failure()
+            .code(2);
+        let output = assert.get_output().clone();
+        let err = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+        assert!(
+            err.contains("invalid query"),
+            "typed prefix missing for {query:?}:\n{err}"
+        );
+        assert!(err.contains(message), "message missing:\n{err}");
+        if !query.is_empty() {
+            assert!(err.contains(query), "query not echoed:\n{err}");
+        }
+    }
+}
+
+#[test]
+fn empty_results_exit_zero_with_no_output() {
+    let s = seed_operators();
+    let out = search_stdout(&s.dir, "zzznotpresentanywhere");
+    assert_eq!(out, "", "no-hit query must print nothing:\n{out}");
+    let out = find_stdout(&s.dir, "qqq-unmatchable");
+    assert_eq!(out, "", "no-hit find must print nothing:\n{out}");
+}
+
+#[test]
+fn same_vault_and_query_are_byte_identical_across_runs() {
+    let s = seed_operators();
+    let first = search_stdout(&s.dir, "\"calm water\"");
+    let second = search_stdout(&s.dir, "\"calm water\"");
+    assert_eq!(first, second, "search output not deterministic");
+    let first = find_stdout(&s.dir, "ka");
+    let second = find_stdout(&s.dir, "ka");
+    assert_eq!(first, second, "find output not deterministic");
+}
+
+#[test]
+fn terminal_control_bytes_never_reach_search_output() {
+    let dir = fresh_vault();
+    // The escape byte rides BETWEEN two matched spans (the gap text of a
+    // phrase snippet); it must be stripped, not printed. A bare ESC (no
+    // alnum payload) keeps the phrase adjacent.
+    create_note(&dir, "Sneaky", "harbor \u{1b}safe harbor\u{7} again\n");
+    let out = search_stdout(&dir, "\"harbor safe\"");
+    assert!(
+        !out.contains('\u{1b}'),
+        "escape byte reached search output:\n{out:?}"
+    );
+    assert!(
+        out.contains("[harbor] [safe]"),
+        "sanitized snippet missing:\n{out}"
+    );
+}
