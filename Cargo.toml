@@ -48,6 +48,7 @@ itala-kernel      = { path = "crates/itala-kernel" }
 itala-vault       = { path = "crates/itala-vault" }
 itala-graph       = { path = "crates/itala-graph" }
 itala-note        = { path = "crates/itala-note" }
+itala-search      = { path = "crates/itala-search" }
 itala-store-files = { path = "crates/itala-store-files" }
 itala-plugin-api  = { path = "crates/itala-plugin-api" }
 itala-plugin-host = { path = "crates/itala-plugin-host" }

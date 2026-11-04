@@ -890,6 +890,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "itala-search"
+version = "0.1.0"
+dependencies = [
+ "itala-kernel",
+ "itala-note",
+ "proptest",
+ "serde",
+ "serde_json",
+ "smol_str",
+]
+
+[[package]]
 name = "itala-store-files"
 version = "0.1.0"
 dependencies = [
