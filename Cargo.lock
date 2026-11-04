@@ -771,6 +771,7 @@ dependencies = [
  "itala-graph",
  "itala-kernel",
  "itala-note",
+ "itala-search",
  "itala-store-files",
  "itala-vault",
  "itala-vfs-fs",
