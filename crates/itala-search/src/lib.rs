@@ -13,5 +13,6 @@ pub mod engine;
 pub mod query;
 pub mod text;
 
+pub use engine::{SearchEngine, SearchHit};
 pub use query::{Clause, Field, FieldSet, Query, SearchError};
 pub use text::{SearchDoc, Token};

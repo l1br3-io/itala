@@ -1,0 +1,315 @@
+//! Execution fixtures for the search engine (SE-3+): a hand-built
+//! ~10-doc corpus pins exhaustive expected results per clause form — AND
+//! intersection, phrase adjacency/gap/field-boundary, prefix expansion,
+//! field scoping, file substring, tag exact — plus ghost-free
+//! upsert/evict through the public API and typed errors through
+//! `search`. Ranking invariants and golden scores (SE-4) and quick-open
+//! fixtures (SE-5) live here too.
+
+use std::str::FromStr;
+
+use itala_kernel::NoteId;
+use itala_search::query::SearchError;
+use itala_search::text::{SearchDoc, tokenize};
+use itala_search::{SearchEngine, SearchHit};
+use smol_str::SmolStr;
+
+/// Deterministic ids: lexicographic order == numeric order.
+fn nid(suffix: u8) -> NoteId {
+    NoteId::from_str(&format!("000000000000000000000000{suffix:02}")).unwrap()
+}
+
+fn doc(note_id: NoteId, title: Option<&str>, body: &str, tags: &[&str], file: &str) -> SearchDoc {
+    SearchDoc {
+        note_id,
+        title: title.map(SmolStr::new),
+        body: tokenize(body),
+        tags: tags.iter().map(|t| SmolStr::new(*t)).collect(),
+        file: SmolStr::new(file),
+    }
+}
+
+/// The fixture corpus. Fields chosen so every feature has a
+/// distinguishing case (no stemming: "graphs" ≠ "graph").
+fn corpus() -> SearchEngine {
+    SearchEngine::build([
+        doc(
+            nid(1),
+            Some("Graph Resolver"),
+            "The graph resolver links notes",
+            &["graph"],
+            "notes/graph-resolver",
+        ),
+        doc(
+            nid(2),
+            Some("Link Semantics"),
+            "Links connect notes in the graph",
+            &["links"],
+            "notes/link-semantics",
+        ),
+        doc(
+            nid(3),
+            None,
+            "Vault overview without keywords",
+            &[],
+            "docs/vault-overview",
+        ),
+        doc(
+            nid(4),
+            Some("Graph Theory"),
+            "Theory of graphs and notes",
+            &["graph theory"],
+            "theory/graph-theory",
+        ),
+        // Title/body split on purpose: "resolver pitfalls" exists as
+        // words in the doc but never adjacently within one field.
+        doc(
+            nid(5),
+            Some("Resolver"),
+            "Pitfalls and gotchas",
+            &["inbox"],
+            "notes/resolver-pitfalls",
+        ),
+        doc(
+            nid(6),
+            Some("Code Samples"),
+            "Snippet samples for tests",
+            &["code"],
+            "dev/code-samples",
+        ),
+        doc(
+            nid(7),
+            Some("Zettelkasten"),
+            "graph graph graph density",
+            &[],
+            "zettel/graph-density",
+        ),
+        doc(
+            nid(8),
+            Some("Archive"),
+            "Old archived material",
+            &["archive"],
+            "archive/old",
+        ),
+        doc(nid(9), Some("Tagged Inbox"), "", &["inbox"], "meta/inbox"),
+        doc(nid(10), Some("Graph"), "", &[], "graph"),
+    ])
+}
+
+/// Sorted note ids of a query's hits (order-independent: ranking order is
+/// pinned separately by the SE-4 fixtures).
+fn hit_ids(engine: &SearchEngine, query: &str) -> Vec<NoteId> {
+    let mut ids: Vec<NoteId> = engine
+        .search(query)
+        .unwrap_or_else(|e| panic!("fixture query must parse: {e}"))
+        .iter()
+        .map(|hit| hit.note_id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn expect(engine: &SearchEngine, query: &str, expected: &[u8]) {
+    let want: Vec<NoteId> = expected.iter().map(|&n| nid(n)).collect();
+    assert_eq!(
+        hit_ids(engine, query),
+        want,
+        "unexpected hit set for query {query:?}"
+    );
+}
+
+fn hit_of(hits: &[SearchHit], id: NoteId) -> &SearchHit {
+    hits.iter().find(|h| h.note_id == id).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// Bare terms: OR across fields, AND across clauses
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_term_matches_in_any_field() {
+    // graph: d1 (title+body+tags), d2 (body), d4 (title+tags),
+    // d7 (body), d10 (title). "graphs" in d4's body does not match (no
+    // stemming) — that difference is pinned below via matched fields.
+    expect(&corpus(), "graph", &[1, 2, 4, 7, 10]);
+}
+
+#[test]
+fn multi_term_queries_and_together() {
+    expect(&corpus(), "graph notes", &[1, 2, 4]);
+}
+
+#[test]
+fn and_intersection_can_be_empty() {
+    expect(&corpus(), "graph zzzz", &[]);
+}
+
+#[test]
+fn matched_fields_report_where_the_term_hit() {
+    let hits = corpus().search("graph").unwrap();
+    let d1 = hit_of(&hits, nid(1));
+    assert!(d1.matched.title && d1.matched.body && d1.matched.tags);
+    let d2 = hit_of(&hits, nid(2));
+    assert!(d2.matched.body && !d2.matched.title && !d2.matched.tags);
+    let d4 = hit_of(&hits, nid(4));
+    // "graphs" (body) ≠ "graph": d4 matches title + tags only.
+    assert!(d4.matched.title && d4.matched.tags && !d4.matched.body);
+    let d10 = hit_of(&hits, nid(10));
+    assert!(d10.matched.title && !d10.matched.body && !d10.matched.tags);
+}
+
+// ---------------------------------------------------------------------------
+// Phrases: adjacent ordinals within one field
+// ---------------------------------------------------------------------------
+
+#[test]
+fn phrase_requires_adjacent_positions() {
+    // d1 body "The graph resolver …": graph@1 resolver@2 — adjacent.
+    // d1 title "Graph Resolver" matches too.
+    expect(&corpus(), "\"graph resolver\"", &[1]);
+}
+
+#[test]
+fn phrase_with_a_gap_does_not_match() {
+    // d1 body: the@0 graph@1 resolver@2 — "the resolver" needs
+    // resolver@1. Nothing else holds both words.
+    expect(&corpus(), "\"the resolver\"", &[]);
+}
+
+#[test]
+fn phrase_never_matches_across_field_boundaries() {
+    // d5 has "resolver" in the title and "pitfalls" in the body; the
+    // phrase exists as words but never adjacently within one field.
+    expect(&corpus(), "\"resolver pitfalls\"", &[]);
+}
+
+#[test]
+fn phrase_matches_multi_word_tags_via_tag_field_phrase() {
+    // d4's single tag "graph theory" tokenizes to graph@0 theory@1 in
+    // the tags field.
+    expect(&corpus(), "tag:\"graph theory\"", &[4]);
+}
+
+// ---------------------------------------------------------------------------
+// Prefix: term-dictionary range expansion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prefix_expands_over_the_term_dictionary() {
+    // resol* → "resolver": d1 (title, body), d5 (title).
+    expect(&corpus(), "resol*", &[1, 5]);
+}
+
+#[test]
+fn prefix_matches_longer_forms_the_bare_term_misses() {
+    // graph* expands to "graphs" too, so d4 now also matches in body.
+    let hits = corpus().search("graph*").unwrap();
+    let d4 = hit_of(&hits, nid(4));
+    assert!(d4.matched.body, "graphs in d4 body matches via prefix");
+}
+
+#[test]
+fn prefix_with_no_expansion_is_empty() {
+    expect(&corpus(), "zz*", &[]);
+}
+
+// ---------------------------------------------------------------------------
+// Field scoping
+// ---------------------------------------------------------------------------
+
+#[test]
+fn title_scope_restricts_matching_to_titles() {
+    // Bare "graph" is {1,2,4,7,10}; title-only is {1,4,10} (drops the
+    // body-only matches d2, d7).
+    expect(&corpus(), "title:graph", &[1, 4, 10]);
+}
+
+#[test]
+fn tag_scope_is_exact_on_the_normalized_string() {
+    // d1's tag list holds "graph"; d4's holds the single tag
+    // "graph theory" — exact means d4 does not match `tag:graph`.
+    expect(&corpus(), "tag:graph", &[1]);
+}
+
+#[test]
+fn tag_scope_matches_inbox_tags() {
+    expect(&corpus(), "tag:inbox", &[5, 9]);
+}
+
+#[test]
+fn file_scope_is_case_insensitive_substring() {
+    expect(&corpus(), "file:notes", &[1, 2, 5]);
+    expect(&corpus(), "file:Notes", &[1, 2, 5]);
+}
+
+#[test]
+fn file_scope_substring_matches_any_path_segment() {
+    expect(&corpus(), "file:graph", &[1, 4, 7, 10]);
+}
+
+#[test]
+fn file_only_match_carries_an_empty_matched_field_set() {
+    let hits = corpus().search("file:notes").unwrap();
+    assert!(hits.iter().all(|h| h.matched.is_empty()));
+}
+
+#[test]
+fn field_scoped_clauses_combine_with_bare_clauses() {
+    expect(&corpus(), "resolver tag:inbox", &[5]);
+    expect(&corpus(), "title:graph tag:inbox", &[]);
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance: ghost-free through the public API
+// ---------------------------------------------------------------------------
+
+#[test]
+fn upsert_overwrite_leaves_no_ghost_hits() {
+    let mut engine = SearchEngine::build([doc(nid(1), None, "alpha", &[], "a")]);
+    expect(&engine, "alpha", &[1]);
+    engine.upsert(doc(nid(1), None, "beta", &[], "a"));
+    expect(&engine, "alpha", &[]);
+    expect(&engine, "beta", &[1]);
+}
+
+#[test]
+fn evict_then_search_is_empty() {
+    let mut engine = SearchEngine::build([doc(nid(1), None, "alpha", &[], "a")]);
+    engine.evict(nid(1));
+    expect(&engine, "alpha", &[]);
+    expect(&engine, "file:a", &[]);
+}
+
+// ---------------------------------------------------------------------------
+// Empty index and typed errors through search
+// ---------------------------------------------------------------------------
+
+#[test]
+fn empty_index_returns_empty_for_every_clause_form() {
+    let engine = SearchEngine::default();
+    for query in [
+        "graph",
+        "\"graph resolver\"",
+        "gr*",
+        "file:notes",
+        "tag:graph",
+        "graph tag:inbox file:x",
+    ] {
+        assert!(engine.search(query).unwrap().is_empty(), "{query}");
+    }
+}
+
+#[test]
+fn parse_errors_surface_typed_through_search() {
+    let engine = corpus();
+    assert_eq!(engine.search(""), Err(SearchError::EmptyQuery));
+    assert_eq!(engine.search("*"), Err(SearchError::BareStar));
+    assert_eq!(
+        engine.search("body:graph"),
+        Err(SearchError::UnknownField(SmolStr::new("body")))
+    );
+    assert_eq!(
+        engine.search("\"unterminated"),
+        Err(SearchError::UnterminatedPhrase)
+    );
+}

@@ -53,7 +53,7 @@ impl Field {
 /// The set of fields a clause matches in. Bare clauses carry
 /// [`FieldSet::any`] (title + body + tags, OR across them — the AND is
 /// across clauses).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct FieldSet {
     /// Title membership.
     pub title: bool,

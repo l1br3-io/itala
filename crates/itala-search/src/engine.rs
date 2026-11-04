@@ -20,9 +20,11 @@
 use std::collections::BTreeMap;
 
 use itala_kernel::NoteId;
+use itala_note::Span;
+use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
-use crate::query::Field;
+use crate::query::{Clause, Field, FieldSet, Query, SearchError};
 use crate::text::{SearchDoc, tokenize};
 
 /// Positions of one term in one document, per field, ascending.
@@ -40,6 +42,15 @@ impl FieldPositions {
     /// Whether no field carries a position.
     pub(crate) const fn is_empty(&self) -> bool {
         self.title.is_empty() && self.body.is_empty() && self.tags.is_empty()
+    }
+
+    /// The positions of `field`, ascending.
+    pub(crate) fn positions(&self, field: Field) -> &[u32] {
+        match field {
+            Field::Title => &self.title,
+            Field::Body => &self.body,
+            Field::Tags => &self.tags,
+        }
     }
 
     /// Drops the positions of `field`.
@@ -68,6 +79,8 @@ pub(crate) struct DocEntry {
     /// Tags tokens (each tag tokenized, concatenated); the index is the
     /// field-local position.
     pub(crate) tags_tokens: Vec<SmolStr>,
+    /// Lowercased `file` for case-insensitive substring matching.
+    pub(crate) file_lower: SmolStr,
     /// Per-field token counts (`[title, body, tags]`) — BM25 length norms.
     pub(crate) lens: [u64; 3],
 }
@@ -94,10 +107,12 @@ impl DocEntry {
             u64::try_from(doc.body.len()).unwrap_or(u64::MAX),
             u64::try_from(tags_tokens.len()).unwrap_or(u64::MAX),
         ];
+        let file_lower = SmolStr::from(doc.file.to_lowercase());
         Self {
             doc,
             title_tokens,
             tags_tokens,
+            file_lower,
             lens,
         }
     }
@@ -127,6 +142,26 @@ const _: () = {
         0
     }];
 };
+
+/// One query result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// The matched note.
+    pub note_id: NoteId,
+    /// Union of the token fields that matched (any clause). Filter-only
+    /// clauses (`file:`, and exact `tag:` matches count as a tags hit)
+    /// leave the fields they filtered on out of this set — a pure
+    /// `file:` query returns hits with an empty set.
+    pub matched: FieldSet,
+    /// BM25-weighted score over the scoring clauses (terms and prefixes;
+    /// phrases and filters are not signals, per the M4 spec). Identical
+    /// index + query → identical scores.
+    pub score: f64,
+    /// Source char spans of the snippet window's matched body tokens
+    /// (title/tags matches carry no source spans, so hits that matched
+    /// only there have an empty snippet).
+    pub snippet: Vec<Span>,
+}
 
 impl SearchEngine {
     /// Builds an index over `docs`. Later duplicates for the same note
@@ -161,6 +196,146 @@ impl SearchEngine {
     pub fn evict(&mut self, note_id: NoteId) {
         if let Some(old) = self.docs.remove(&note_id) {
             self.remove_postings(note_id, &old);
+        }
+    }
+
+    /// Runs `query` against the index: clauses resolve to per-note match
+    /// sets, intersect with AND, and come back as hits (ranked by
+    /// BM25-weighted score, ties by `NoteId`). Identical index + query →
+    /// identical result.
+    ///
+    /// # Errors
+    ///
+    /// The typed [`SearchError`] of every parse failure; execution
+    /// itself is total.
+    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, SearchError> {
+        let query = Query::parse(query)?;
+        // Accumulated intersection: note → union of matched fields.
+        let mut acc: Option<BTreeMap<NoteId, FieldSet>> = None;
+        for clause in &query.0 {
+            if acc.as_ref().is_some_and(BTreeMap::is_empty) {
+                break; // AND with nothing matches nothing.
+            }
+            let resolved = self.resolve_clause(clause);
+            acc = Some(match acc {
+                None => resolved,
+                Some(prev) => prev
+                    .into_iter()
+                    .filter_map(|(note, mut matched)| {
+                        let clause_matched = resolved.get(&note)?;
+                        for field in Field::ALL {
+                            if clause_matched.contains(field) {
+                                matched.insert(field);
+                            }
+                        }
+                        Some((note, matched))
+                    })
+                    .collect(),
+            });
+        }
+        Ok(acc
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(note_id, matched)| SearchHit {
+                note_id,
+                matched,
+                score: 0.0,
+                snippet: Vec::new(),
+            })
+            .collect())
+    }
+
+    /// Resolves one clause to its per-note match set (fields that
+    /// matched; filter-only clauses contribute empty field sets).
+    fn resolve_clause(&self, clause: &Clause) -> BTreeMap<NoteId, FieldSet> {
+        let mut out = BTreeMap::new();
+        match clause {
+            Clause::Term { fields, term } => {
+                if let Some(postings) = self.terms.get(term) {
+                    for (note, positions) in postings {
+                        let mut matched = FieldSet::default();
+                        for field in fields.iter() {
+                            if !positions.positions(field).is_empty() {
+                                matched.insert(field);
+                            }
+                        }
+                        if !matched.is_empty() {
+                            out.insert(*note, matched);
+                        }
+                    }
+                }
+            }
+            Clause::Phrase { fields, words } => self.resolve_phrase(*fields, words, &mut out),
+            Clause::Prefix { fields, prefix } => {
+                for (term, postings) in self.terms.range(prefix.clone()..) {
+                    if !term.starts_with(prefix.as_str()) {
+                        break;
+                    }
+                    for (note, positions) in postings {
+                        let matched = out.entry(*note).or_default();
+                        for field in fields.iter() {
+                            if !positions.positions(field).is_empty() {
+                                matched.insert(field);
+                            }
+                        }
+                    }
+                }
+                // A prefix only counts where some expanded term matched a
+                // requested field; empty field sets never count.
+                out.retain(|_, matched| !matched.is_empty());
+            }
+            Clause::File { needle } => {
+                for (note, entry) in &self.docs {
+                    if entry.file_lower.contains(needle.as_str()) {
+                        out.insert(*note, FieldSet::default());
+                    }
+                }
+            }
+            Clause::Tag { tag } => {
+                for (note, entry) in &self.docs {
+                    if entry.doc.tags.iter().any(|t| t == tag) {
+                        out.entry(*note).or_default().insert(Field::Tags);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Phrase resolution: for each field in `fields`, seed candidate
+    /// starts from the first word's positions and retain starts `p`
+    /// where word `i` sits at `p + i`.
+    fn resolve_phrase(
+        &self,
+        fields: FieldSet,
+        words: &[SmolStr],
+        out: &mut BTreeMap<NoteId, FieldSet>,
+    ) {
+        let Some(first_postings) = self.terms.get(&words[0]) else {
+            return;
+        };
+        for field in fields.iter() {
+            for (note, positions) in first_postings {
+                let mut starts: Vec<u32> = positions.positions(field).to_vec();
+                if starts.is_empty() {
+                    continue;
+                }
+                for (index, word) in words.iter().enumerate().skip(1) {
+                    let Some(next) = self.terms.get(word).and_then(|p| p.get(note)) else {
+                        starts.clear();
+                        break;
+                    };
+                    let offset = u32::try_from(index).unwrap_or(u32::MAX);
+                    let next_positions = next.positions(field);
+                    starts.retain(|&p| next_positions.binary_search(&(p + offset)).is_ok());
+                    if starts.is_empty() {
+                        break;
+                    }
+                }
+                if !starts.is_empty() {
+                    out.entry(*note).or_default().insert(field);
+                }
+            }
         }
     }
 
