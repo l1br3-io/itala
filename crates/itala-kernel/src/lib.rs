@@ -22,6 +22,7 @@ pub mod id;
 pub mod link_lookup;
 pub mod manifest;
 pub mod persistence;
+pub mod search;
 pub mod shutdown;
 pub mod vfs;
 pub mod vfs_types;
@@ -39,6 +40,7 @@ pub use history::{DynHistoryStore, HistoryEntry, HistoryStore, IntoDynHistory, i
 pub use id::{BlockId, HistoryId, LinkId, NoteId, PluginId, VaultId};
 pub use link_lookup::{LinkOccurrence, LinkOccurrenceLookup};
 pub use manifest::{PluginManifest, PluginType};
+pub use search::{DynSearchStore, IntoDynSearch, SearchStore, StoredSearchDoc, into_dyn_search};
 pub use shutdown::Kernel;
 pub use vfs::{DynVfs, IntoDyn, Vfs, into_dyn};
 pub use vfs_types::{DirEntry, Metadata, VfsEvent, VfsPath};
