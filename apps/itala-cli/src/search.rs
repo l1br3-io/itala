@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use itala_kernel::NoteId;
@@ -53,9 +53,9 @@ pub async fn handle_search(
     }
     let session = crate::open_session(&root).await?;
     match action {
-        // SC-3 implements the maintenance handlers.
-        Some(SearchAction::Rebuild | SearchAction::Stats) => {
-            let _ = &session.search;
+        Some(SearchAction::Rebuild) => rebuild(&session.search).await,
+        Some(SearchAction::Stats) => {
+            stats(&session.search);
             Ok(())
         }
         None => {
@@ -71,6 +71,33 @@ pub async fn handle_find(root: PathBuf, fuzzy: String) -> Result<()> {
     let session = crate::open_session(&root).await?;
     run_find(&session.search, &fuzzy);
     Ok(())
+}
+
+/// `itala search rebuild`: discard the store and re-derive the whole
+/// vault from canonical Markdown — the explicit repair path for what
+/// the len+mtime fast path cannot see.
+async fn rebuild(index: &Search) -> Result<()> {
+    let report = index.rebuild().await.context("search rebuild failed")?;
+    println!(
+        "rebuilt: kept {}, changed {}, removed {}",
+        report.kept, report.changed, report.removed
+    );
+    Ok(())
+}
+
+/// `itala search stats`: index counts plus the reconcile pass the open
+/// ran — the numbers the user actually saw, without a re-run that could
+/// only report zeroes (the graph family's `stats` shape).
+fn stats(index: &Search) {
+    let snapshot = index.stats();
+    println!("docs: {}", snapshot.docs);
+    println!("terms: {}", snapshot.terms);
+    println!(
+        "reconcile: kept {}, changed {}, removed {}",
+        snapshot.last_reconcile.kept,
+        snapshot.last_reconcile.changed,
+        snapshot.last_reconcile.removed
+    );
 }
 
 /// `itala search <query>`: ranked hits, top `limit`, one per line as

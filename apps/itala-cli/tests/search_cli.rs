@@ -472,3 +472,95 @@ fn terminal_control_bytes_never_reach_search_output() {
         "sanitized snippet missing:\n{out}"
     );
 }
+
+// --- SC-3: rebuild + stats -------------------------------------------------
+
+/// Removes every persisted search record, simulating store loss.
+fn wipe_search_store(vault: &TempDir) {
+    let store = vault.path().join(".itala").join("index").join("notes");
+    for entry in std::fs::read_dir(&store).expect("store populated") {
+        let entry = entry.expect("store entry");
+        std::fs::remove_file(entry.path()).expect("remove record");
+    }
+}
+
+#[test]
+fn stats_report_counts_and_open_time_reconcile() {
+    let s = seed_operators();
+    // The first command after seeding sees the open-time repair: the
+    // note the last seeding create left unindexed.
+    let out = run_stdout(&["search", "--vault", vault_path(&s.dir), "stats"]);
+    assert!(out.contains("docs: 5"), "doc count missing:\n{out}");
+    assert!(
+        out.contains("reconcile: kept 4, changed 1, removed 0"),
+        "open-time reconcile missing from stats:\n{out}"
+    );
+    assert!(
+        out.contains("terms: ") && !out.contains("terms: \n"),
+        "term count line missing:\n{out}"
+    );
+}
+
+#[test]
+fn stats_reports_drift_repaired_at_open() {
+    let s = seed_operators();
+    wipe_search_store(&s.dir);
+    // The repair is only observable at open: the open-time report must
+    // surface it, not a second pass over the already-repaired state.
+    let out = run_stdout(&["search", "--vault", vault_path(&s.dir), "stats"]);
+    assert!(
+        out.contains("reconcile: kept 0, changed 5, removed 0"),
+        "open-time repair missing from stats:\n{out}"
+    );
+}
+
+#[test]
+fn rebuild_reindexes_after_store_loss() {
+    let s = seed_operators();
+    wipe_search_store(&s.dir);
+    cli()
+        .arg("search")
+        .arg("--vault")
+        .arg(s.dir.path())
+        .arg("rebuild")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("rebuilt:"));
+    assert_store_count(&s.dir, 5);
+    // The store is repopulated and queries still answer.
+    let out = search_stdout(&s.dir, "kayak");
+    assert_eq!(
+        out,
+        format!("{}: [kayak]\n", s.kayak),
+        "query after rebuild:\n{out}"
+    );
+}
+
+#[test]
+fn rebuild_is_idempotent_and_ghost_free() {
+    let s = seed_operators();
+    // Mutate the vault behind the index's back: the kayaks note file is
+    // gone, leaving its stored record a ghost.
+    std::fs::remove_file(s.dir.path().join(&s.kayaks)).expect("remove kayaks note");
+    let first = run_stdout(&["search", "--vault", vault_path(&s.dir), "rebuild"]);
+    let second = run_stdout(&["search", "--vault", vault_path(&s.dir), "rebuild"]);
+    assert_eq!(
+        first, second,
+        "rebuild is not idempotent:\n{first}≠{second}"
+    );
+    assert_eq!(
+        first, "rebuilt: kept 0, changed 4, removed 0\n",
+        "rebuild report wrong:\n{first}"
+    );
+    assert_store_count(&s.dir, 4);
+    // Ghost-free: the deleted note's unique term answers nothing, and
+    // the prefix query no longer lists it.
+    let stable = search_stdout(&s.dir, "stable");
+    assert_eq!(stable, "", "ghost hit for deleted note:\n{stable}");
+    let prefix = search_stdout(&s.dir, "kayak*");
+    assert!(!prefix.contains(&s.kayaks), "ghost line:\n{prefix}");
+    assert!(
+        prefix.contains(&format!("{}: [kayak]", s.kayak)),
+        "survivor missing:\n{prefix}"
+    );
+}
