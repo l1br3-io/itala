@@ -893,6 +893,10 @@ dependencies = [
 name = "itala-search"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "blake3",
+ "bytes",
+ "futures",
  "itala-kernel",
  "itala-note",
  "proptest",
@@ -900,6 +904,9 @@ dependencies = [
  "serde_json",
  "smol_str",
  "thiserror",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

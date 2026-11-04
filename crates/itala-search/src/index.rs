@@ -1,0 +1,362 @@
+//! The search bounded context: engine lifecycle, reconcile-on-open, and
+//! persistence. One idempotent core serves both the short-lived CLI and
+//! long-lived subscribers (ADR-0007 posture).
+//!
+//! The M3 graph context's maintenance model, applied to search: the
+//! filesystem is the truth, the store is a cache, and reconciliation
+//! repairs any drift between them. [`Search::open`] runs one census pass —
+//! stored documents whose source `len` + `mtime` still match are trusted
+//! (no re-read, no re-tokenize); everything else is re-extracted from
+//! canonical Markdown and re-persisted. The in-memory engine is rebuilt
+//! from the live documents on every pass.
+//!
+//! Lock discipline (the graph's proven shape): queries are synchronous
+//! over a `std::sync::RwLock`; mutators do their awaited I/O first and
+//! install results in one lock-held compute step — a guard never crosses
+//! an `.await`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use bytes::Bytes;
+use itala_kernel::search::{DynSearchStore, StoredSearchDoc};
+use itala_kernel::vfs::DynVfs;
+use itala_kernel::vfs_types::VfsPath;
+use itala_kernel::{Error, NoteId, Result};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::engine::SearchEngine;
+use crate::text::{self, SearchDoc};
+
+/// Where notes live, vault-root relative (the M1 convention).
+const NOTES_DIR: &str = "Notes";
+
+/// The payload schema version this build writes (and the maximum it
+/// reads).
+pub const DOC_PAYLOAD_VERSION: u32 = 1;
+
+/// What one reconciliation pass did — feeds `search stats` output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Notes re-extracted and re-put (changed, missing, or corrupt
+    /// payloads).
+    pub changed: usize,
+    /// Notes trusted via the len+mtime fast path (no read, no put).
+    pub kept: usize,
+    /// Stored-but-gone ids evicted.
+    pub removed: usize,
+}
+
+/// The persisted payload for one note: its [`SearchDoc`] plus the file
+/// metadata captured at index time — the pair the reconcile fast path
+/// compares before deciding to re-read.
+///
+/// Opaque to every store (ADR-0004 §6): this context owns the schema.
+/// Evolution is additive-only; a payload stamped with a newer version than
+/// this build understands is treated as corrupt and re-derived (canonical
+/// Markdown always wins).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchDocRecord {
+    /// Schema version; [`DOC_PAYLOAD_VERSION`] when written by this build.
+    pub version: u32,
+    /// File length in bytes at index time (fast-path key).
+    pub len: u64,
+    /// File mtime at index time, when the VFS reports one (fast-path key).
+    pub modified: Option<OffsetDateTime>,
+    /// The extracted search document.
+    pub doc: SearchDoc,
+}
+
+// Compile-time auto-trait assertion (house pattern): records cross await
+// points on the store path.
+const _: () = {
+    const fn check<T: Send + Sync + Unpin>() {}
+    const E: fn() = check::<SearchDocRecord>;
+    const _: [(); 0] = [(); {
+        let _ = E;
+        0
+    }];
+};
+
+impl SearchDocRecord {
+    /// Captures a freshly extracted document with the file metadata the
+    /// walk observed.
+    #[must_use]
+    pub const fn new(doc: SearchDoc, len: u64, modified: Option<OffsetDateTime>) -> Self {
+        Self {
+            version: DOC_PAYLOAD_VERSION,
+            len,
+            modified,
+            doc,
+        }
+    }
+
+    /// Serializes the record into the opaque store payload.
+    ///
+    /// # Errors
+    /// [`Error::Config`] if serialization fails (it cannot for this
+    /// schema — every field serializes unconditionally).
+    pub fn encode(&self) -> Result<Bytes> {
+        serde_json::to_vec(self)
+            .map(Bytes::from)
+            .map_err(|e| Error::config(format!("encode search doc record: {e}")))
+    }
+
+    /// Decodes a stored payload back into a record.
+    ///
+    /// # Errors
+    /// [`Error::Config`] on corrupt JSON or a schema version this build
+    /// does not know (newer included). Callers treat failure as "not
+    /// fresh" and re-derive — the store is a cache.
+    pub fn decode(payload: &[u8]) -> Result<Self> {
+        let record: Self = serde_json::from_slice(payload)
+            .map_err(|e| Error::config(format!("decode search doc record: {e}")))?;
+        if record.version > DOC_PAYLOAD_VERSION {
+            return Err(Error::config(format!(
+                "search doc record version {} is newer than this build understands ({DOC_PAYLOAD_VERSION})",
+                record.version
+            )));
+        }
+        Ok(record)
+    }
+}
+
+/// One note discovered by the metadata walk.
+struct WalkedNote {
+    id: NoteId,
+    path: VfsPath,
+    len: u64,
+    modified: Option<OffsetDateTime>,
+}
+
+/// The in-memory derived state.
+struct SearchState {
+    engine: SearchEngine,
+    /// Id → path for the walked world (event maintenance needs the path).
+    paths: HashMap<NoteId, VfsPath>,
+    /// The report of the last full reconcile pass (open or `Lagged`
+    /// recovery). Event-path installs leave it alone: they are not
+    /// reconcile passes.
+    last_reconcile: ReconcileReport,
+}
+
+impl SearchState {
+    fn empty() -> Self {
+        Self {
+            engine: SearchEngine::default(),
+            paths: HashMap::new(),
+            last_reconcile: ReconcileReport::default(),
+        }
+    }
+}
+
+/// The search context: one vault's indexed state, persisted through a
+/// [`DynSearchStore`].
+///
+/// Cheap to hold behind an `Arc`; all maintenance flows through
+/// [`Search::reconcile`] and (M4's event mode) the handlers this context
+/// grows next.
+pub struct Search {
+    vfs: Box<dyn DynVfs>,
+    store: Arc<dyn DynSearchStore>,
+    state: RwLock<SearchState>,
+}
+
+impl Search {
+    /// Opens the search context over a vault and reconciles it once (the
+    /// CLI's mode): walk `Notes/` metadata, trust stored payloads whose
+    /// `len` + `modified` match, and re-extract everything else.
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures; a note whose bytes are not
+    /// UTF-8, or whose extraction fails, is skipped with a warning rather
+    /// than failing the open.
+    pub async fn open(vfs: Box<dyn DynVfs>, store: Arc<dyn DynSearchStore>) -> Result<Self> {
+        let search = Self {
+            vfs,
+            store,
+            state: RwLock::new(SearchState::empty()),
+        };
+        search.reconcile().await?;
+        Ok(search)
+    }
+
+    /// The idempotent reconciliation core shared by open and `Lagged`
+    /// recovery: changed and missing notes are re-extracted and re-put;
+    /// stored-but-gone ids are evicted. The in-memory engine is rebuilt
+    /// from the live documents.
+    ///
+    /// A second pass over a clean state reports all zeroes for `changed`
+    /// and `removed` and issues no store writes.
+    ///
+    /// # Errors
+    /// Propagates VFS and store failures.
+    pub async fn reconcile(&self) -> Result<ReconcileReport> {
+        let walked = walk_notes(self.vfs.as_ref()).await?;
+        let stored: HashMap<NoteId, StoredSearchDoc> = self
+            .store
+            .load()
+            .await?
+            .into_iter()
+            .map(|record| (record.note_id, record))
+            .collect();
+
+        let mut report = ReconcileReport::default();
+        let mut engine = SearchEngine::default();
+        let mut paths = HashMap::with_capacity(walked.len());
+        for note in &walked {
+            paths.insert(note.id, note.path.clone());
+            // Fast path: the walk's len + mtime match the record's stored
+            // pair, so the stored payload is trusted — no read.
+            if let Some(record) = stored.get(&note.id)
+                && let Some(fresh) = fresh_record(note, &record.payload)
+            {
+                report.kept += 1;
+                engine.upsert(fresh.doc);
+                continue;
+            }
+            let bytes = self.vfs.read(&note.path).await?;
+            if let Some(doc) = self
+                .extract_and_put(note.id, &note.path, &bytes, note.len, note.modified)
+                .await?
+            {
+                engine.upsert(doc);
+            }
+            report.changed += 1;
+        }
+
+        // Eviction: ids with a stored document but no walked file —
+        // deleted, or renamed away (the id is re-derived from the
+        // destination filename).
+        let walked_ids: HashSet<NoteId> = walked.iter().map(|note| note.id).collect();
+        for id in stored.keys() {
+            if !walked_ids.contains(id) {
+                self.store.remove(*id).await?;
+                report.removed += 1;
+            }
+        }
+
+        // All awaited I/O is done; install the new world in one lock-held
+        // compute step.
+        {
+            let mut state = self.write_state();
+            state.engine = engine;
+            state.paths = paths;
+            state.last_reconcile = report;
+        }
+        Ok(report)
+    }
+
+    /// The report of the most recent full reconcile pass — the one
+    /// [`Search::open`](Self::open) ran, unless
+    /// [`reconcile`](Self::reconcile) has run since. Surfaces the real
+    /// repair numbers without re-running a pass that, over just-opened
+    /// state, could only report zeroes.
+    #[must_use]
+    pub fn last_reconcile(&self) -> ReconcileReport {
+        self.read_state().last_reconcile
+    }
+
+    /// Reads, extracts, and persists one note's fresh document. `None`
+    /// when the note is junk — non-UTF-8 bytes, or an extraction failure
+    /// (broken frontmatter) — which is skipped with a warning, not a walk
+    /// failure.
+    async fn extract_and_put(
+        &self,
+        id: NoteId,
+        path: &VfsPath,
+        bytes: &Bytes,
+        len: u64,
+        modified: Option<OffsetDateTime>,
+    ) -> Result<Option<SearchDoc>> {
+        let record = if let Ok(text) = std::str::from_utf8(bytes) {
+            match text::extract(path, text) {
+                Ok(doc) => SearchDocRecord::new(doc, len, modified),
+                // The vault reads notes as UTF-8 Markdown; a note that
+                // cannot be extracted is junk, not a reason to fail the
+                // pass — the next pass retries it.
+                Err(e) => {
+                    tracing::warn!(path = %path, error = %e, "skipping unextractable note in search reconcile");
+                    return Ok(None);
+                }
+            }
+        } else {
+            tracing::warn!(path = %path, "skipping non-UTF-8 note in search reconcile");
+            return Ok(None);
+        };
+        let checksum = *blake3::hash(bytes).as_bytes();
+        self.store.put(id, checksum, record.encode()?).await?;
+        Ok(Some(record.doc))
+    }
+
+    /// Read guard that survives lock poisoning (state mutation is
+    /// panic-free, so poisoning cannot indicate corruption).
+    fn read_state(&self) -> RwLockReadGuard<'_, SearchState> {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Write guard that survives lock poisoning (see [`Self::read_state`]).
+    fn write_state(&self) -> RwLockWriteGuard<'_, SearchState> {
+        self.state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Fast-path result: the decoded record when its stored `len` +
+/// `modified` match the walk's values, else `None` (decode failures are
+/// "not fresh" — the store is a cache).
+fn fresh_record(note: &WalkedNote, payload: &Bytes) -> Option<SearchDocRecord> {
+    let record = SearchDocRecord::decode(payload).ok()?;
+    (record.len == note.len && record.modified == note.modified).then_some(record)
+}
+
+/// Walks `Notes/` recursively, collecting conforming note files (`.md`
+/// extension plus a ULID segment — the same rule as the vault's
+/// `list_notes`). The result is path-sorted for deterministic order.
+///
+/// The graph context walks identically; the duplication is deliberate —
+/// search and graph are sibling contexts and neither imports the other.
+async fn walk_notes(vfs: &dyn DynVfs) -> Result<Vec<WalkedNote>> {
+    let root = VfsPath::new(NOTES_DIR)?;
+    let mut out = Vec::new();
+    walk_recursive(vfs, &root, &mut out).await?;
+    out.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+    Ok(out)
+}
+
+/// Recursive walk helper. Mirrors the vault: a missing `Notes/` dir is an
+/// empty vault; directories recurse; non-conforming files are skipped.
+async fn walk_recursive(vfs: &dyn DynVfs, dir: &VfsPath, out: &mut Vec<WalkedNote>) -> Result<()> {
+    let entries = match vfs.list(dir).await {
+        Ok(entries) => entries,
+        Err(Error::NotFound { .. }) => return Ok(()), // empty vault: no Notes/ yet
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        if entry.metadata.is_dir {
+            Box::pin(walk_recursive(vfs, &entry.path, out)).await?;
+        } else if is_note_file(&entry.path)
+            && let Ok(id) = itala_note::naming::note_id_from_path(&entry.path)
+        {
+            out.push(WalkedNote {
+                id,
+                path: entry.path,
+                len: entry.metadata.len,
+                modified: entry.metadata.modified,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether a walked file is a note by extension (ASCII case-insensitive
+/// `.md`, exactly the vault's rule).
+fn is_note_file(path: &VfsPath) -> bool {
+    std::path::Path::new(path.as_str())
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
