@@ -13,8 +13,13 @@
 
 pub mod context;
 pub mod plugin;
+pub mod surface;
 pub mod version;
 
 pub use context::PluginContext;
 pub use plugin::Plugin;
+pub use surface::{
+    A11y, CommandInput, CommandOutput, CommandSpec, ExportInput, ExportOption, ExportOutput,
+    ExporterMeta, RenderInput, RenderedBlock, RendererClaim, ToolInput, ToolMeta, ToolOutput,
+};
 pub use version::api_version;

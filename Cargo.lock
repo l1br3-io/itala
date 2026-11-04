@@ -864,6 +864,7 @@ dependencies = [
  "itala-kernel",
  "semver",
  "serde",
+ "serde_json",
  "smol_str",
  "thiserror",
  "tokio",
