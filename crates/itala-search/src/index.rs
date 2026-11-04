@@ -28,7 +28,8 @@ use time::OffsetDateTime;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::SearchEngine;
+use crate::engine::{QuickOpenHit, SearchEngine, SearchHit};
+use crate::query::SearchError;
 use crate::text::{self, SearchDoc};
 
 /// Where notes live, vault-root relative (the M1 convention).
@@ -48,6 +49,19 @@ pub struct ReconcileReport {
     pub kept: usize,
     /// Stored-but-gone ids evicted.
     pub removed: usize,
+}
+
+/// A point-in-time size-and-health snapshot of the index — what
+/// `search stats` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchStats {
+    /// Indexed documents.
+    pub docs: usize,
+    /// Distinct terms in the dictionary.
+    pub terms: usize,
+    /// The most recent full reconcile pass's report (open, `Lagged`
+    /// recovery, or rebuild).
+    pub last_reconcile: ReconcileReport,
 }
 
 /// The persisted payload for one note: its [`SearchDoc`] plus the file
@@ -423,6 +437,43 @@ impl Search {
     /// Every indexed id, sorted (the affected set a rebuild reports).
     fn indexed_ids(&self) -> Vec<NoteId> {
         self.read_state().engine.docs.keys().copied().collect()
+    }
+
+    /// Runs a query against the in-memory index: clauses resolve to
+    /// per-note match sets, intersect with AND, and come back ranked by
+    /// BM25-weighted score (ties by [`NoteId`]). Delegates to the engine;
+    /// execution is synchronous and total once parsed.
+    ///
+    /// # Errors
+    /// The typed [`SearchError`] of every parse failure; execution itself
+    /// is total.
+    pub fn search(&self, query: &str) -> std::result::Result<Vec<SearchHit>, SearchError> {
+        self.read_state().engine.search(query)
+    }
+
+    /// Quick-open: fuzzy subsequence match over each document's `file`
+    /// and `title`, ranked (ties by [`NoteId`]). Delegates to the engine;
+    /// total — an unmatchable needle yields an empty vec, never an error.
+    #[must_use]
+    pub fn find(&self, needle: &str) -> Vec<QuickOpenHit> {
+        self.read_state().engine.find(needle)
+    }
+
+    /// Size-and-health snapshot: indexed documents, dictionary size, and
+    /// the last full reconcile pass's report — the one
+    /// [`Search::open`](Self::open) ran, unless
+    /// [`reconcile`](Self::reconcile) or [`rebuild`](Self::rebuild) has
+    /// run since (the D2 surfacing lesson: the numbers the user actually
+    /// saw, without a re-run that, over just-opened state, could only
+    /// report zeroes).
+    #[must_use]
+    pub fn stats(&self) -> SearchStats {
+        let state = self.read_state();
+        SearchStats {
+            docs: state.engine.doc_count(),
+            terms: state.engine.term_count(),
+            last_reconcile: state.last_reconcile,
+        }
     }
 
     /// Reads, extracts, and persists one note's fresh document. `None`

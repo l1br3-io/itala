@@ -223,6 +223,18 @@ impl SearchEngine {
         }
     }
 
+    /// How many documents the index holds.
+    #[must_use]
+    pub fn doc_count(&self) -> usize {
+        self.docs.len()
+    }
+
+    /// How many distinct terms the dictionary holds (stats surfacing).
+    #[must_use]
+    pub fn term_count(&self) -> usize {
+        self.terms.len()
+    }
+
     /// Runs `query` against the index: clauses resolve to per-note match
     /// sets, intersect with AND, and come back as hits (ranked by
     /// BM25-weighted score, ties by `NoteId`). Identical index + query →

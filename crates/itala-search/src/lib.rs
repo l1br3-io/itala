@@ -20,6 +20,6 @@ pub mod rank;
 pub mod text;
 
 pub use engine::{QuickOpenHit, SearchEngine, SearchHit};
-pub use index::{ReconcileReport, Search, SearchDocRecord};
+pub use index::{ReconcileReport, Search, SearchDocRecord, SearchStats};
 pub use query::{Clause, Field, FieldSet, Query, SearchError};
 pub use text::{SearchDoc, Token};
