@@ -313,3 +313,129 @@ fn parse_errors_surface_typed_through_search() {
         Err(SearchError::UnterminatedPhrase)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Ranking: BM25 (k1 = 1.2, b = 0.75), weights title×3 / tags×3 / body×1
+// ---------------------------------------------------------------------------
+
+#[test]
+fn same_query_twice_returns_identical_hits() {
+    let engine = corpus();
+    assert_eq!(
+        engine.search("graph").unwrap(),
+        engine.search("graph").unwrap()
+    );
+}
+
+#[test]
+fn hits_are_ordered_score_desc_then_note_id() {
+    // Filter-only query: every score is 0.0, so the NoteId tie-break is
+    // the visible order.
+    let hits = corpus().search("file:notes").unwrap();
+    let ids: Vec<NoteId> = hits.iter().map(|h| h.note_id).collect();
+    assert_eq!(ids, vec![nid(1), nid(2), nid(5)]);
+    assert!(hits.iter().all(|h| h.score == 0.0));
+}
+
+#[test]
+fn title_hit_outranks_body_only_hit() {
+    let hits = corpus().search("graph").unwrap();
+    let pos = |id: u8| hits.iter().position(|h| h.note_id == nid(id)).unwrap();
+    // d10: one title token. d7: three body occurrences. Title ×3 wins.
+    assert!(
+        pos(10) < pos(7),
+        "d10 (title) must outrank d7 (body-only): {hits:?}"
+    );
+}
+
+#[test]
+fn more_occurrences_outrank_fewer() {
+    let engine = SearchEngine::build([
+        doc(nid(1), None, "graph", &[], "a"),
+        doc(nid(2), None, "graph graph", &[], "b"),
+    ]);
+    let hits = engine.search("graph").unwrap();
+    assert_eq!(hits[0].note_id, nid(2));
+    assert!(hits[1].score < hits[0].score);
+}
+
+#[test]
+fn phrases_and_filters_are_not_signals() {
+    // The phrase matches d1 but contributes no score (spec: phrases are
+    // filters, not signals).
+    let hits = corpus().search("\"graph resolver\"").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].score <= 0.0, "phrases never add score");
+}
+
+#[test]
+fn prefix_clauses_score_through_their_expansions() {
+    // d4's body holds "graphs", which only the prefix expansion matches;
+    // the expansion is a scoring term, so d4's body now contributes.
+    let hits = corpus().search("graph*").unwrap();
+    let d4 = hit_of(&hits, nid(4));
+    assert!(d4.matched.body);
+    assert!(d4.score > 0.0);
+}
+
+#[test]
+fn golden_scores_pin_the_constants() {
+    // Two one-token docs, the term in different fields. Full derivation
+    // (k1 = 1.2, b = 0.75; weights title 3 / body 1):
+    //
+    //   N = 2, df_title = df_body = 1, avg_title = avg_body = 0.5
+    //   idf = ln(1 + (2 − 1 + 0.5)/(1 + 0.5)) = ln 2
+    //   tf norm = 1·(k1+1) / (1 + k1·(1 − b + b·dl/avg)) with dl = 1:
+    //          = 2.2 / (1 + 1.2·(0.25 + 1.5)) = 2.2/3.1
+    //
+    //   score_A = 3 · ln 2 · 2.2/3.1   (title hit)
+    //   score_B = 1 · ln 2 · 2.2/3.1   (body hit)
+    //
+    // The values move if k1, b, or a field weight drifts.
+    let engine = SearchEngine::build([
+        doc(nid(1), Some("Graph"), "", &[], "a"),
+        doc(nid(2), None, "graph", &[], "b"),
+    ]);
+    let hits = engine.search("graph").unwrap();
+    assert_eq!(hits[0].note_id, nid(1));
+    assert_eq!(hits[1].note_id, nid(2));
+    let golden = std::f64::consts::LN_2 * (2.2 / 3.1);
+    assert!(3.0_f64.mul_add(-golden, hits[0].score).abs() < 1e-12);
+    assert!((hits[1].score - golden).abs() < 1e-12);
+}
+
+// ---------------------------------------------------------------------------
+// Snippets (SE-4): source char spans of the winning window's matches
+// ---------------------------------------------------------------------------
+
+#[test]
+fn snippet_spans_the_matched_body_tokens() {
+    let hits = corpus().search("graph resolver").unwrap();
+    let d1 = hit_of(&hits, nid(1));
+    // d1 body "The graph resolver links notes": matched tokens graph@1,
+    // resolver@2; the whole 5-token body fits the window, so the snippet
+    // is exactly those tokens' source spans.
+    let body = tokenize("The graph resolver links notes");
+    assert_eq!(d1.snippet, vec![body[1].span, body[2].span]);
+}
+
+#[test]
+fn snippet_picks_the_densest_window() {
+    // alpha @0, seventeen fillers, alpha alpha @18/@19: the trailing
+    // cluster (2 matches in a 16-token window) beats the leading one.
+    let body_text = format!("alpha {}alpha alpha", "filler ".repeat(17));
+    let engine = SearchEngine::build([doc(nid(1), None, &body_text, &[], "a")]);
+    let hits = engine.search("alpha").unwrap();
+    let tokens = tokenize(&body_text);
+    assert_eq!(tokens.len(), 20);
+    assert_eq!(hits[0].snippet, vec![tokens[18].span, tokens[19].span]);
+}
+
+#[test]
+fn title_or_tag_only_hits_have_no_snippet() {
+    // Neither d5's nor d9's body contains "inbox"; tag matches carry no
+    // source spans.
+    let hits = corpus().search("tag:inbox").unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|h| h.snippet.is_empty()));
+}

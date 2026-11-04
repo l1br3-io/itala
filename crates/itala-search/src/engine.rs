@@ -17,7 +17,7 @@
 //! - Body tokens are trusted to carry dense ascending positions per the
 //!   [`SearchDoc`] contract (the engine does not re-validate).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use itala_kernel::NoteId;
 use itala_note::Span;
@@ -25,7 +25,17 @@ use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
 use crate::query::{Clause, Field, FieldSet, Query, SearchError};
+use crate::rank;
 use crate::text::{SearchDoc, tokenize};
+
+/// Slot of a field in the length tables (per-doc lens, corpus totals).
+pub(crate) const fn field_index(field: Field) -> usize {
+    match field {
+        Field::Title => 0,
+        Field::Body => 1,
+        Field::Tags => 2,
+    }
+}
 
 /// Positions of one term in one document, per field, ascending.
 #[derive(Debug, Default)]
@@ -233,16 +243,116 @@ impl SearchEngine {
                     .collect(),
             });
         }
-        Ok(acc
+        let highlights = self.highlight_terms(&query);
+        let mut hits = acc
             .unwrap_or_default()
             .into_iter()
-            .map(|(note_id, matched)| SearchHit {
-                note_id,
-                matched,
-                score: 0.0,
-                snippet: Vec::new(),
+            .map(|(note_id, matched)| {
+                let entry = &self.docs[&note_id]; // keys of `acc` are doc ids
+                SearchHit {
+                    score: self.score(&query, &note_id),
+                    snippet: rank::snippet(&entry.doc.body, &highlights),
+                    note_id,
+                    matched,
+                }
             })
-            .collect())
+            .collect::<Vec<_>>();
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.note_id.cmp(&b.note_id))
+        });
+        Ok(hits)
+    }
+
+    /// Summed BM25-weighted score of one note under `query`: terms and
+    /// prefix expansions score, per field and weighted; phrases and
+    /// filters are not signals.
+    fn score(&self, query: &Query, note: &NoteId) -> f64 {
+        let mut score = 0.0;
+        for clause in &query.0 {
+            match clause {
+                Clause::Term { fields, term } => {
+                    for field in fields.iter() {
+                        score += self.term_score(term, field, note);
+                    }
+                }
+                Clause::Prefix { fields, prefix } => {
+                    for (term, _) in self.terms.range(prefix.clone()..) {
+                        if !term.starts_with(prefix.as_str()) {
+                            break;
+                        }
+                        for field in fields.iter() {
+                            score += self.term_score(term, field, note);
+                        }
+                    }
+                }
+                Clause::Phrase { .. } | Clause::File { .. } | Clause::Tag { .. } => {}
+            }
+        }
+        score
+    }
+
+    /// The weighted BM25 contribution of one term in one field of one
+    /// note (0.0 when the term or note has no occurrence there).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "corpus/token counts stay far below 2^52"
+    )]
+    fn term_score(&self, term: &SmolStr, field: Field, note: &NoteId) -> f64 {
+        let Some(postings) = self.terms.get(term) else {
+            return 0.0;
+        };
+        let tf = postings
+            .get(note)
+            .map_or(0, |positions| positions.positions(field).len());
+        if tf == 0 {
+            return 0.0;
+        }
+        let doc_freq = postings
+            .values()
+            .filter(|positions| !positions.positions(field).is_empty())
+            .count();
+        let Some(entry) = self.docs.get(note) else {
+            return 0.0;
+        };
+        let i = field_index(field);
+        let avg_len = self.total_len[i] as f64 / self.docs.len() as f64;
+        rank::weight(field)
+            * rank::bm25(
+                tf as u64,
+                entry.lens[i],
+                avg_len,
+                self.docs.len() as u64,
+                doc_freq as u64,
+            )
+    }
+
+    /// Body-token texts worth highlighting for `query`: term and phrase
+    /// words plus prefix expansions (regardless of clause scope — the
+    /// snippet highlights wherever the words landed in the body).
+    fn highlight_terms(&self, query: &Query) -> BTreeSet<SmolStr> {
+        let mut out = BTreeSet::new();
+        for clause in &query.0 {
+            match clause {
+                Clause::Term { term, .. } => {
+                    out.insert(term.clone());
+                }
+                Clause::Phrase { words, .. } => {
+                    out.extend(words.iter().cloned());
+                }
+                Clause::Prefix { prefix, .. } => {
+                    for (term, _) in self.terms.range(prefix.clone()..) {
+                        if !term.starts_with(prefix.as_str()) {
+                            break;
+                        }
+                        out.insert(term.clone());
+                    }
+                }
+                Clause::File { .. } | Clause::Tag { .. } => {}
+            }
+        }
+        out
     }
 
     /// Resolves one clause to its per-note match set (fields that

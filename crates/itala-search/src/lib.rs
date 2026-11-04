@@ -11,6 +11,7 @@
 
 pub mod engine;
 pub mod query;
+pub mod rank;
 pub mod text;
 
 pub use engine::{SearchEngine, SearchHit};
