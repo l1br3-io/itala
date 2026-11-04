@@ -60,7 +60,7 @@ as a post-launch direction.
 
 ## Milestones
 
-**CURRENT MILESTONE: M4 — Find** (requirements live in the local `SPEC-*.md` working files, see AGENTS.md).
+**CURRENT MILESTONE: M5 — Extend** (requirements to be defined via `/spec` in the local `SPEC-*.md` working files).
 
 | # | Milestone | State |
 |---|-----------|-------|
@@ -68,8 +68,8 @@ as a post-launch direction.
 | M1 | Vaults & Notes | ✅ Shipped |
 | M2 | Write Engine | ✅ Shipped |
 | M3 | Connect | ✅ Shipped |
-| M4 | Find | 🔵 Current |
-| M5 | Extend | Not started |
+| M4 | Find | ✅ Shipped |
+| M5 | Extend | 🔵 Current |
 
 The product is built **CLI-first** through M0–M5 to exercise the kernel and plugin host
 end-to-end; the desktop shell (MVP-β) then turns the M2 engine into the live-preview writing
