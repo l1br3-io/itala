@@ -12,11 +12,13 @@
 //! - `doc render`                 — ANSI render of a note (added in M2 DR-3)
 //! - `graph {backlinks,links,mentions,unresolved,orphans,stats,rebuild}`
 //!   (added in M3 GC-2)
+//! - `search <query> | rebuild | stats` and `find <fuzzy>` (added in M4)
 
 #![forbid(unsafe_code)]
 
 mod doc;
 mod graph;
+mod search;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,28 @@ enum Commands {
     Graph {
         #[command(subcommand)]
         action: graph::GraphAction,
+    },
+    /// Full-text search over the vault's notes.
+    Search {
+        /// Vault root directory. Default: current directory.
+        #[arg(long, default_value = ".")]
+        vault: PathBuf,
+        /// Query: terms, "phrases", prefix*, and `title:`/`file:`/`tag:`
+        /// filters.
+        query: Option<String>,
+        /// Maximum hits to display (default 20).
+        #[arg(long)]
+        limit: Option<usize>,
+        #[command(subcommand)]
+        action: Option<search::SearchAction>,
+    },
+    /// Quick-open: fuzzy filename/title match.
+    Find {
+        /// Vault root directory. Default: current directory.
+        #[arg(long, default_value = ".")]
+        vault: PathBuf,
+        /// Fuzzy needle matched against file paths and titles.
+        fuzzy: String,
     },
     /// Print the version and exit.
     Version,
@@ -170,6 +194,13 @@ async fn main() -> Result<()> {
         Commands::Doc { action } => doc::handle_doc(action),
         Commands::History { action } => handle_history(action).await,
         Commands::Graph { action } => graph::handle_graph(action).await,
+        Commands::Search {
+            vault,
+            query,
+            limit,
+            action,
+        } => search::handle_search(vault, query, limit, action).await,
+        Commands::Find { vault, fuzzy } => search::handle_find(vault, fuzzy).await,
     }
 }
 
@@ -368,10 +399,12 @@ async fn open_vault(root: &Path) -> Result<Box<Vault>> {
 }
 
 /// One opened CLI session: the vault (history + graph lookup injected)
-/// plus the graph handle itself for `graph` queries.
+/// plus the graph and search handles themselves for `graph`/`search`
+/// queries.
 struct Session {
     vault: Box<Vault>,
     graph: Arc<itala_graph::Graph>,
+    search: Arc<itala_search::Search>,
 }
 
 /// Opens a full session: the vault with a
@@ -395,10 +428,12 @@ async fn open_session(root: &Path) -> Result<Session> {
     v.set_history(history);
     let graph = open_graph(&abs).await?;
     v.set_link_lookup(Box::new(SharedGraph(Arc::clone(&graph))));
+    let search = open_search(&abs).await?;
     let _ = OnceLock::<()>::new(); // anchor for future global state
     Ok(Session {
         vault: Box::new(v),
         graph,
+        search,
     })
 }
 
@@ -408,7 +443,8 @@ async fn open_vault_with_history(root: &Path) -> Result<Box<Vault>> {
     Ok(open_session(root).await?.vault)
 }
 
-/// The only M3 graph backend (`[storage.graph] backend`, ADR-0004 §4).
+/// The only M3 graph and M4 search backend (`[storage.graph]` /
+/// `[storage.search]` `backend`, ADR-0004 §4).
 const FILES_BACKEND: &str = "files";
 
 /// Reads the graph storage backend from `[storage.graph]` in
@@ -472,6 +508,59 @@ impl LinkOccurrenceLookup for SharedGraph {
     fn occurrences_of(&self, note_path: &VfsPath) -> Vec<LinkOccurrence> {
         self.0.occurrences_of(note_path)
     }
+}
+
+/// Reads the search storage backend from `[storage.search]` in
+/// `.itala/config.toml` (the graph selector's exact error taxonomy). A
+/// missing file, section, or key selects the default `"files"`; a present
+/// `backend` that is not a string, the reserved-but-unimplemented
+/// `"sqlite"`, and any unknown value are typed errors naming the
+/// available backend.
+fn select_search_backend(root: &camino::Utf8Path) -> Result<&'static str> {
+    let cfg = root.join(".itala").join("config.toml");
+    let text = match std::fs::read_to_string(&cfg) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FILES_BACKEND),
+        Err(e) => return Err(anyhow!("reading {cfg}: {e}")),
+    };
+    let table = toml::from_str::<toml::Table>(&text).with_context(|| format!("parsing {cfg}"))?;
+    // Key absent anywhere along the walk → the default; present but not a
+    // string → typed error. A silent `unwrap_or` here would turn a broken
+    // config into a quietly different backend.
+    let Some(backend) = table
+        .get("storage")
+        .and_then(|storage| storage.get("search"))
+        .and_then(|search| search.get("backend"))
+    else {
+        return Ok(FILES_BACKEND);
+    };
+    match backend.as_str() {
+        Some(FILES_BACKEND) => Ok(FILES_BACKEND),
+        Some("sqlite") => Err(anyhow!(
+            "the \"sqlite\" search backend is reserved for a future adapter; \
+             the available backend is \"{FILES_BACKEND}\""
+        )),
+        Some(other) => Err(anyhow!(
+            "unknown search backend \"{other}\"; the available backend is \"{FILES_BACKEND}\""
+        )),
+        None => Err(anyhow!(
+            "search backend must be a string; the available backend is \"{FILES_BACKEND}\""
+        )),
+    }
+}
+
+/// Opens the vault's search index: backend from config (only `"files"` in
+/// M4), a VFS handle for the store, and one reconcile-on-open pass.
+async fn open_search(root: &camino::Utf8Path) -> Result<Arc<itala_search::Search>> {
+    let backend = select_search_backend(root)?;
+    debug_assert_eq!(backend, FILES_BACKEND); // the only selectable backend
+    // `FilesSearchStore` implements the dyn port directly (async I/O inside).
+    let store: Arc<dyn itala_kernel::search::DynSearchStore> =
+        Arc::new(itala_store_files::FilesSearchStore::new(open_vfs(root)?));
+    let search = itala_search::Search::open(open_vfs(root)?, store)
+        .await
+        .with_context(|| format!("opening search index at {root}"))?;
+    Ok(Arc::new(search))
 }
 
 async fn read_stdin_to_string() -> Result<String> {
