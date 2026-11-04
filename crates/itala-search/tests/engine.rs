@@ -439,3 +439,163 @@ fn title_or_tag_only_hits_have_no_snippet() {
     assert_eq!(hits.len(), 2);
     assert!(hits.iter().all(|h| h.snippet.is_empty()));
 }
+
+// ---------------------------------------------------------------------------
+// Quick-open (SE-5): fuzzy subsequence over file + title, best of the two
+// ---------------------------------------------------------------------------
+
+#[test]
+fn find_matches_subsequence_over_file_and_title() {
+    // "gres" ⊂ title "Graph Resolver" and ⊂ file "notes/graph-resolver"
+    // (d1); also ⊂ file "zettel/graph-density" (d7: g r…e…s).
+    let hits = corpus().find("gres");
+    assert_eq!(
+        hits.iter().map(|h| h.note_id).collect::<Vec<_>>(),
+        vec![nid(1), nid(7)]
+    );
+}
+
+#[test]
+fn find_is_case_insensitive() {
+    let hits = corpus().find("GRES");
+    assert_eq!(
+        hits.iter().map(|h| h.note_id).collect::<Vec<_>>(),
+        vec![nid(1), nid(7)]
+    );
+}
+
+#[test]
+fn find_carries_verbatim_file_and_title() {
+    let hits = corpus().find("ib");
+    // d9: "ib" ⊂ "meta/inbox" (file) and ⊂ "Tagged Inbox" (title); no
+    // other doc holds the subsequence in either target.
+    assert_eq!(
+        hits.iter().map(|h| h.note_id).collect::<Vec<_>>(),
+        vec![nid(9)]
+    );
+    assert_eq!(hits[0].file, "meta/inbox");
+    assert_eq!(hits[0].title, Some(SmolStr::new("Tagged Inbox")));
+}
+
+#[test]
+fn find_tight_substring_outranks_scattered_subsequence() {
+    let engine = SearchEngine::build([
+        // "gs" is a consecutive boundary-started substring of "GS Notes"
+        // (16+12) + (16+8) + shorter-target bonus.
+        doc(nid(1), Some("GS Notes"), "", &[], "x1"),
+        // "gs" matches scattered in "Graph Semantics" (gap 5 before s,
+        // which lands on a word boundary — still loses).
+        doc(nid(2), Some("Graph Semantics"), "", &[], "y2"),
+    ]);
+    let hits = engine.find("gs");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        hits[0].note_id,
+        nid(1),
+        "tight substring beats scattered subsequence: {hits:?}"
+    );
+}
+
+#[test]
+fn find_gap_penalty_orders_fewer_gaps_first() {
+    let engine = SearchEngine::build([
+        // "ga" adjacent (gap 0) in "Gap Chart".
+        doc(nid(1), Some("Gap Chart"), "", &[], "x1"),
+        // "ga" with one skipped char in "Grand Canyon".
+        doc(nid(2), Some("Grand Canyon"), "", &[], "y2"),
+    ]);
+    let hits = engine.find("ga");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        hits[0].note_id,
+        nid(1),
+        "smaller gap scores higher: {hits:?}"
+    );
+}
+
+#[test]
+fn find_shorter_target_bonus_orders_shorter_first() {
+    let engine = SearchEngine::build([
+        doc(nid(1), Some("Go"), "", &[], "x1"),
+        doc(nid(2), Some("Graphite"), "", &[], "y2"),
+    ]);
+    let hits = engine.find("g");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].note_id, nid(1), "same match, shorter target wins");
+}
+
+#[test]
+fn find_no_match_returns_empty() {
+    assert!(corpus().find("zzzqqq").is_empty());
+}
+
+#[test]
+fn find_empty_needle_matches_everything_in_note_id_order() {
+    let hits = corpus().find("");
+    let ids: Vec<NoteId> = hits.iter().map(|h| h.note_id).collect();
+    assert_eq!(ids, (1..=10).map(nid).collect::<Vec<_>>());
+}
+
+#[test]
+fn find_is_deterministic() {
+    assert_eq!(corpus().find("gr"), corpus().find("gr"));
+}
+
+#[test]
+fn quick_open_hits_are_serializable() {
+    let hits = corpus().find("gres");
+    let json = serde_json::to_string(&hits).unwrap();
+    let back: Vec<itala_search::QuickOpenHit> = serde_json::from_str(&json).unwrap();
+    assert_eq!(hits, back);
+}
+
+// ---------------------------------------------------------------------------
+// Perf smoke (recorded, not gated): 10 k docs vs the 200 ms §8 budget
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "perf smoke: recorded in tasks/search-engine.md, not a gate"]
+fn perf_smoke_10k_docs() {
+    let docs: Vec<SearchDoc> = (0..10_000u32)
+        .map(|i| {
+            doc(
+                NoteId::from_str(&format!("{i:026}")).unwrap(),
+                Some(&format!("Note {i} about graphs")),
+                &format!("Body text number {i} discussing graph resolver links and notes"),
+                &["graph"],
+                &format!("notes/note-{i}"),
+            )
+        })
+        .collect();
+
+    let t0 = std::time::Instant::now();
+    let engine = SearchEngine::build(docs);
+    let build = t0.elapsed();
+
+    let queries = [
+        "graph",
+        "graph resolver",
+        "\"graph resolver\"",
+        "gr*",
+        "file:note-99",
+        "tag:graph",
+        "graph tag:graph file:notes",
+    ];
+    let mut worst = std::time::Duration::ZERO;
+    for q in queries {
+        let t = std::time::Instant::now();
+        let hits = engine.search(q).unwrap();
+        let dt = t.elapsed();
+        assert!(!hits.is_empty());
+        worst = worst.max(dt);
+    }
+
+    let t = std::time::Instant::now();
+    let opens = engine.find("note");
+    let find_dt = t.elapsed();
+    assert!(!opens.is_empty());
+
+    println!(
+        "perf smoke: build 10k docs = {build:?}, worst query = {worst:?}, find = {find_dt:?} (budget: 200 ms/query)"
+    );
+}

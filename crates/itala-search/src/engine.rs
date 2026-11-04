@@ -24,6 +24,7 @@ use itala_note::Span;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
+use crate::fuzzy;
 use crate::query::{Clause, Field, FieldSet, Query, SearchError};
 use crate::rank;
 use crate::text::{SearchDoc, tokenize};
@@ -153,6 +154,19 @@ const _: () = {
     }];
 };
 
+/// One quick-open result: where to jump. Ranked by fuzzy score (ties by
+/// `NoteId`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickOpenHit {
+    /// The matched note.
+    pub note_id: NoteId,
+    /// Verbatim vault-relative path (extension stripped) — the jump
+    /// target.
+    pub file: SmolStr,
+    /// Verbatim display title, when the document has one.
+    pub title: Option<SmolStr>,
+}
+
 /// One query result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
@@ -243,14 +257,17 @@ impl SearchEngine {
                     .collect(),
             });
         }
+        let entries: Vec<(NoteId, FieldSet)> = acc.unwrap_or_default().into_iter().collect();
+        let notes: Vec<NoteId> = entries.iter().map(|(note, _)| *note).collect();
+        let scores = self.score_all(&query, &notes);
         let highlights = self.highlight_terms(&query);
-        let mut hits = acc
-            .unwrap_or_default()
+        let mut hits = entries
             .into_iter()
-            .map(|(note_id, matched)| {
+            .zip(scores)
+            .map(|((note_id, matched), score)| {
                 let entry = &self.docs[&note_id]; // keys of `acc` are doc ids
                 SearchHit {
-                    score: self.score(&query, &note_id),
+                    score,
                     snippet: rank::snippet(&entry.doc.body, &highlights),
                     note_id,
                     matched,
@@ -265,67 +282,111 @@ impl SearchEngine {
         Ok(hits)
     }
 
-    /// Summed BM25-weighted score of one note under `query`: terms and
-    /// prefix expansions score, per field and weighted; phrases and
-    /// filters are not signals.
-    fn score(&self, query: &Query, note: &NoteId) -> f64 {
-        let mut score = 0.0;
+    /// Quick-open: fuzzy subsequence match (case-insensitive) over each
+    /// doc's `file` and `title`, scored by the better of the two, ranked
+    /// (ties by `NoteId`). Body is deliberately not searched — quick-open
+    /// is filename/title jump; body wants [`SearchEngine::search`]. An
+    /// empty needle matches every doc.
+    #[must_use]
+    pub fn find(&self, needle: &str) -> Vec<QuickOpenHit> {
+        let needle_lower = needle.to_lowercase();
+        let mut scored = Vec::with_capacity(self.docs.len());
+        for (note_id, entry) in &self.docs {
+            let best = fuzzy::score(&needle_lower, &entry.doc.file).max(
+                entry
+                    .doc
+                    .title
+                    .as_deref()
+                    .and_then(|title| fuzzy::score(&needle_lower, title)),
+            );
+            if let Some(score) = best {
+                scored.push((
+                    score,
+                    QuickOpenHit {
+                        note_id: *note_id,
+                        file: entry.doc.file.clone(),
+                        title: entry.doc.title.clone(),
+                    },
+                ));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.note_id.cmp(&b.1.note_id)));
+        scored.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    /// Per-note summed BM25-weighted scores under `query`, aligned with
+    /// `notes`: terms and
+    ///
+    /// Batch form: document frequencies are computed once per (term,
+    /// field) — never per note — so scoring stays linear in hits.
+    fn score_all(&self, query: &Query, notes: &[NoteId]) -> Vec<f64> {
+        let mut scores = vec![0.0; notes.len()];
         for clause in &query.0 {
             match clause {
                 Clause::Term { fields, term } => {
-                    for field in fields.iter() {
-                        score += self.term_score(term, field, note);
-                    }
+                    self.add_term_scores(term, *fields, notes, &mut scores);
                 }
                 Clause::Prefix { fields, prefix } => {
                     for (term, _) in self.terms.range(prefix.clone()..) {
                         if !term.starts_with(prefix.as_str()) {
                             break;
                         }
-                        for field in fields.iter() {
-                            score += self.term_score(term, field, note);
-                        }
+                        self.add_term_scores(term, *fields, notes, &mut scores);
                     }
                 }
                 Clause::Phrase { .. } | Clause::File { .. } | Clause::Tag { .. } => {}
             }
         }
-        score
+        scores
     }
 
-    /// The weighted BM25 contribution of one term in one field of one
-    /// note (0.0 when the term or note has no occurrence there).
+    /// Adds the weighted BM25 contribution of `term` in every field of
+    /// `fields` to each note's score slot.
     #[expect(
         clippy::cast_precision_loss,
         reason = "corpus/token counts stay far below 2^52"
     )]
-    fn term_score(&self, term: &SmolStr, field: Field, note: &NoteId) -> f64 {
+    fn add_term_scores(
+        &self,
+        term: &SmolStr,
+        fields: FieldSet,
+        notes: &[NoteId],
+        scores: &mut [f64],
+    ) {
         let Some(postings) = self.terms.get(term) else {
-            return 0.0;
+            return;
         };
-        let tf = postings
-            .get(note)
-            .map_or(0, |positions| positions.positions(field).len());
-        if tf == 0 {
-            return 0.0;
+        let doc_count = self.docs.len();
+        for field in fields.iter() {
+            let i = field_index(field);
+            let avg_len = self.total_len[i] as f64 / doc_count as f64;
+            // Document frequency of the term in this field: one scan of
+            // the postings, shared by every note.
+            let doc_freq = postings
+                .values()
+                .filter(|positions| !positions.positions(field).is_empty())
+                .count();
+            for (slot, note) in notes.iter().enumerate() {
+                let Some(positions) = postings.get(note) else {
+                    continue;
+                };
+                let tf = positions.positions(field).len();
+                if tf == 0 {
+                    continue;
+                }
+                let Some(entry) = self.docs.get(note) else {
+                    continue;
+                };
+                scores[slot] += rank::weight(field)
+                    * rank::bm25(
+                        tf as u64,
+                        entry.lens[i],
+                        avg_len,
+                        doc_count as u64,
+                        doc_freq as u64,
+                    );
+            }
         }
-        let doc_freq = postings
-            .values()
-            .filter(|positions| !positions.positions(field).is_empty())
-            .count();
-        let Some(entry) = self.docs.get(note) else {
-            return 0.0;
-        };
-        let i = field_index(field);
-        let avg_len = self.total_len[i] as f64 / self.docs.len() as f64;
-        rank::weight(field)
-            * rank::bm25(
-                tf as u64,
-                entry.lens[i],
-                avg_len,
-                self.docs.len() as u64,
-                doc_freq as u64,
-            )
     }
 
     /// Body-token texts worth highlighting for `query`: term and phrase

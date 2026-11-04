@@ -10,10 +10,11 @@
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod fuzzy;
 pub mod query;
 pub mod rank;
 pub mod text;
 
-pub use engine::{SearchEngine, SearchHit};
+pub use engine::{QuickOpenHit, SearchEngine, SearchHit};
 pub use query::{Clause, Field, FieldSet, Query, SearchError};
 pub use text::{SearchDoc, Token};
