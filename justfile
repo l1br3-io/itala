@@ -28,14 +28,36 @@ doc: (quietly 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace')
 # open questions. Requires `rustup target add wasm32-unknown-unknown`.
 check-wasm: (quietly "cargo check -p itala-kernel -p itala-note --target wasm32-unknown-unknown")
 
-# Build plugins/* guests as wasm32-wasip2 components (M5 ext-wit).
-# Requires `rustup target add wasm32-wasip2`. The header check confirms
-# the artifact is a component (version 0xd), not a core module.
+# Build plugins/* guests as WASM components (M5 ext-wit + ext-runtime).
+# Requires `rustup target add wasm32-unknown-unknown`.
+#
+# Guests compile to core modules for wasm32-unknown-unknown — the wasip2
+# target drags in WASI imports, which the host never links (ADR-0005: no
+# ambient authority) — and are then componentized by the adapter crate's
+# build tool. Artifacts land in the adapter's tests/fixtures/ as pinned
+# bytes so `just test` stays hermetic; re-run whenever a guest changes. The
+# header check confirms each artifact is a component (version 0xd).
 build-plugins:
-    {{just_executable()}} quietly 'cargo build --target wasm32-wasip2 -p fixture-hello'
-    @out=target/wasm32-wasip2/debug/fixture_hello.wasm; \
-        test -f "$out" && [ "$(xxd -p -l 8 "$out")" = "0061736d0d000100" ] \
-        || { echo "component artifact missing or not a component: $out"; exit 1; }
+    #!/usr/bin/env bash
+    set -euo pipefail
+    guests=(fixture-hello fixture-stale)
+    log="$(mktemp)"
+    if ! {{just_executable()}} quietly "cargo build --target wasm32-unknown-unknown $(printf -- '-p %s ' "${guests[@]}")" >"$log" 2>&1; then
+        cat "$log"; rm -f "$log"; exit 1
+    fi
+    rm -f "$log"
+    for crate in "${guests[@]}"; do
+        artifact="${crate//-/_}.wasm"
+        core="target/wasm32-unknown-unknown/debug/${artifact}"
+        out="crates/itala-wasmtime/tests/fixtures/${artifact}"
+        test -f "$core" || { echo "core module missing: $core"; exit 1; }
+        if ! {{just_executable()}} quietly "cargo run -q -p itala-wasmtime --features componentize --bin itala-componentize -- $core $out" >"$log" 2>&1; then
+            cat "$log"; rm -f "$log"; exit 1
+        fi
+        [ "$(xxd -p -l 8 "$out")" = "0061736d0d000100" ] \
+            || { echo "not a component: $out"; exit 1; }
+    done
+    rm -f "$log"
 
 # Run a command via the shell, printing its combined output only when it
 # fails. Kept last so the parameterless `default` above stays just's

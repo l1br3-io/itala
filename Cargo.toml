@@ -47,6 +47,13 @@ semver        = { version = "1", features = ["serde"] }
 # Guest-side only (plugins/*): the bindings generator for itala:plugin
 # worlds. Never a host-crate dependency.
 wit-bindgen   = "0.57.1"
+# Host-side engine adapter only (crates/itala-wasmtime): the component
+# runtime for itala:plugin guests. Never a kernel dependency (ADR-0008).
+# Branch 36: the maintained line whose MSRV (1.86) fits the workspace
+# toolchain (1.93) — 48+ need rustc ≥1.95 and a toolchain bump is
+# ask-first. Feature set is deliberately minimal: components + cranelift +
+# async; no cache, no pooling allocator, no profiling machinery.
+wasmtime      = { version = "36", default-features = false, features = ["component-model", "cranelift", "runtime", "async", "std", "demangle"] }
 itala-kernel      = { path = "crates/itala-kernel" }
 itala-vault       = { path = "crates/itala-vault" }
 itala-graph       = { path = "crates/itala-graph" }
@@ -55,6 +62,7 @@ itala-search      = { path = "crates/itala-search" }
 itala-store-files = { path = "crates/itala-store-files" }
 itala-plugin-api  = { path = "crates/itala-plugin-api" }
 itala-plugin-host = { path = "crates/itala-plugin-host" }
+itala-wasmtime    = { path = "crates/itala-wasmtime" }
 itala-vfs-fs      = { path = "crates/itala-vfs-fs" }
 
 [workspace.lints.rust]

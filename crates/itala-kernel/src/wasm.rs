@@ -159,13 +159,19 @@ pub enum WasmError {
     /// The guest trapped (unreachable, panic/abort, …).
     #[error("guest trapped: {0}")]
     Trap(String),
+    /// The guest's `run` returned its own error string (a contract-level
+    /// outcome, not misbehavior): the host shows it to the user without
+    /// interpreting it.
+    #[error("guest reported: {0}")]
+    GuestError(String),
     /// The component does not implement the requested surface's world.
     #[error("component does not implement the requested surface")]
     AbiMismatch,
     /// The component speaks an incompatible `itala:plugin` contract
-    /// version.
-    #[error("component speaks an incompatible itala:plugin contract version")]
-    Incompatible,
+    /// version (its imports do not resolve against the host's); carries
+    /// the engine's diagnostics.
+    #[error("component speaks an incompatible itala:plugin contract version: {0}")]
+    Incompatible(String),
     /// The bytes are not a valid WASM component.
     #[error("invalid component: {0}")]
     ComponentInvalid(String),

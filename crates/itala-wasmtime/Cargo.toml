@@ -1,0 +1,49 @@
+[package]
+name = "itala-wasmtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wasmtime adapter for the kernel's WasmRuntime port: components, budgets, typed failure"
+
+# Like plugins/*, this crate defines its own lints table because wasmtime's
+# bindgen output (machine-generated, inside `src/lib.rs`'s `worlds` modules)
+# contains `unsafe` blocks that cannot compile under the workspace's
+# `unsafe_code = "forbid"` (forbid cannot be re-allowed in source). The
+# allow covers generated code only — hand-written unsafe in this crate
+# remains forbidden by review convention, re-confirmed at the Foundations
+# checkpoint.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "warn"
+await_holding_lock = "deny"
+
+[dependencies]
+itala-kernel.workspace = true
+wasmtime.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+# Build-time guest tooling (the `componentize` bin). Optional so the
+# adapter's published dependency set stays engine-only.
+wit-component = { version = "0.244", optional = true }
+
+[features]
+componentize = ["dep:wit-component"]
+
+[[bin]]
+name = "itala-componentize"
+required-features = ["componentize"]
+
+[dev-dependencies]
+bytes.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

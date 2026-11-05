@@ -1,0 +1,37 @@
+// Deliberately stale copy of the itala:plugin contract at version 0.1.0
+// (see plugins/fixture-stale/src/lib.rs for why it exists). Only the tool
+// world is kept: the guest never runs, it only has to *import* an old
+// interface identity so the host linker refuses it.
+package itala:plugin@0.1.0;
+
+interface host {
+    record host-error {
+        denied: option<string>,
+        io: option<string>,
+    }
+
+    read-vault-file: func(path: string) -> result<list<u8>, host-error>;
+    write-vault-file: func(path: string, data: list<u8>) -> result<_, host-error>;
+}
+
+world tool {
+    import host;
+
+    record tool-meta {
+        id: string,
+        name: string,
+        description: string,
+    }
+
+    record tool-input {
+        text: string,
+        note-path: option<string>,
+    }
+
+    record tool-output {
+        text: string,
+    }
+
+    export describe: func() -> tool-meta;
+    export run: func(input: tool-input) -> result<tool-output, string>;
+}

@@ -84,8 +84,9 @@ async fn instantiate_failure_scripts_surface_every_error_variant() {
         WasmError::DeadlineExceeded,
         WasmError::MemoryLimitExceeded(64 * 1024 * 1024),
         WasmError::Trap("unreachable".into()),
+        WasmError::GuestError("bad input".into()),
         WasmError::AbiMismatch,
-        WasmError::Incompatible,
+        WasmError::Incompatible("stale contract".into()),
         WasmError::ComponentInvalid("bad magic".into()),
     ];
     for want in variants {
@@ -148,8 +149,9 @@ async fn guest_queued_failures_surface_every_error_variant() {
         WasmError::DeadlineExceeded,
         WasmError::MemoryLimitExceeded(1024),
         WasmError::Trap("boom".into()),
+        WasmError::GuestError("nope".into()),
         WasmError::AbiMismatch,
-        WasmError::Incompatible,
+        WasmError::Incompatible("stale contract".into()),
         WasmError::ComponentInvalid("garbage".into()),
     ];
     for want in variants {
