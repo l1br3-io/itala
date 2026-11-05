@@ -13,6 +13,12 @@
 //! WASM plugins have no lifecycle calls to drive (the worlds define none):
 //! activation is instantiation, deactivation is dropping the host.
 //!
+//! **Grants come from the install record** (`install.rs`), not from the
+//! manifest sitting on disk: the record is the durable consent the user
+//! gave at install time, so editing an installed `plugin.toml`'s
+//! capabilities changes nothing. A plugin directory without an install
+//! record (hand-dropped dev installs) gets **no** grants.
+//!
 //! **Event decision (open question, resolved 2026-11-05):** `PluginLoaded`
 //! stays the only plugin bus event — no `PluginFailed` variant. Failures
 //! are pull-based state ([`PluginStatus::Failed`] via [`WasmPluginHost::list`])
@@ -39,6 +45,7 @@ use itala_kernel::{Error, Result};
 
 use crate::HostContext;
 use crate::audit;
+use crate::install::InstallRegistry;
 use crate::lifecycle::PluginStatus;
 use crate::loader::{DiscoveredPlugin, discover};
 use itala_plugin_api::PluginContext;
@@ -154,22 +161,31 @@ impl WasmPluginHost {
     }
 
     /// Discovers and loads every WASM plugin under `dir`, isolating each
-    /// plugin's failure from the rest.
+    /// plugin's failure from the rest. Grants come from the install
+    /// registry inside `dir` (see the module docs).
     ///
     /// # Errors
     /// Returns [`Error::Io`] if the directory cannot be read.
     pub async fn discover_and_load(&mut self, dir: &Path) -> Result<()> {
+        let registry = match InstallRegistry::load(dir) {
+            Ok(registry) => registry,
+            Err(e) => {
+                tracing::warn!(error = %e, "install registry unreadable; granting nothing");
+                InstallRegistry::load_missing(dir)
+            }
+        };
         let discovered = discover(dir)?;
         for found in discovered {
-            self.load_one(found).await;
+            self.load_one(found, &registry).await;
         }
         Ok(())
     }
 
     /// Loads a single discovered plugin. Incompatible manifests and
     /// non-WASM surfaces are skipped (logged); loading failures become
-    /// `Failed` entries. Either way the sweep continues.
-    async fn load_one(&mut self, found: DiscoveredPlugin) {
+    /// `Failed` entries. Either way the sweep continues. Grants come from
+    /// `registry`, never the on-disk manifest.
+    async fn load_one(&mut self, found: DiscoveredPlugin, registry: &InstallRegistry) {
         let id = found.manifest.id.clone();
 
         if !found.manifest.is_compatible() {
@@ -208,7 +224,14 @@ impl WasmPluginHost {
             .await
         {
             Ok(guest) => {
-                for cap in &found.manifest.capabilities {
+                let granted: &[Capability] = registry.get(&id).map_or_else(
+                    || {
+                        tracing::warn!(plugin = %id, "no install record; granting nothing");
+                        NO_GRANTS
+                    },
+                    |record| record.grants.as_slice(),
+                );
+                for cap in granted {
                     self.caps.grant(id.clone(), cap.clone());
                     audit::grant(&id, cap.as_str());
                 }
@@ -263,6 +286,9 @@ impl WasmPluginHost {
         self.plugins.get(plugin).map(|p| &p.manifest)
     }
 }
+
+/// The empty grant set handed to plugins without an install record.
+const NO_GRANTS: &[Capability] = &[];
 
 /// The plugin types that ship as WASM surfaces (ADR-0005 §3). The `_` arm
 /// (future replacement surfaces) is a skip, never an error.

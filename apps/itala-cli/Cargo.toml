@@ -18,6 +18,7 @@ itala-kernel.workspace = true
 itala-vault.workspace = true
 itala-note.workspace = true
 itala-graph.workspace = true
+itala-plugin-host.workspace = true
 itala-search.workspace = true
 itala-store-files.workspace = true
 itala-vfs-fs.workspace = true
@@ -27,10 +28,12 @@ anyhow.workspace = true
 camino.workspace = true
 bytes.workspace = true
 toml.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 time.workspace = true
 
 [dev-dependencies]
+itala-plugin-host.workspace = true
 assert_cmd.workspace = true
 insta.workspace = true
 predicates.workspace = true

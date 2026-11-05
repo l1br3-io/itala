@@ -18,6 +18,8 @@ use itala_kernel::wasm::{
     ComponentBytes, GuestHostServices, HostCallError, ResourceBudget, WasmError, WasmRuntime,
 };
 use itala_plugin_host::WasmPluginHost;
+use itala_plugin_host::install::{InstallOptions, install_package};
+use itala_plugin_host::package::pack_package;
 
 fn manifest_toml(id: &str, api_range: &str, capabilities: &[&str]) -> String {
     let caps = capabilities
@@ -37,6 +39,18 @@ fn install(dir: &Path, id: &str, api_range: &str, caps: &[&str], marker: &[u8]) 
     std::fs::create_dir_all(&pdir).unwrap();
     std::fs::write(pdir.join("plugin.toml"), manifest_toml(id, api_range, caps)).unwrap();
     std::fs::write(pdir.join("plugin.wasm"), marker).unwrap();
+}
+
+/// Installs a signed package into `plugins_dir` — the consent path.
+fn install_signed(plugins_dir: &Path, manifest: &str, component: &[u8], key: &[u8; 32]) {
+    let bytes = pack_package(manifest, component, Some(key)).unwrap();
+    install_package(
+        &bytes,
+        "local:test.italapkg",
+        plugins_dir,
+        InstallOptions::default(),
+    )
+    .unwrap();
 }
 
 fn host_for(
@@ -84,12 +98,11 @@ async fn wasm_plugin_activates_through_the_port_with_grants_and_event() {
     let mut host = host_for(&bus, &caps, Arc::clone(&runtime) as Arc<dyn WasmRuntime>);
 
     let tmp = tempfile::tempdir().unwrap();
-    install(
+    install_signed(
         tmp.path(),
-        "hello",
-        ">=0.1, <2.0",
-        &["vault.read"],
+        &manifest_toml("hello", ">=0.1, <2.0", &["vault.read"]),
         b"component-bytes",
+        &[1; 32],
     );
     host.discover_and_load(tmp.path()).await.unwrap();
 
@@ -315,14 +328,12 @@ async fn real_guest_activates_and_reads_the_vault_end_to_end() {
     );
 
     let tmp = tempfile::tempdir().unwrap();
-    let pdir = tmp.path().join("hello");
-    std::fs::create_dir_all(&pdir).unwrap();
-    std::fs::write(
-        pdir.join("plugin.toml"),
-        manifest_toml("hello", ">=0.1, <2.0", &["vault.read"]),
-    )
-    .unwrap();
-    std::fs::write(pdir.join("plugin.wasm"), component.as_bytes()).unwrap();
+    install_signed(
+        tmp.path(),
+        &manifest_toml("hello", ">=0.1, <2.0", &["vault.read"]),
+        component.as_bytes(),
+        &[7; 32],
+    );
 
     host.discover_and_load(tmp.path()).await.unwrap();
 
@@ -337,4 +348,58 @@ async fn real_guest_activates_and_reads_the_vault_end_to_end() {
         .await
         .expect("real tool run");
     assert_eq!(out.text, "notes/demo.md: 5 words");
+}
+
+#[tokio::test]
+async fn grants_come_from_the_install_record_not_the_on_disk_manifest() {
+    let bus = EventBus::new();
+    let caps = Arc::new(CapabilityRegistry::new());
+    let mut host = host_for(
+        &bus,
+        &caps,
+        Arc::new(MockWasmRuntime::new()) as Arc<dyn WasmRuntime>,
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    install_signed(
+        tmp.path(),
+        &manifest_toml("hello", ">=0.1, <2.0", &["vault.read"]),
+        b"component-bytes",
+        &[1; 32],
+    );
+
+    // Tamper with the installed manifest's requested capabilities after
+    // the fact: the durable consent record, not the manifest, governs.
+    let manifest_path = tmp.path().join("test.hello").join("plugin.toml");
+    let tampered = std::fs::read_to_string(&manifest_path).unwrap().replace(
+        "capabilities = [\"vault.read\"]",
+        "capabilities = [\"vault.read\", \"vault.write\"]",
+    );
+    std::fs::write(&manifest_path, tampered).unwrap();
+
+    // A hand-dropped plugin with no install record at all.
+    install(
+        tmp.path(),
+        "drifter",
+        ">=0.1, <2.0",
+        &["vault.read"],
+        b"drift-bytes",
+    );
+
+    host.discover_and_load(tmp.path()).await.unwrap();
+
+    let recorded = PluginId::new("test.hello");
+    assert!(caps.has(&recorded, &Capability::vault_read()));
+    assert!(
+        !caps.has(&recorded, &Capability::vault_write()),
+        "editing the manifest after install must not grant anything"
+    );
+    let drifter = PluginId::new("test.drifter");
+    assert!(
+        !caps.has(&drifter, &Capability::vault_read()),
+        "a plugin without an install record gets no grants"
+    );
+    // Both still loaded (grant shape is policy, not loadability).
+    assert!(host.guest(&recorded).is_some());
+    assert!(host.guest(&drifter).is_some());
 }

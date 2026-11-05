@@ -18,6 +18,7 @@
 pub mod audit;
 pub mod enforcement;
 pub mod host;
+pub mod install;
 pub mod lifecycle;
 pub mod loader;
 pub mod package;
@@ -26,6 +27,9 @@ pub mod wasm;
 
 pub use enforcement::HostContext;
 pub use host::{PluginFactory, PluginHost};
+pub use install::{
+    InstallError, InstallOptions, InstallRecord, InstallRegistry, install_package, uninstall,
+};
 pub use lifecycle::PluginStatus;
 pub use loader::DiscoveredPlugin;
 pub use package::{OpenedPackage, PackageError, PackageTrust, open_package, pack_package};

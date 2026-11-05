@@ -18,6 +18,7 @@
 
 mod doc;
 mod graph;
+mod plugin;
 mod search;
 
 use std::io::Write;
@@ -82,6 +83,11 @@ enum Commands {
         limit: Option<usize>,
         #[command(subcommand)]
         action: Option<search::SearchAction>,
+    },
+    /// Plugin management (install/uninstall/list).
+    Plugin {
+        #[command(subcommand)]
+        action: plugin::PluginAction,
     },
     /// Quick-open: fuzzy filename/title match.
     Find {
@@ -200,6 +206,7 @@ async fn main() -> Result<()> {
             limit,
             action,
         } => search::handle_search(vault, query, limit, action).await,
+        Commands::Plugin { action } => plugin::handle_plugin(action),
         Commands::Find { vault, fuzzy } => search::handle_find(vault, fuzzy).await,
     }
 }
