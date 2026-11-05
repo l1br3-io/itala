@@ -6,7 +6,7 @@
 //! fails the tool ABI surfaces as a typed [`ToolRunError::Engine`]), runs
 //! under the budget the host instantiated the guest with, and flattens
 //! every guest-authored string — output and error text — through
-//! [`sanitize_guest_text`](crate::sanitize_guest_text) so no consumer can
+//! [`crate::sanitize_guest_text`] so no consumer can
 //! forget that plugin text is untrusted.
 
 use itala_kernel::PluginId;
