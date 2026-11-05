@@ -28,3 +28,4 @@ serde.workspace = true
 semver.workspace = true
 itala-kernel = { workspace = true, features = ["test-support"] }
 itala-vfs-fs.workspace = true
+itala-wasmtime.workspace = true

@@ -1136,6 +1136,7 @@ dependencies = [
  "itala-kernel",
  "itala-plugin-api",
  "itala-vfs-fs",
+ "itala-wasmtime",
  "semver",
  "serde",
  "smol_str",
