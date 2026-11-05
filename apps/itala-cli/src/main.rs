@@ -84,7 +84,8 @@ enum Commands {
         #[command(subcommand)]
         action: Option<search::SearchAction>,
     },
-    /// Plugin management (install/uninstall/list).
+    /// Plugin management (install/uninstall/list) and tool execution
+    /// (`plugin run`).
     Plugin {
         #[command(subcommand)]
         action: plugin::PluginAction,
@@ -206,7 +207,7 @@ async fn main() -> Result<()> {
             limit,
             action,
         } => search::handle_search(vault, query, limit, action).await,
-        Commands::Plugin { action } => plugin::handle_plugin(action),
+        Commands::Plugin { action } => plugin::handle_plugin(action).await,
         Commands::Find { vault, fuzzy } => search::handle_find(vault, fuzzy).await,
     }
 }

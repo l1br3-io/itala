@@ -22,6 +22,7 @@ itala-plugin-host.workspace = true
 itala-search.workspace = true
 itala-store-files.workspace = true
 itala-vfs-fs.workspace = true
+itala-wasmtime.workspace = true
 clap.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
 anyhow.workspace = true

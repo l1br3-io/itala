@@ -1126,6 +1126,7 @@ dependencies = [
  "itala-store-files",
  "itala-vault",
  "itala-vfs-fs",
+ "itala-wasmtime",
  "predicates",
  "serde_json",
  "tempfile",

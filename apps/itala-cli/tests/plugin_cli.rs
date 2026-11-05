@@ -332,3 +332,182 @@ fn list_sorts_by_id_and_is_identical_across_runs() {
         "rows sorted by id, grants sorted"
     );
 }
+
+// ---- plugin run (ext-tool TL-2) ----
+
+/// The pinned proving component built by `just build-plugins`.
+const WORD_COUNT_COMPONENT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/itala-wasmtime/tests/fixtures/word_count.wasm"
+);
+
+fn typed_manifest(id: &str, plugin_type: &str) -> String {
+    format!(
+        "id = \"{id}\"\nversion = \"0.1.0\"\napi_range = \">=0.1, <2.0\"\nplugin_type = \"{plugin_type}\"\ncapabilities = []\n"
+    )
+}
+
+/// Installs the real word-count component under `id`, signed, no grants.
+fn install_word_count(vault: &TempDir, id: &str, plugin_type: &str) {
+    let component = std::fs::read(WORD_COUNT_COMPONENT)
+        .unwrap_or_else(|e| panic!("word-count component missing (run `just build-plugins`): {e}"));
+    let bytes = itala_plugin_host::pack_package(
+        &typed_manifest(id, plugin_type),
+        &component,
+        Some(&seed(3)),
+    )
+    .unwrap();
+    let pkg = vault.path().join(format!("{id}.italapkg"));
+    std::fs::write(&pkg, bytes).unwrap();
+    run_install(vault, &pkg, &["--yes"]).success();
+}
+
+/// Creates a note via the CLI and returns its vault-relative path.
+fn create_note(vault: &TempDir, title: &str, body: &str) -> String {
+    let out = cli()
+        .arg("notes")
+        .arg("create")
+        .arg(title)
+        .arg("--body")
+        .arg(body)
+        .arg("--vault")
+        .arg(vault.path())
+        .assert()
+        .success();
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    stdout
+        .trim()
+        .strip_prefix("created: ")
+        .and_then(|rest| rest.split(" (id").next())
+        .unwrap_or_else(|| panic!("unparseable create output: {stdout}"))
+        .to_string()
+}
+
+fn run_tool(vault: &TempDir, id: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let mut cmd = cli();
+    cmd.arg("plugin")
+        .arg("run")
+        .arg(id)
+        .arg("--vault")
+        .arg(vault.path());
+    for arg in extra {
+        cmd.arg(arg);
+    }
+    cmd.assert()
+}
+
+#[test]
+fn plugin_run_over_note_and_loose_text_is_deterministic() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "word-count", "tool");
+    let path = create_note(&vault, "Demo", "# T\n\none two three\n\n## Sub\n");
+
+    let first = run_tool(&vault, "word-count", &["--note", &path]);
+    let out1 = String::from_utf8(first.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        out1,
+        format!("note: {path}\nwords: 7\nchars: 27\nheadings: 2\n"),
+        "counts over the created note's body, note path echoed"
+    );
+
+    let second = run_tool(&vault, "word-count", &["--note", &path]);
+    let out2 = String::from_utf8(second.get_output().stdout.clone()).unwrap();
+    assert_eq!(out1, out2, "same note → byte-identical output across runs");
+
+    run_tool(&vault, "word-count", &["--input", "one two three"])
+        .success()
+        .stdout("words: 3\nchars: 13\nheadings: 0\n");
+}
+
+#[test]
+fn plugin_run_requires_exactly_one_of_note_or_input() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "word-count", "tool");
+
+    run_tool(&vault, "word-count", &[]).failure().code(2);
+    run_tool(
+        &vault,
+        "word-count",
+        &["--note", "Notes/x.md", "--input", "loose"],
+    )
+    .failure()
+    .code(2);
+}
+
+#[test]
+fn plugin_run_unknown_plugin_is_typed() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "word-count", "tool");
+
+    let out = run_tool(&vault, "ghost", &["--input", "text"]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1);
+    assert!(
+        stderr.contains("no loaded plugin") && stderr.contains("ghost"),
+        "typed unknown-id failure, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_run_missing_note_is_a_runtime_error() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "word-count", "tool");
+
+    let out = run_tool(&vault, "word-count", &["--note", "Notes/missing.md"]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1);
+    assert!(
+        stderr.contains("Notes/missing.md"),
+        "the missing note is named, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_run_on_a_non_vault_fails() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let out = run_tool(&tmp, "word-count", &["--input", "text"]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1);
+    assert!(
+        stderr.contains("not an Itala vault"),
+        "non-vault is named, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_run_type_mismatch_is_typed() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "plain.exporter", "exporter");
+
+    let out = run_tool(&vault, "plain.exporter", &["--input", "text"]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1);
+    assert!(
+        stderr.contains("not a tool"),
+        "the surface mismatch is named, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_run_flattens_control_bytes_from_guest_output() {
+    let vault = fresh_vault();
+    install_word_count(&vault, "word-count", "tool");
+
+    // An externally created file can carry control bytes in its name (the
+    // M4 lesson); the vault still accepts it while a valid ULID segment
+    // follows, and the tool echoes the note path — so the flattening has
+    // a hook at the CLI boundary.
+    std::fs::create_dir_all(vault.path().join("Notes")).unwrap();
+    let evil = "Notes/evil\x1b[31m-01AAAAAAAAAAAAAAAAAAAAAAAA.md";
+    std::fs::write(vault.path().join(evil), "one two\n").unwrap();
+
+    let out = run_tool(&vault, "word-count", &["--note", evil]);
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    out.success();
+    assert_eq!(
+        stdout,
+        "note: Notes/evil[31m-01AAAAAAAAAAAAAAAAAAAAAAAA.md\nwords: 2\nchars: 8\nheadings: 0\n",
+        "the echoed path arrives flattened: {stdout:?}"
+    );
+}
