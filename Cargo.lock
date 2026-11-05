@@ -3215,6 +3215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "word-count"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.57.1",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"

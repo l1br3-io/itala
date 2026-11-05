@@ -21,8 +21,10 @@ pub mod host;
 pub mod install;
 pub mod lifecycle;
 pub mod loader;
+pub mod output;
 pub mod package;
 pub mod registry;
+pub mod tool;
 pub mod wasm;
 
 pub use enforcement::HostContext;
@@ -32,6 +34,8 @@ pub use install::{
 };
 pub use lifecycle::PluginStatus;
 pub use loader::DiscoveredPlugin;
+pub use output::sanitize_guest_text;
 pub use package::{OpenedPackage, PackageError, PackageTrust, open_package, pack_package};
 pub use registry::LoadedPlugin;
+pub use tool::{ToolRunError, ToolRunner};
 pub use wasm::{COMPONENT_FILE, GuestServices, WasmPlugin, WasmPluginHost};
