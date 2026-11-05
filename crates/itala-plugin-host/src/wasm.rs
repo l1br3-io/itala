@@ -8,7 +8,7 @@
 //! plugin's failure — incompatible manifest, corrupt or missing component,
 //! trapped instantiation — is logged and marked `Failed`; it never aborts
 //! the sweep, and a successful load publishes
-//! [`KernelEvent::PluginLoaded`](itala_kernel::events::KernelEvent::PluginLoaded).
+//! [`itala_kernel::events::KernelEvent::PluginLoaded`].
 //!
 //! WASM plugins have no lifecycle calls to drive (the worlds define none):
 //! activation is instantiation, deactivation is dropping the host.
