@@ -753,6 +753,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-hog"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.57.1",
+]
+
+[[package]]
+name = "fixture-loop"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.57.1",
+]
+
+[[package]]
 name = "fixture-stale"
 version = "0.1.0"
 dependencies = [

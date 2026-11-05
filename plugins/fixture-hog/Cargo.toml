@@ -1,0 +1,29 @@
+[package]
+name = "fixture-hog"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Adversarial itala:plugin tool guest: balloons linear memory until the cap trips"
+
+# Guest crates run inside the WASM sandbox through wit-bindgen's
+# machine-generated bindings, which contain `unsafe` and cannot compile
+# under the host workspace's `unsafe_code = "forbid"` (forbid cannot be
+# re-allowed in source). This table deliberately does NOT inherit the
+# workspace lints: unsafe_code is allowed for the generated code only —
+# hand-written unsafe in this crate remains forbidden by review
+# convention, enforced at the foundations checkpoint.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

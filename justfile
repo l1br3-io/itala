@@ -40,7 +40,7 @@ check-wasm: (quietly "cargo check -p itala-kernel -p itala-note --target wasm32-
 build-plugins:
     #!/usr/bin/env bash
     set -euo pipefail
-    guests=(fixture-hello fixture-stale)
+    guests=(fixture-hello fixture-stale fixture-loop fixture-hog)
     log="$(mktemp)"
     if ! {{just_executable()}} quietly "cargo build --target wasm32-unknown-unknown $(printf -- '-p %s ' "${guests[@]}")" >"$log" 2>&1; then
         cat "$log"; rm -f "$log"; exit 1

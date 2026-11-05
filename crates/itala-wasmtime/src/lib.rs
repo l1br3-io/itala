@@ -15,8 +15,15 @@
 //!   deadline backstops wall-clock time, and a memory limiter caps linear
 //!   memory. Exhaustion surfaces as `FuelExhausted` / `DeadlineExceeded` /
 //!   `MemoryLimitExceeded`, never a hang or a host crash.
-//! - **Deterministic failure order**: fuel trips before the deadline for
-//!   compute loops; the deadline exists for paths fuel cannot see.
+//! - **Deterministic failure order** (the limits suite pins each case):
+//!   1. **fuel** is the first line of defense and is deterministic — every
+//!      wasm instruction costs fuel, so a compute loop dies on fuel long
+//!      before the wall-clock deadline;
+//!   2. the **epoch deadline** is the backstop for paths fuel cannot see
+//!      (e.g. a budget with effectively unlimited fuel still dies at its
+//!      deadline);
+//!   3. the **memory limiter** refuses linear-memory growth past the cap
+//!      independently of both, raising a typed trap at the refusal.
 //!
 //! ## Engine details (adapter-internal decisions)
 //!
