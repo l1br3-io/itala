@@ -26,6 +26,7 @@ pub mod search;
 pub mod shutdown;
 pub mod vfs;
 pub mod vfs_types;
+pub mod wasm;
 
 #[cfg(feature = "test-support")]
 pub mod test_support;
@@ -44,3 +45,7 @@ pub use search::{DynSearchStore, IntoDynSearch, SearchStore, StoredSearchDoc, in
 pub use shutdown::Kernel;
 pub use vfs::{DynVfs, IntoDyn, Vfs, into_dyn};
 pub use vfs_types::{DirEntry, Metadata, VfsEvent, VfsPath};
+pub use wasm::{
+    ComponentBytes, DEFAULT_DEADLINE, DEFAULT_FUEL, DEFAULT_MAX_MEMORY_BYTES, GuestHostServices,
+    GuestInstance, HostCallError, ResourceBudget, WasmError, WasmRuntime,
+};

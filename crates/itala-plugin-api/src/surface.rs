@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
+use itala_kernel::wasm;
+
 /// Static identity of a tool plugin, mirroring the `tool-meta` record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMeta {
@@ -144,4 +146,289 @@ pub struct RenderedBlock {
     pub text: String,
     /// Accessibility metadata; required, never defaulted.
     pub a11y: A11y,
+}
+
+// ---------------------------------------------------------------------------
+// Cross-boundary conversions.
+//
+// The engine-boundary payload records are kernel-owned
+// (`itala_kernel::wasm`, so the adapter → kernel arrow holds). These
+// conversions are the only bridge: projection → payload via `to_wasm()`
+// (guest-bound calls), payload → projection via `From` (guest results).
+// They are lossless by construction — `String` ↔ `SmolStr` never drops
+// data — and pinned by round-trip fixtures in `tests/surface_convert.rs`.
+// ---------------------------------------------------------------------------
+
+impl ToolMeta {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ToolMeta {
+        wasm::ToolMeta {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            description: self.description.to_string(),
+        }
+    }
+}
+
+impl From<wasm::ToolMeta> for ToolMeta {
+    fn from(value: wasm::ToolMeta) -> Self {
+        Self {
+            id: value.id.into(),
+            name: value.name.into(),
+            description: value.description.into(),
+        }
+    }
+}
+
+impl ToolInput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ToolInput {
+        wasm::ToolInput {
+            text: self.text.clone(),
+            note_path: self.note_path.clone(),
+        }
+    }
+}
+
+impl From<wasm::ToolInput> for ToolInput {
+    fn from(value: wasm::ToolInput) -> Self {
+        Self {
+            text: value.text,
+            note_path: value.note_path,
+        }
+    }
+}
+
+impl ToolOutput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ToolOutput {
+        wasm::ToolOutput {
+            text: self.text.clone(),
+        }
+    }
+}
+
+impl From<wasm::ToolOutput> for ToolOutput {
+    fn from(value: wasm::ToolOutput) -> Self {
+        Self { text: value.text }
+    }
+}
+
+impl ExporterMeta {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ExporterMeta {
+        wasm::ExporterMeta {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            description: self.description.to_string(),
+        }
+    }
+}
+
+impl From<wasm::ExporterMeta> for ExporterMeta {
+    fn from(value: wasm::ExporterMeta) -> Self {
+        Self {
+            id: value.id.into(),
+            name: value.name.into(),
+            description: value.description.into(),
+        }
+    }
+}
+
+impl ExportOption {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ExportOption {
+        wasm::ExportOption {
+            key: self.key.clone(),
+            value: self.value.clone(),
+        }
+    }
+}
+
+impl From<wasm::ExportOption> for ExportOption {
+    fn from(value: wasm::ExportOption) -> Self {
+        Self {
+            key: value.key,
+            value: value.value,
+        }
+    }
+}
+
+impl ExportInput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ExportInput {
+        wasm::ExportInput {
+            note: self.note.clone(),
+            options: self.options.iter().map(ExportOption::to_wasm).collect(),
+        }
+    }
+}
+
+impl From<wasm::ExportInput> for ExportInput {
+    fn from(value: wasm::ExportInput) -> Self {
+        Self {
+            note: value.note,
+            options: value.options.into_iter().map(ExportOption::from).collect(),
+        }
+    }
+}
+
+impl ExportOutput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::ExportOutput {
+        wasm::ExportOutput {
+            data: self.data.clone(),
+            media_type: self.media_type.clone(),
+            extension: self.extension.clone(),
+        }
+    }
+}
+
+impl From<wasm::ExportOutput> for ExportOutput {
+    fn from(value: wasm::ExportOutput) -> Self {
+        Self {
+            data: value.data,
+            media_type: value.media_type,
+            extension: value.extension,
+        }
+    }
+}
+
+impl CommandSpec {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::CommandSpec {
+        wasm::CommandSpec {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            description: self.description.to_string(),
+        }
+    }
+}
+
+impl From<wasm::CommandSpec> for CommandSpec {
+    fn from(value: wasm::CommandSpec) -> Self {
+        Self {
+            id: value.id.into(),
+            name: value.name.into(),
+            description: value.description.into(),
+        }
+    }
+}
+
+impl CommandInput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::CommandInput {
+        wasm::CommandInput {
+            args: self.args.clone(),
+        }
+    }
+}
+
+impl From<wasm::CommandInput> for CommandInput {
+    fn from(value: wasm::CommandInput) -> Self {
+        Self { args: value.args }
+    }
+}
+
+impl CommandOutput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::CommandOutput {
+        wasm::CommandOutput {
+            text: self.text.clone(),
+            exit_code: self.exit_code,
+        }
+    }
+}
+
+impl From<wasm::CommandOutput> for CommandOutput {
+    fn from(value: wasm::CommandOutput) -> Self {
+        Self {
+            text: value.text,
+            exit_code: value.exit_code,
+        }
+    }
+}
+
+impl RendererClaim {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::RendererClaim {
+        wasm::RendererClaim {
+            info_tag: self.info_tag.clone(),
+        }
+    }
+}
+
+impl From<wasm::RendererClaim> for RendererClaim {
+    fn from(value: wasm::RendererClaim) -> Self {
+        Self {
+            info_tag: value.info_tag,
+        }
+    }
+}
+
+impl RenderInput {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::RenderInput {
+        wasm::RenderInput {
+            block: self.block.clone(),
+        }
+    }
+}
+
+impl From<wasm::RenderInput> for RenderInput {
+    fn from(value: wasm::RenderInput) -> Self {
+        Self { block: value.block }
+    }
+}
+
+impl A11y {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::A11y {
+        wasm::A11y {
+            role: self.role.clone(),
+            label: self.label.clone(),
+        }
+    }
+}
+
+impl From<wasm::A11y> for A11y {
+    fn from(value: wasm::A11y) -> Self {
+        Self {
+            role: value.role,
+            label: value.label,
+        }
+    }
+}
+
+impl RenderedBlock {
+    /// Converts to the engine-boundary payload record.
+    #[must_use]
+    pub fn to_wasm(&self) -> wasm::RenderedBlock {
+        wasm::RenderedBlock {
+            text: self.text.clone(),
+            a11y: self.a11y.to_wasm(),
+        }
+    }
+}
+
+impl From<wasm::RenderedBlock> for RenderedBlock {
+    fn from(value: wasm::RenderedBlock) -> Self {
+        Self {
+            text: value.text,
+            a11y: A11y::from(value.a11y),
+        }
+    }
 }

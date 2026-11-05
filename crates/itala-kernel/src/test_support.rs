@@ -12,9 +12,11 @@ mod memory_graph;
 mod memory_history;
 mod memory_search;
 mod memory_vfs;
+mod memory_wasm;
 pub mod search_conformance;
 
 pub use memory_graph::MemoryGraphStore;
 pub use memory_history::MemoryHistoryStore;
 pub use memory_search::MemorySearchStore;
 pub use memory_vfs::MemoryVfs;
+pub use memory_wasm::{MockGuestInstance, MockWasmRuntime};
