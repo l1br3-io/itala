@@ -54,6 +54,13 @@ wit-bindgen   = "0.57.1"
 # ask-first. Feature set is deliberately minimal: components + cranelift +
 # async; no cache, no pooling allocator, no profiling machinery.
 wasmtime      = { version = "36", default-features = false, features = ["component-model", "cranelift", "runtime", "async", "std", "demangle"] }
+# Local package trust (ext-pkg, plugin-host): ed25519 identity+integrity
+# signatures over the canonical bundle, and the `.italapkg` zip container.
+# zip is stored-entries-only (no compression codecs in the tree); the
+# canonicalization signs content hashes, so compression would be an
+# additive format change, not a signature-breaking one.
+ed25519-dalek = "3"
+zip           = { version = "9", default-features = false }
 itala-kernel      = { path = "crates/itala-kernel" }
 itala-vault       = { path = "crates/itala-vault" }
 itala-graph       = { path = "crates/itala-graph" }

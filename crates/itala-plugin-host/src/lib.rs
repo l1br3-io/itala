@@ -20,6 +20,7 @@ pub mod enforcement;
 pub mod host;
 pub mod lifecycle;
 pub mod loader;
+pub mod package;
 pub mod registry;
 pub mod wasm;
 
@@ -27,5 +28,6 @@ pub use enforcement::HostContext;
 pub use host::{PluginFactory, PluginHost};
 pub use lifecycle::PluginStatus;
 pub use loader::DiscoveredPlugin;
+pub use package::{OpenedPackage, PackageError, PackageTrust, open_package, pack_package};
 pub use registry::LoadedPlugin;
 pub use wasm::{COMPONENT_FILE, GuestServices, WasmPlugin, WasmPluginHost};
