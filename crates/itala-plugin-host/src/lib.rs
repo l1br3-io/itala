@@ -17,6 +17,7 @@
 
 pub mod audit;
 pub mod enforcement;
+pub mod exporter;
 pub mod host;
 pub mod install;
 pub mod lifecycle;
@@ -28,6 +29,7 @@ pub mod tool;
 pub mod wasm;
 
 pub use enforcement::HostContext;
+pub use exporter::{ExportRunError, ExporterRunner};
 pub use host::{PluginFactory, PluginHost};
 pub use install::{
     InstallError, InstallOptions, InstallRecord, InstallRegistry, install_package, uninstall,
