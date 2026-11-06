@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 mod doc;
+mod export;
 mod graph;
 mod plugin;
 mod search;
@@ -89,6 +90,21 @@ enum Commands {
     Plugin {
         #[command(subcommand)]
         action: plugin::PluginAction,
+    },
+    /// Export a note through a built-in format or an installed exporter
+    /// plugin.
+    Export {
+        /// Vault root directory. Default: current directory.
+        #[arg(long, default_value = ".")]
+        vault: PathBuf,
+        /// Output file (default: stdout). Must stay outside `.itala/`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Export format: a built-in name or an installed exporter's
+        /// plugin id (as shown by the unknown-format listing).
+        format: String,
+        /// Path of the note relative to the vault root.
+        note: String,
     },
     /// Quick-open: fuzzy filename/title match.
     Find {
@@ -208,6 +224,12 @@ async fn main() -> Result<()> {
             action,
         } => search::handle_search(vault, query, limit, action).await,
         Commands::Plugin { action } => plugin::handle_plugin(action).await,
+        Commands::Export {
+            vault,
+            out,
+            format,
+            note,
+        } => export::handle_export(&vault, out, format, note).await,
         Commands::Find { vault, fuzzy } => search::handle_find(vault, fuzzy).await,
     }
 }

@@ -34,6 +34,7 @@ tracing.workspace = true
 time.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
 itala-plugin-host.workspace = true
 assert_cmd.workspace = true
 insta.workspace = true

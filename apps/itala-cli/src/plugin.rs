@@ -113,7 +113,7 @@ pub async fn handle_plugin(action: PluginAction) -> Result<()> {
 
 /// Canonicalizes an existing vault root, never creating one (that is
 /// `init`'s job).
-fn canonical_existing(p: &Path) -> Result<camino::Utf8PathBuf> {
+pub fn canonical_existing(p: &Path) -> Result<camino::Utf8PathBuf> {
     let canon =
         std::fs::canonicalize(p).with_context(|| format!("opening vault at {}", p.display()))?;
     camino::Utf8PathBuf::from_path_buf(canon)
@@ -171,7 +171,8 @@ async fn run(id: &str, vault: &Path, note: Option<String>, input: Option<String>
     Ok(())
 }
 
-fn plugins_dir(vault: &Path) -> PathBuf {
+/// The vault's installed-plugin directory (loader scan root).
+pub fn plugins_dir(vault: &Path) -> PathBuf {
     vault.join(".itala").join("plugins")
 }
 
