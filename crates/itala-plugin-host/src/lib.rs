@@ -26,6 +26,7 @@ pub mod loader;
 pub mod output;
 pub mod package;
 pub mod registry;
+pub mod renderer;
 pub mod tool;
 pub mod wasm;
 
@@ -41,5 +42,6 @@ pub use loader::DiscoveredPlugin;
 pub use output::sanitize_guest_text;
 pub use package::{OpenedPackage, PackageError, PackageTrust, open_package, pack_package};
 pub use registry::LoadedPlugin;
+pub use renderer::{RegisteredRenderer, RenderRunError, RendererRunner};
 pub use tool::{ToolRunError, ToolRunner};
 pub use wasm::{COMPONENT_FILE, GuestServices, WasmPlugin, WasmPluginHost};
