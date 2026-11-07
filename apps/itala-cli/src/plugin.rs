@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use itala_kernel::PluginId;
 use itala_kernel::bus::EventBus;
 use itala_kernel::capability::CapabilityRegistry;
@@ -53,12 +53,20 @@ use serde::Deserialize;
 /// ships; dogfooding overrides it per vault — see [`index_settings`]).
 const DEFAULT_INDEX_URL: &str = "https://index.itala.dev/catalog.json";
 
-/// The built-in itala root key: hex ed25519 verifying key. A DEV
-/// PLACEHOLDER (sha256 of a fixed phrase), rotated before any real
-/// index ships — nothing signs catalogs under it today, so a default
-/// install fails typed (`fetch failed`) rather than trusting anything.
-const DEFAULT_ROOT_KEY_HEX: &str =
-    "cceb42b50cea142e41526f10c946a96d8a735900bf3cdf6a5817f210c2282fe0";
+/// The built-in itala root key: the verifying half of a fixed rehearsal
+/// seed. A DEV PLACEHOLDER, rotated before any real index ships —
+/// nothing signs catalogs under it today, so a default install fails
+/// typed (`fetch failed`, the placeholder index does not serve) rather
+/// than trusting anything. Derived, never spelled in hex: a verifying
+/// key must be a valid curve point, and arbitrary "random-looking"
+/// bytes (a phrase hash, say) are not — those die at key-parse before
+/// any fetch, misreporting a `root_key` the user never wrote.
+const DEFAULT_ROOT_SEED: [u8; 32] = [0xB0; 32];
+
+/// The built-in root verifying key — a valid point by construction.
+fn default_root_key() -> VerifyingKey {
+    SigningKey::from_bytes(&DEFAULT_ROOT_SEED).verifying_key()
+}
 
 /// The `[plugins]` section of `.itala/config.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -93,11 +101,10 @@ fn index_settings(vault: &Path) -> Result<(String, VerifyingKey)> {
         .plugins
         .index
         .unwrap_or_else(|| DEFAULT_INDEX_URL.into());
-    let root_hex = config
-        .plugins
-        .root_key
-        .unwrap_or_else(|| DEFAULT_ROOT_KEY_HEX.into());
-    let root = parse_root_key(&root_hex)?;
+    let root = match config.plugins.root_key {
+        Some(hex_key) => parse_root_key(&hex_key)?,
+        None => default_root_key(),
+    };
     Ok((url, root))
 }
 
@@ -375,23 +382,20 @@ pub fn plugins_dir(vault: &Path) -> PathBuf {
     vault.join(".itala").join("plugins")
 }
 
-fn install(package_path: &Path, vault: &Path, yes: bool, allow_unsigned: bool) -> Result<()> {
-    let bytes = std::fs::read(package_path)
-        .with_context(|| format!("reading {}", package_path.display()))?;
-    let opened = package::open_package(&bytes).context("opening package")?;
-
-    // Show exactly what is about to be installed, then get consent.
+/// Shows what `opened` will install (capabilities summary), asks for
+/// consent unless `yes`, installs `bytes` from `source`, and reports
+/// the durable grants. The trust line is the caller's to print — it
+/// differs by origin (a local file may be unsigned; an index package
+/// never is) and belongs where the origin is established.
+fn consent_and_install(
+    bytes: &[u8],
+    opened: &package::OpenedPackage,
+    source: &str,
+    vault: &Path,
+    yes: bool,
+    allow_unsigned: bool,
+) -> Result<()> {
     let manifest = &opened.manifest;
-    match &opened.trust {
-        PackageTrust::Verified {
-            publisher_fingerprint,
-        } => {
-            println!("publisher fingerprint: {publisher_fingerprint}");
-        }
-        PackageTrust::Unsigned => {
-            println!("WARNING: this package is UNSIGNED — its origin cannot be verified");
-        }
-    }
     let caps = if manifest.capabilities.is_empty() {
         "none".to_string()
     } else {
@@ -420,10 +424,9 @@ fn install(package_path: &Path, vault: &Path, yes: bool, allow_unsigned: bool) -
             bail!("aborted — nothing was installed");
         }
     }
-    let source = format!("local:{}", file_name_of(package_path));
     let record = install::install_package(
-        &bytes,
-        &source,
+        bytes,
+        source,
         &plugins_dir(vault),
         InstallOptions { allow_unsigned },
     )?;
@@ -445,6 +448,34 @@ fn install(package_path: &Path, vault: &Path, yes: bool, allow_unsigned: bool) -
     Ok(())
 }
 
+/// Installs a local `.italapkg` after showing exactly what it contains
+/// and getting consent.
+fn install(package_path: &Path, vault: &Path, yes: bool, allow_unsigned: bool) -> Result<()> {
+    let bytes = std::fs::read(package_path)
+        .with_context(|| format!("reading {}", package_path.display()))?;
+    let opened = package::open_package(&bytes).context("opening package")?;
+
+    // The trust line first: exactly what is about to be installed.
+    match &opened.trust {
+        PackageTrust::Verified {
+            publisher_fingerprint,
+        } => {
+            println!("publisher fingerprint: {publisher_fingerprint}");
+        }
+        PackageTrust::Unsigned => {
+            println!("WARNING: this package is UNSIGNED — its origin cannot be verified");
+        }
+    }
+    consent_and_install(
+        &bytes,
+        &opened,
+        &format!("local:{}", file_name_of(package_path)),
+        vault,
+        yes,
+        allow_unsigned,
+    )
+}
+
 /// Installs by name through the curated index: fetch + verify the
 /// catalog, resolve the name, fetch + chain-verify the package, then
 /// the same consent + install path as a local file. Every failure is
@@ -462,8 +493,8 @@ async fn install_from_index(name: &str, vault: &Path, yes: bool) -> Result<()> {
         .with_context(|| format!("fetching {} {}", row.id, row.version))?;
 
     // The catalog's publisher pin already vouches for identity; show it
-    // and the consent summary exactly like a local install.
-    let manifest = &fetched.opened.manifest;
+    // (an index package is always signed — `fetch_package` enforced the
+    // pin — so the unsigned branch is unreachable defense).
     let PackageTrust::Verified {
         publisher_fingerprint,
     } = &fetched.opened.trust
@@ -471,56 +502,14 @@ async fn install_from_index(name: &str, vault: &Path, yes: bool) -> Result<()> {
         bail!("index packages are always signed; this one is not — refusing");
     };
     println!("publisher fingerprint: {publisher_fingerprint}");
-    let caps = if manifest.capabilities.is_empty() {
-        "none".to_string()
-    } else {
-        manifest
-            .capabilities
-            .iter()
-            .map(|c| c.as_str().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    println!(
-        "plugin {} {} ({}) requests capabilities: {caps}",
-        manifest.id.as_str(),
-        manifest.version,
-        plugin_type_str(manifest.plugin_type),
-    );
-    if !yes {
-        print!("install? [y/N] ");
-        std::io::stdout().flush().ok();
-        let mut answer = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut answer)
-            .context("reading consent")?;
-        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-            bail!("aborted — nothing was installed");
-        }
-    }
-    let record = install::install_package(
+    consent_and_install(
         &fetched.bytes,
+        &fetched.opened,
         &format!("index:{}", row.url),
-        &plugins_dir(vault),
-        InstallOptions::default(),
-    )?;
-    println!(
-        "installed {} {} — grants: {}",
-        record.id.as_str(),
-        record.version,
-        if record.grants.is_empty() {
-            "none".to_string()
-        } else {
-            record
-                .grants
-                .iter()
-                .map(|c| c.as_str().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    );
-    Ok(())
+        vault,
+        yes,
+        false,
+    )
 }
 
 /// Lists the index rows whose id contains `term` (case-insensitive),

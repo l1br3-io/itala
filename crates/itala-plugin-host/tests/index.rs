@@ -138,6 +138,25 @@ fn unknown_catalog_fields_are_rejected() {
 }
 
 #[test]
+fn unknown_row_fields_are_rejected() {
+    // The frozen-format promise covers rows too: an unknown field inside
+    // a package row must be Malformed (typed forward compatibility), not
+    // silently dropped at parse only to die later as a signature
+    // mismatch (CatalogUntrusted names the wrong cause).
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&signed(&catalog(&[pkg("test.hello", "0.1.0")]), &seed(1))).unwrap();
+    doc["payload"]["packages"][0]["future_field"] = serde_json::Value::Bool(true);
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    assert!(
+        matches!(
+            verify_catalog(&bytes, &root_key(&seed(1))),
+            Err(IndexError::Malformed(_))
+        ),
+        "unknown row fields must be Malformed, not a dropped-field signature mismatch"
+    );
+}
+
+#[test]
 fn exact_name_miss_is_package_missing() {
     let verified = verify_catalog(
         &signed(&catalog(&[pkg("test.hello", "0.1.0")]), &seed(1)),
@@ -171,6 +190,21 @@ fn prerelease_only_id_resolves_to_package_missing() {
     assert!(matches!(
         verified.resolve("test.hello"),
         Err(IndexError::PackageMissing(_))
+    ));
+}
+
+#[test]
+fn below_version_catalog_is_malformed() {
+    // Version 0 is not a format this CLI ever spoke: the behind branch
+    // is Malformed, distinct from the ahead branch's typed staleness.
+    let behind = Catalog {
+        version: 0,
+        packages: vec![],
+    };
+    let bytes = signed(&behind, &seed(1));
+    assert!(matches!(
+        verify_catalog(&bytes, &root_key(&seed(1))),
+        Err(IndexError::Malformed(_))
     ));
 }
 

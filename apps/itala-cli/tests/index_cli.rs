@@ -11,7 +11,7 @@ use std::net::TcpListener;
 use assert_cmd::Command;
 use ed25519_dalek::SigningKey;
 use itala_kernel::manifest::PluginType;
-use itala_plugin_host::index::{Catalog, CatalogPackage, pack_catalog};
+use itala_plugin_host::index::{Catalog, CatalogPackage, MAX_CATALOG_BYTES, pack_catalog};
 use itala_plugin_host::install::installed;
 use itala_plugin_host::pack_package;
 use semver::Version;
@@ -142,6 +142,14 @@ fn catalog_bytes(rows: &[CatalogPackage], signer: &[u8; 32]) -> Vec<u8> {
     )
 }
 
+/// One fixture route's canned response.
+enum FixtureRoute {
+    /// 200 OK carrying the body.
+    Ok(Vec<u8>),
+    /// 302 Found pointing at `target` — the client must refuse to follow.
+    Redirect(String),
+}
+
 /// A minimal localhost HTTP server (the fixture-index stand-in; no real
 /// network). Binds first, then builds its routes from the live port —
 /// so fixture catalogs can pin package URLs on this very server.
@@ -152,6 +160,19 @@ struct FixtureIndex {
 
 impl FixtureIndex {
     fn start(routes_of: impl FnOnce(u16) -> BTreeMap<String, Vec<u8>> + Send + 'static) -> Self {
+        Self::start_responding(move |port| {
+            routes_of(port)
+                .into_iter()
+                .map(|(path, body)| (path, FixtureRoute::Ok(body)))
+                .collect()
+        })
+    }
+
+    /// The general constructor: routes answer with full control over
+    /// status and headers (the redirect/transport-guard tests).
+    fn start_responding(
+        routes_of: impl FnOnce(u16) -> BTreeMap<String, FixtureRoute> + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture port");
         let port = listener.local_addr().expect("fixture addr").port();
         let routes = std::sync::Arc::new(routes_of(port));
@@ -176,12 +197,18 @@ impl FixtureIndex {
                         .nth(1)
                         .unwrap_or_default()
                         .to_string();
-                    let (status, body): (&str, Vec<u8>) = routes.get(&path).map_or_else(
-                        || ("404 Not Found", b"not found".to_vec()),
-                        |bytes| ("200 OK", bytes.clone()),
-                    );
+                    let (status, headers, body): (&str, String, Vec<u8>) =
+                        routes.get(&path).map_or_else(
+                            || ("404 Not Found", String::new(), b"not found".to_vec()),
+                            |route| match route {
+                                FixtureRoute::Ok(bytes) => ("200 OK", String::new(), bytes.clone()),
+                                FixtureRoute::Redirect(target) => {
+                                    ("302 Found", format!("Location: {target}\r\n"), Vec::new())
+                                }
+                            },
+                        );
                     let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
@@ -538,4 +565,203 @@ fn install_resolves_highest_stable_version() {
     run_install(&vault, "word-count")
         .success()
         .stdout(predicates::str::contains("installed word-count 0.1.0"));
+}
+
+#[test]
+fn signed_catalog_pinning_non_loopback_http_is_refused() {
+    // The transport boundary: a VALIDLY root-signed catalog whose row
+    // pins an off-loopback plain-http URL must be refused before any
+    // bytes move — the signature chain never substitutes for the scheme
+    // gate.
+    let vault = fresh_vault();
+    let package = word_count_package();
+    let index = FixtureIndex::start(move |_port| {
+        let rows = vec![row(
+            "word-count",
+            "0.1.0",
+            &package,
+            "http://10.0.0.1:9/pkg.italapkg",
+            &pubkey_hex(&PUBLISHER_SEED),
+        )];
+        BTreeMap::from([(
+            "/catalog.json".to_string(),
+            catalog_bytes(&rows, &ROOT_SEED),
+        )])
+    });
+    configure(&vault, &index.catalog_url());
+
+    assert_clean_failure(
+        &vault,
+        &run_install(&vault, "word-count"),
+        "refusing non-HTTPS",
+    );
+}
+
+#[test]
+fn redirect_response_is_refused_not_followed() {
+    // A redirect on the catalog fetch itself: never followed (no
+    // downgrade or mid-flight host hop possible), typed fetch failure.
+    let vault = fresh_vault();
+    let index = FixtureIndex::start_responding(|port| {
+        BTreeMap::from([(
+            "/catalog.json".to_string(),
+            FixtureRoute::Redirect(format!("http://127.0.0.1:{port}/evil.json")),
+        )])
+    });
+    configure(&vault, &index.catalog_url());
+
+    assert_clean_failure(&vault, &run_install(&vault, "word-count"), "HTTP 302");
+}
+
+#[test]
+fn oversize_catalog_is_a_typed_fetch_failure() {
+    // The 1 MiB catalog bomb guard: a validly signed catalog streaming
+    // past MAX_CATALOG_BYTES dies typed before it is ever parsed.
+    let vault = fresh_vault();
+    let index = FixtureIndex::start(move |_port| {
+        let package = word_count_package();
+        let publisher = pubkey_hex(&PUBLISHER_SEED);
+        let rows: Vec<_> = (0..6000)
+            .map(|n| {
+                row(
+                    &format!("pad-{n:04}"),
+                    "0.1.0",
+                    &package,
+                    "https://index.itala.dev/pkg.italapkg",
+                    &publisher,
+                )
+            })
+            .collect();
+        let doc = catalog_bytes(&rows, &ROOT_SEED);
+        assert!(
+            doc.len() as u64 > MAX_CATALOG_BYTES,
+            "fixture catalog must exceed the bound ({} bytes)",
+            doc.len()
+        );
+        BTreeMap::from([("/catalog.json".to_string(), doc)])
+    });
+    configure(&vault, &index.catalog_url());
+
+    assert_clean_failure(
+        &vault,
+        &run_install(&vault, "word-count"),
+        "streams past its",
+    );
+}
+
+#[test]
+fn package_streaming_past_pinned_size_is_a_typed_failure() {
+    // Serving more than the pinned size: the download bound fires
+    // before any hashing or parsing.
+    let vault = fresh_vault();
+    let package = word_count_package();
+    let index = FixtureIndex::start(move |port| {
+        let mut padded = package.clone();
+        padded.extend_from_slice(b"0123456789abcdef");
+        let rows = vec![row(
+            "word-count",
+            "0.1.0",
+            &package,
+            &format!("http://127.0.0.1:{port}/pkg.italapkg"),
+            &pubkey_hex(&PUBLISHER_SEED),
+        )];
+        BTreeMap::from([
+            (
+                "/catalog.json".to_string(),
+                catalog_bytes(&rows, &ROOT_SEED),
+            ),
+            ("/pkg.italapkg".to_string(), padded),
+        ])
+    });
+    configure(&vault, &index.catalog_url());
+
+    assert_clean_failure(
+        &vault,
+        &run_install(&vault, "word-count"),
+        "streams past its",
+    );
+}
+
+#[test]
+fn short_package_body_is_a_typed_size_mismatch() {
+    // Serving fewer bytes than the pin: the stream bound passes, the
+    // exact-size link fires — the layer beneath the download guard.
+    let vault = fresh_vault();
+    let package = word_count_package();
+    let index = FixtureIndex::start(move |port| {
+        let short = package[..package.len() - 16].to_vec();
+        let rows = vec![row(
+            "word-count",
+            "0.1.0",
+            &package,
+            &format!("http://127.0.0.1:{port}/pkg.italapkg"),
+            &pubkey_hex(&PUBLISHER_SEED),
+        )];
+        BTreeMap::from([
+            (
+                "/catalog.json".to_string(),
+                catalog_bytes(&rows, &ROOT_SEED),
+            ),
+            ("/pkg.italapkg".to_string(), short),
+        ])
+    });
+    configure(&vault, &index.catalog_url());
+
+    assert_clean_failure(&vault, &run_install(&vault, "word-count"), "catalog pins");
+}
+
+#[test]
+fn malformed_root_key_override_fails_closed() {
+    // A bad `[plugins] root_key` fails before any network with the
+    // config line named — the trust root is never guessed.
+    let vault = fresh_vault();
+    let cfg = "[plugins]\n\
+               index = \"https://index.itala.dev/catalog.json\"\n\
+               root_key = \"zz43\"\n";
+    std::fs::write(vault.path().join(".itala").join("config.toml"), cfg)
+        .expect("write fixture config");
+
+    assert_clean_failure(
+        &vault,
+        &run_install(&vault, "word-count"),
+        "`root_key` must be 64 hex characters",
+    );
+}
+
+#[test]
+fn index_override_without_root_key_keeps_the_built_in_root() {
+    // The IX-1 mirror case: an index override alone must not shift the
+    // trust root — the fixture catalog, validly signed by the fixture
+    // root, stays untrusted under the built-in itala key.
+    let vault = fresh_vault();
+    let index = good_fixture();
+    let cfg = format!("[plugins]\nindex = \"{}\"\n", index.catalog_url());
+    std::fs::write(vault.path().join(".itala").join("config.toml"), cfg)
+        .expect("write fixture config");
+
+    assert_clean_failure(
+        &vault,
+        &run_install(&vault, "word-count"),
+        "untrusted catalog",
+    );
+}
+
+#[test]
+fn index_install_consent_decline_writes_nothing() {
+    // Answering the consent prompt with "n" aborts the index install
+    // with zero side effects, exactly like the local-file path.
+    let vault = fresh_vault();
+    let index = good_fixture();
+    configure(&vault, &index.catalog_url());
+
+    let out = cli()
+        .arg("plugin")
+        .arg("install")
+        .arg("word-count")
+        .arg("--vault")
+        .arg(vault.path())
+        .write_stdin("n\n")
+        .assert();
+
+    assert_clean_failure(&vault, &out, "aborted — nothing was installed");
 }

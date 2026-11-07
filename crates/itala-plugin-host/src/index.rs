@@ -87,6 +87,7 @@ pub const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One catalog row: everything needed to fetch and pin one package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CatalogPackage {
     /// The plugin id — the name `plugin install` resolves against.
     pub id: String,
@@ -551,3 +552,59 @@ const _: () = {
         0
     }];
 };
+
+#[cfg(test)]
+mod url_policy {
+    //! Scheme-gate unit tests — the transport half of the chain (the
+    //! crypto half lives in `tests/index.rs`).
+
+    use super::validate_url;
+
+    #[test]
+    fn https_is_allowed_anywhere() {
+        for raw in [
+            "https://index.itala.dev/catalog.json",
+            "https://10.0.0.1/pkg.italapkg",
+        ] {
+            assert!(validate_url(raw).is_ok(), "{raw} must pass the gate");
+        }
+    }
+
+    #[test]
+    fn plain_http_is_loopback_only() {
+        for raw in [
+            "http://index.itala.dev/catalog.json",
+            "http://10.0.0.1/pkg.italapkg",
+            "http://192.168.1.4/catalog.json",
+        ] {
+            assert!(
+                validate_url(raw).is_err(),
+                "off-loopback plain http {raw} must be refused before any bytes move"
+            );
+        }
+        for raw in [
+            "http://localhost:8765/catalog.json",
+            "http://127.0.0.1:8765/catalog.json",
+            "http://[::1]:8765/catalog.json",
+        ] {
+            assert!(validate_url(raw).is_ok(), "loopback {raw} must pass");
+        }
+    }
+
+    #[test]
+    fn non_http_schemes_are_refused() {
+        for raw in [
+            "file:///etc/passwd",
+            "ftp://index.itala.dev/pkg.italapkg",
+            "gopher://127.0.0.1/x",
+        ] {
+            assert!(validate_url(raw).is_err(), "{raw} must be refused");
+        }
+    }
+
+    #[test]
+    fn unparseable_urls_are_refused() {
+        assert!(validate_url("not a url").is_err());
+        assert!(validate_url("http://").is_err());
+    }
+}
