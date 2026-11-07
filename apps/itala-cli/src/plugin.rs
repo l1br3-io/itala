@@ -185,8 +185,8 @@ async fn run(id: &str, vault: &Path, note: Option<String>, input: Option<String>
 
 /// Instantiates the vault's installed plugins through the real engine —
 /// the shared scaffolding of every dispatching subcommand (`run`,
-/// `exec`).
-async fn loaded_host(root: &camino::Utf8Path) -> Result<WasmPluginHost> {
+/// `exec`, and `doc render`'s renderer consultation).
+pub async fn loaded_host(root: &camino::Utf8Path) -> Result<WasmPluginHost> {
     let runtime = itala_wasmtime::WasmtimeRuntime::new().context("starting the wasm engine")?;
     let host_vfs: Arc<dyn DynVfs> = Arc::from(crate::open_vfs(root)?);
     let mut host = WasmPluginHost::new(

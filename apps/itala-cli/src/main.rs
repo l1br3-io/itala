@@ -214,7 +214,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Notes { action } => handle_notes(action).await,
-        Commands::Doc { action } => doc::handle_doc(action),
+        Commands::Doc { action } => doc::handle_doc(action).await,
         Commands::History { action } => handle_history(action).await,
         Commands::Graph { action } => graph::handle_graph(action).await,
         Commands::Search {
