@@ -20,6 +20,7 @@ pub mod command;
 pub mod enforcement;
 pub mod exporter;
 pub mod host;
+pub mod index;
 pub mod install;
 pub mod lifecycle;
 pub mod loader;
@@ -34,6 +35,9 @@ pub use command::{CommandRunError, CommandRunner, RegisteredCommand};
 pub use enforcement::HostContext;
 pub use exporter::{ExportRunError, ExporterRunner};
 pub use host::{PluginFactory, PluginHost};
+pub use index::{
+    Catalog, CatalogPackage, IndexError, VerifiedCatalog, pack_catalog, verify_catalog,
+};
 pub use install::{
     InstallError, InstallOptions, InstallRecord, InstallRegistry, install_package, uninstall,
 };
