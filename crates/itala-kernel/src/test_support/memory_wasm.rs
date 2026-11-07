@@ -26,6 +26,7 @@ struct MockState {
     command: Option<(CommandSpec, CommandOutput)>,
     renderer: Option<(RendererClaim, RenderedBlock)>,
     queued_errors: VecDeque<WasmError>,
+    last_command_input: Option<CommandInput>,
     calls: usize,
 }
 
@@ -102,6 +103,21 @@ impl MockGuestInstance {
         self.state.lock().expect("mock state lock").calls
     }
 
+    /// The arguments the most recent `run_command` was handed, so callers
+    /// can pin argv passthrough without a real guest.
+    ///
+    /// # Panics
+    /// Panics if the internal lock is poisoned (see [`Self::script_tool`]).
+    #[must_use]
+    pub fn last_command_args(&self) -> Option<Vec<String>> {
+        self.state
+            .lock()
+            .expect("mock state lock")
+            .last_command_input
+            .as_ref()
+            .map(|input| input.args.clone())
+    }
+
     /// Serves one guest call: counts it, applies a queued forced failure if
     /// present, otherwise yields what `pick` scripts for the surface.
     fn serve<T>(&self, pick: impl FnOnce(&MockState) -> Option<T>) -> Result<T, WasmError> {
@@ -139,7 +155,11 @@ impl GuestInstance for MockGuestInstance {
         self.serve(|s| s.command.as_ref().map(|(spec, _)| spec.clone()))
     }
 
-    async fn run_command(&self, _input: CommandInput) -> Result<CommandOutput, WasmError> {
+    async fn run_command(&self, input: CommandInput) -> Result<CommandOutput, WasmError> {
+        self.state
+            .lock()
+            .expect("mock state lock")
+            .last_command_input = Some(input);
         self.serve(|s| s.command.as_ref().map(|(_, o)| o.clone()))
     }
 

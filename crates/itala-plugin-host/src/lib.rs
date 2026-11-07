@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod audit;
+pub mod command;
 pub mod enforcement;
 pub mod exporter;
 pub mod host;
@@ -28,6 +29,7 @@ pub mod registry;
 pub mod tool;
 pub mod wasm;
 
+pub use command::{CommandRunError, CommandRunner, RegisteredCommand};
 pub use enforcement::HostContext;
 pub use exporter::{ExportRunError, ExporterRunner};
 pub use host::{PluginFactory, PluginHost};
