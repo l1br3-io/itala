@@ -60,7 +60,12 @@ as a post-launch direction.
 
 ## Milestones
 
-**CURRENT MILESTONE: M5 — Extend** (requirements to be defined via `/spec` in the local `SPEC-*.md` working files).
+**CURRENT MILESTONE: M5 — Extend** — implementation complete (all four WASM
+surfaces, sandboxed wasmtime runtime with fuel/deadline/memory budgets, signed
+`.italapkg` local installs, and the curated signed index with HTTPS fetch).
+Remaining before M5 closes: the
+[dogfooding gate](./DOGFOOD-M5.md) — a locally-hosted signed index exercised
+end-to-end — per the milestone rule below.
 
 | # | Milestone | State |
 |---|-----------|-------|
@@ -69,7 +74,7 @@ as a post-launch direction.
 | M2 | Write Engine | ✅ Shipped |
 | M3 | Connect | ✅ Shipped |
 | M4 | Find | ✅ Shipped |
-| M5 | Extend | 🔵 Current |
+| M5 | Extend | 🔵 Current — built; [dogfooding gate](./DOGFOOD-M5.md) pending |
 
 The product is built **CLI-first** through M0–M5 to exercise the kernel and plugin host
 end-to-end; the desktop shell (MVP-β) then turns the M2 engine into the live-preview writing

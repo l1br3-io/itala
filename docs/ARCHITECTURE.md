@@ -5,7 +5,7 @@
 
 ## Status
 
-Itala is **greenfield with M0 through M4 landed**: the `itala-kernel` (shared types, event bus, VFS port, config registry, capability policy, manifest model, durable `Kernel`, **history port**, **link-occurrence lookup port**, **search-store port**), `itala-plugin-api` (experimental `Plugin`/`PluginContext` contract), `itala-plugin-host` (discovery, loading, panic-contained lifecycle calls, capability checks + audit), `itala-vfs-fs` (local-filesystem adapter with file watching), **`itala-note`** (note data model, frontmatter parser, M2 document engine: parse, render IR, link extraction, layered resolver), **`itala-vault`** (vault lifecycle, note CRUD, history integration, move rewrites through the injected link-occurrence lookup), **`itala-graph`** (M3 link index: projections persisted via the graph-store port, resolver-aligned edges, backlinks, unlinked mentions, reconcile-on-open + event maintenance), **`itala-search`** (M4 search context: Markdown → search-document extraction, inverted-index queries with phrases/prefixes/field filters and BM25 ranking, fuzzy quick-open, reconcile-on-open + event maintenance), and **`itala-store-files`** (JSON-on-Vfs derived-state adapters — history, graph, and search — ADR-0004 §3) are implemented and verified end-to-end through the M1–M4 integration suites. The first shell — **`apps/itala-cli`** (clap+tokio, MVP-α) — is wired through every port, including the `notes`/`history`/`doc`/`graph`/`search`/`find` command families. Still to land: the M5 extension surfaces (sandboxed WASM plugins) and the post-MVP shells. CRDT evaluation is deferred until synchronization or collaboration requires it. This document remains the blueprint code is built and reviewed against; sections describing unbuilt parts are marked *(target)*. As code lands, this doc is updated to reflect *what is* rather than only *what is intended*. Phasing lives in the [roadmap](./ROADMAP.md); this doc is deliberately phasing-agnostic.
+Itala is **greenfield with M0 through M5 landed**: the `itala-kernel` (shared types, event bus, VFS port, config registry, capability policy, manifest model, durable `Kernel`, **history port**, **link-occurrence lookup port**, **search-store port**, **`WasmRuntime` port**), `itala-plugin-api` (experimental versioned contract: the native `Plugin`/`PluginContext` interface **and the WIT worlds of the M5 extension surfaces**), `itala-plugin-host` (discovery, loading, panic-contained lifecycle calls, capability checks + audit, **signed `.italapkg` install with durable grant records, and the curated signed index — catalog verification, HTTPS fetch, name resolution**), **`itala-wasmtime`** (the wasmtime adapter behind the kernel's `WasmRuntime` port: WIT component instantiation with fuel/deadline/memory budgets and typed failures), `itala-vfs-fs` (local-filesystem adapter with file watching), **`itala-note`** (note data model, frontmatter parser, M2 document engine: parse, render IR, link extraction, layered resolver), **`itala-vault`** (vault lifecycle, note CRUD, history integration, move rewrites through the injected link-occurrence lookup), **`itala-graph`** (M3 link index: projections persisted via the graph-store port, resolver-aligned edges, backlinks, unlinked mentions, reconcile-on-open + event maintenance), **`itala-search`** (M4 search context: Markdown → search-document extraction, inverted-index queries with phrases/prefixes/field filters and BM25 ranking, fuzzy quick-open, reconcile-on-open + event maintenance), and **`itala-store-files`** (JSON-on-Vfs derived-state adapters — history, graph, and search — ADR-0004 §3) are implemented and verified end-to-end through the M1–M5 integration suites. The **M5 extension surfaces — tool, exporter, command, renderer — ship as WASM components** with first-party proving plugins under `plugins/` (`plugin run`, `itala export`, `plugin exec`, `doc render`). The first shell — **`apps/itala-cli`** (clap+tokio, MVP-α) — is wired through every port, including the `notes`/`history`/`doc`/`graph`/`search`/`find`/`plugin`/`export` command families. Still to land: the post-MVP shells, and the M5 [dogfooding gate](./DOGFOOD-M5.md). CRDT evaluation is deferred until synchronization or collaboration requires it. This document remains the blueprint code is built and reviewed against; sections describing unbuilt parts are marked *(target)*. As code lands, this doc is updated to reflect *what is* rather than only *what is intended*. Phasing lives in the [roadmap](./ROADMAP.md); this doc is deliberately phasing-agnostic.
 
 ---
 
@@ -29,7 +29,7 @@ flowchart TB
         Mobile["iOS / Android — native shells<br/>+ core via itala-ffi (UniFFI)"]
     end
 
-    subgraph Plugins["Plugins — trusted native now; sandboxed WASM at M5"]
+    subgraph Plugins["Plugins — sandboxed WASM components (M5)"]
         direction LR
         P1["Tool / Command"]
         P2["Exporter / Renderer"]
@@ -48,8 +48,8 @@ flowchart TB
         VfsFs["itala-vfs-fs<br/>(local FS)"]
     end
 
-    Kernel["<b>itala-kernel</b><br/>IDs · errors · event bus<br/>VFS port · config · capabilities"]
-    Host["itala-plugin-host<br/>+ itala-plugin-api (experimental, versioned)"]
+    Kernel["<b>itala-kernel</b><br/>IDs · errors · event bus<br/>VFS port · config · capabilities<br/>WasmRuntime port (M5)"]
+    Host["itala-plugin-host<br/>+ itala-plugin-api (experimental, versioned)<br/>+ itala-wasmtime (engine adapter, M5)"]
 
     %% dependency direction: arrows point downward to what they depend on
     Shells --> Contexts
@@ -70,13 +70,14 @@ flowchart TB
 
 ## 2. Crate map
 
-Itala is a single Cargo workspace (`members = ["crates/*", "apps/*"]`) with `unsafe_code = "forbid"` and `missing_docs = "warn"` at the workspace level. Libraries (kernel, plugin api/host, contexts, adapters) live under `crates/`; platform entry points (shells) live under `apps/`. The intended decomposition *(target — exact boundaries finalize as PRDs land)*:
+Itala is a single Cargo workspace (`members = ["crates/*", "apps/*", "plugins/*"]`) with `unsafe_code = "forbid"` and `missing_docs = "warn"` at the workspace level. Libraries (kernel, plugin api/host, contexts, adapters) live under `crates/`; platform entry points (shells) live under `apps/`; first-party proving plugins (one per extension surface) live under `plugins/`. The decomposition:
 
 ```text
 crates/
-  itala-kernel/          # non-replaceable core: types, event bus, VFS port, config, capabilities, history + graph-store + link-lookup + search-store ports
-  itala-plugin-api/      # versioned experimental surface; stability follows M5 proof
-  itala-plugin-host/     # native lifecycle/policy now; WASM sandbox target at M5
+  itala-kernel/          # non-replaceable core: types, event bus, VFS port, config, capabilities, history + graph-store + link-lookup + search-store ports, WasmRuntime port + resource budgets (M5)
+  itala-plugin-api/      # versioned experimental surface: native contract + the WIT worlds (M5); stability follows surface proof
+  itala-plugin-host/     # discovery, lifecycle, capability policy/audit, .italapkg install, curated signed index (M5)
+  itala-wasmtime/        # adapter: the wasmtime engine behind the WasmRuntime port — component instantiation, budgets, typed failures (M5)
   itala-vault/           # bounded context: vault management (shipped in M1)
   itala-note/            # bounded context: canonical note model (shipped M1), document engine (shipped M2)
   itala-store-files/     # adapter: JSON-on-Vfs for derived-state ports (history M1, graph M3, search M4)
@@ -85,17 +86,21 @@ crates/
   itala-vfs-fs/          # adapter: local-filesystem VFS backend
   itala-ffi/             # adapter (target): UniFFI surface for native mobile shells — no logic, only type flattening (ADR-0008)
 
+plugins/                 # first-party proving plugins, one per M5 surface (tool, exporter, command, renderer) + adversarial fixtures
+  word-count/ export-txt/ cmd-outline/ render-box/ fixture-{hello,stale,loop,hog}/
+
 apps/
-  itala-cli/             # shell: CLI entry point (clap) — MVP-α (shipped in M1; graph family in M3; search/find in M4)
+  itala-cli/             # shell: CLI entry point (clap) — MVP-α (shipped in M1; graph M3; search/find M4; plugin/export/index families M5)
   itala-desktop/         # shell (target): native Rust UI — MVP-β (iced or GPUI chosen at kickoff; ADR-0008)
   itala-web/             # shell (target): WASM — post-MVP
 ```
 
 | Crate | Depends on | Depended on by | Responsibility |
 |-------|-----------|----------------|----------------|
-| `itala-kernel` | (external only) | everything | Shared primitives: ID/error types, the event bus, the VFS port trait, config registry, capability definitions, plugin manifest model, durable `Kernel` orchestrator, **history port** (M1), **graph-store and link-occurrence-lookup ports** (M3), **search-store port** (M4). The only crate a context or adapter may import. |
-| `itala-plugin-api` | `itala-kernel` | plugins, `itala-plugin-host` | The versioned contract plugins see. Experimental before the M5 extension surfaces are proven; its later compatibility policy is documented before declaring 1.0. |
-| `itala-plugin-host` | `kernel`, `plugin-api` | shells | Trusted native lifecycle and capability policy now; third-party WASM loading, sandboxing, and resource isolation at M5. |
+| `itala-kernel` | (external only) | everything | Shared primitives: ID/error types, the event bus, the VFS port trait, config registry, capability definitions, plugin manifest model, durable `Kernel` orchestrator, **history port** (M1), **graph-store and link-occurrence-lookup ports** (M3), **search-store port** (M4), **`WasmRuntime` port with per-invocation `ResourceBudget`** (M5). The only crate a context or adapter may import. |
+| `itala-plugin-api` | `itala-kernel` | plugins, `itala-plugin-host` | The versioned contract plugins see: the native interface plus the **WIT worlds** for the M5 surfaces (`wit/plugin.wit`; `HOST_API_VERSION` 0.2.0, still experimental). Its later compatibility policy is documented before declaring 1.0. |
+| `itala-plugin-host` | `kernel`, `plugin-api` | shells | Discovery, lifecycle, panic containment, capability policy/audit, and — since M5 — third-party WASM plugin loading through the runtime port, signed `.italapkg` install with durable TOFU/grant records, and the curated signed index (catalog verify, HTTPS fetch, resolution). |
+| `itala-wasmtime` | `itala-kernel` | `itala-plugin-host` | The wasmtime adapter behind the `WasmRuntime` port (ADR-0008): instantiates WIT components with no WASI imports, enforces the budget triple (fuel, epoch deadline, memory cap), and maps engine failures to the kernel's typed `WasmError`s. The only crate that touches wasmtime. |
 | `itala-vault` | `itala-kernel`, `itala-note` | shells | Vault create/open, note CRUD, snapshot-on-save history integration, and move rewrites served by an injected `LinkOccurrenceLookup` (the graph index; M1 standalone scan as fallback). |
 | `itala-note` | `itala-kernel` | `itala-vault`, `itala-graph`, `itala-search`, shells | Canonical Markdown note model, YAML frontmatter parsing, and the M2 document engine: parse, rendering IR, link extraction, layered link resolver. |
 | `itala-graph` | `itala-kernel`, `itala-note` | shells | The M3 link graph: persisted per-note link projections, resolver-aligned edge map (backlinks, outgoing, unresolved, orphans), unlinked mentions; reconcile-on-open plus event-driven maintenance; implements the kernel's `LinkOccurrenceLookup` for move rewrites. |
@@ -167,7 +172,7 @@ A typed, layered config store (defaults → vault `.itala/` config → runtime o
 
 ### 3.5 Capability system
 
-The capability system defines which host operations a plugin may request. A capability is a named, revocable grant (e.g., `vault.read`, `vault.write`, `network.outbound`, `search.index`, `ui.panel`). Plugins **declare** required capabilities in their manifest; the user **grants** them; the host checks every privileged host call and records usage in an audit log. These checks become a security boundary when combined with the M5 WASM runtime's lack of ambient authority; for trusted native components they remain policy and audit. This is detailed in [§4.4](#44-capabilities--permissions) and [ADR-0005](./adrs/0005-plugin-trust-and-rollout.md).
+The capability system defines which host operations a plugin may request. A capability is a named, revocable grant (e.g., `vault.read`, `vault.write`, `network.outbound`, `search.index`, `ui.panel`). Plugins **declare** required capabilities in their manifest; the user **grants** them at install (the durable install record is the grant source of truth); the host checks every privileged host call and records usage in an audit log. For WASM plugins (shipped at M5) these checks are a security boundary — the runtime imports no WASI and grants no ambient authority; for trusted native components they remain policy and audit. This is detailed in [§4.4](#44-capabilities--permissions) and [ADR-0005](./adrs/0005-plugin-trust-and-rollout.md).
 
 ---
 
@@ -199,9 +204,29 @@ Plugin runtime policy is deliberately narrow:
 - **WebAssembly components** — the M5 runtime and default for third-party code, portable and denied ambient authority.
 - **Additional native or scripting runtimes** — future options only if concrete use cases justify their larger trust and maintenance surface.
 
-### 4.3 Sandboxing & ABI *(target)*
+### 4.3 Sandboxing & ABI — shipped at M5
 
-WASM plugins run with no host access except through granted capabilities — no ambient filesystem, network, or process access. The host/guest boundary is a versioned component contract; the `plugin-api` crate informs its Rust-side projection. The runtime itself is a **port** with a WIT-defined ABI and per-platform adapters (wasmtime natively; jco-transpiled components or wasmi on the web; wasmi if mobile ever hosts plugins — mobile shells do not host plugins at launch), so one plugin package runs on any conformant host (ADR-0008). Compatibility is experimental until the initial M5 surfaces have multiple real implementations. A concrete compatibility and deprecation policy is required before plugin API 1.0; indefinite side-by-side support for every historical ABI is not assumed.
+WASM plugins run as **components** against the WIT worlds in
+`itala-plugin-api/wit/plugin.wit` (`HOST_API_VERSION` 0.2.0, experimental),
+with **no WASI imports** — no ambient filesystem, network, or process access;
+every privileged operation crosses the typed host boundary, where capability
+policy and audit apply. The runtime is a **port** (`itala-kernel::wasm`)
+whose first adapter is `itala-wasmtime` (jco-transpiled components or wasmi
+remain future adapters for the web; mobile shells do not host plugins at
+launch — ADR-0008). Every guest instantiation carries a
+`ResourceBudget` — **fuel** (100 M by default, the deterministic first line
+of defense), an **epoch deadline** (5 s wall-clock backstop), and a
+**64 MiB memory cap** — and exhausting any of them is a typed
+`WasmError::FuelExhausted` / `DeadlineExceeded` / `MemoryLimitExceeded`,
+never a hang or a process death; the runtime stays reusable afterward
+(`crates/itala-wasmtime/tests/limits.rs` pins this against loop and
+memory-hog guests). Distribution is local-first: signed `.italapkg` files
+install with consent and durable TOFU/grant records, and the curated
+**signed index** resolves names to packages over HTTPS under a root-key →
+catalog → publisher → package → hash verify chain where every broken link
+is typed and writes nothing. Compatibility remains experimental until the
+initial surfaces have multiple real implementations; a concrete
+compatibility and deprecation policy is required before plugin API 1.0.
 
 ### 4.4 Capabilities & permissions
 
@@ -236,7 +261,8 @@ A vault is plain Markdown by default — openable, editable, and portable withou
 ```text
 my-vault/
 ├── .itala/                 # itala-owned metadata (not user content)
-│   ├── config.toml
+│   ├── config.toml         # incl. [plugins] index/root_key overrides (M5)
+│   ├── plugins/            # installed plugins + registry.json (M5)
 │   ├── index/notes/        # per-note search documents (rebuildable; files backend, M4)
 │   ├── graph/notes/        # per-note link projections (rebuildable; files backend)
 │   └── history/            # local version history
@@ -250,7 +276,7 @@ my-vault/
 The contents of `.itala/` have two durability classes:
 
 - **Rebuildable derived state** — search indexes, graph indexes, caches, and other projections may be deleted and rebuilt from canonical Markdown.
-- **Durable application state** — configuration, capability grants, plugin installation records, local history, and recovery journals are not reconstructable from current note content and must be backed up or migrated safely.
+- **Durable application state** — configuration, capability grants, plugin installation records (`registry.json`: TOFU fingerprints + consented grants), local history, and recovery journals are not reconstructable from current note content and must be backed up or migrated safely.
 
 Corruption recovery may discard only the rebuildable class automatically. The application must never describe all of `.itala/` as disposable.
 
@@ -358,17 +384,17 @@ The same kernel logic runs everywhere; shells and adapters adapt to platform cap
 
 - The user trusts the Itala core and built-in plugins.
 - M0–M4 native plugins are trusted first-party code; capability checks do not sandbox them.
-- M5 third-party WASM plugins run with **limited, user-granted capabilities** and no ambient authority.
-- The initial curated index verifies signed packages. A future registry may publish revocation advisories.
+- Third-party plugins (M5, shipped) run as WASM components with **limited, user-granted capabilities** and no ambient authority — no WASI imports, every host call mediated, and per-invocation fuel/deadline/memory budgets so hostile guests die typed.
+- The curated signed index (M5, shipped) verifies packages end-to-end — root key → catalog → publisher → package → hash, every broken link typed, nothing installed on failure — over HTTPS-only fetches.
 - Cloud sync and AI providers receive only data the user explicitly chooses to share.
 
 ### 10.2 Mitigations
 
-- **Plugin sandboxing:** third-party WASM plugins have no host access except through granted capabilities; native plugins are never presented as sandboxed.
-- **Capability system:** plugins declare permissions; the host checks and audits host-service usage. WASM's lack of ambient authority makes those checks enforceable for third-party code.
-- **Signed plugins:** verify publisher/package integrity; future revocation advisories can identify compromised versions.
+- **Plugin sandboxing (shipped):** third-party WASM plugins have no host access except through granted capabilities; the component ABI imports no WASI, and the budget triple (fuel, epoch deadline, memory cap) turns infinite loops and unbounded allocation into typed failures. Native plugins are never presented as sandboxed.
+- **Capability system:** plugins declare permissions; the user consents at install; the durable install record is the grant source of truth (post-install manifest edits change no authority); the host checks and audits every host-service call.
+- **Signed packages and index (shipped):** ed25519 over the canonical `.italapkg` bundle (BLAKE3-pinned contents), trust-on-first-use publisher fingerprints for local installs, and a root-signed catalog whose publisher keys pin every index package. Unsigned installs require an explicit `--allow-unsigned` (first installs only). A future registry may publish revocation advisories.
 - **User consent:** every network-bound feature is opt-in with clear disclosure of data flows.
-- **Encryption:** optional at-rest vault encryption (**XChaCha20-Poly1305**); **TLS 1.3** minimum for all network traffic.
+- **Encryption:** optional at-rest vault encryption (**XChaCha20-Poly1305**); **TLS 1.3** minimum for all network traffic; index fetches are HTTPS-only (plain HTTP is loopback-only, the local dogfooding hatch).
 - **CSP** enforced in web contexts.
 - **Telemetry:** none by default; opt-in only, anonymized.
 
