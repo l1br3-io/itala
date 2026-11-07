@@ -4,8 +4,8 @@
 > locally-hosted **signed index** into a real vault, exercise tool /
 > exporter / command / renderer end-to-end, watch a budget-exhausting
 > plugin die typed, and confirm capability denial without the grant.
-> Every step below was rehearsed against the shipped CLI; expected
-> outputs are what the binary prints.
+> Expected outputs are what the binary prints; the executed pass record
+> lives under Pass criteria.
 
 ## 0. Mint and serve the index
 
@@ -67,7 +67,7 @@ See [the docs](https://example.com/docs) and [[notes/other|Other]].
 
 ## Sub
 " --vault /tmp/df-vault
-# → created: Notes/demo-<ULID>.md   (use that path below)
+# created: Notes/demo-<ULID>.md (id: <ULID>)   (use that vault-relative path below)
 
 itala export export-txt Notes/demo-<ULID>.md --vault /tmp/df-vault
 # stdout is the artifact (Title / See the docs and Other. / Sub);
@@ -117,14 +117,24 @@ at the engine boundary.
 
 ## Pass criteria
 
-- [ ] All installs came from the served index; `plugin list` shows the
+> **Passed 2026-11-07** against the shipped CLI, immediately after the
+> review-blocker fixes (row-strict catalog parsing, the transport-gate
+> test matrix, the shared consent path, and a default root key that is
+> a valid curve point). Every install's registry record carries an
+> `index:http://127.0.0.1:8765/…` source; the denial named
+> `vault.read` for `cmd-outline-bare` at exit 1 with the CLI intact;
+> the 40 MiB box block degraded to built-in styling at exit 0 with the
+> fuel-budget warning; the kill-switch produced the typed
+> `fetch failed` with nothing written.
+
+- [x] All installs came from the served index; `plugin list` shows the
       records with `index:` sources.
-- [ ] Tool, exporter, command, and renderer each produced their
+- [x] Tool, exporter, command, and renderer each produced their
       expected output end-to-end.
-- [ ] The denial is the guest's typed report (names the capability),
+- [x] The denial is the guest's typed report (names the capability),
       not a crash.
-- [ ] The budget death is a typed degradation with a warning naming the
+- [x] The budget death is a typed degradation with a warning naming the
       tag and cause.
-- [ ] (Optional kill-switch check) Stop the server; `itala plugin
+- [x] (Optional kill-switch check) Stop the server; `itala plugin
       search --vault /tmp/df-vault x` fails typed (`fetch failed`,
       exit 1) with nothing written.
