@@ -1,11 +1,21 @@
 //! `itala plugin` — local plugin management (ext-pkg PK-2), tool
-//! execution (ext-tool TL-2), and command execution (ext-command CM-2).
+//! execution (ext-tool TL-2), command execution (ext-command CM-2), and
+//! index resolution (ext-index IX-2).
 //!
-//! `install` shows exactly what will be installed — id, version, type,
-//! the publisher fingerprint (trust-on-first-use identity), and the
-//! requested capabilities — then asks for consent unless `--yes`.
-//! Unsigned packages are refused unless `--allow-unsigned` (first installs
-//! only; a recorded publisher can never be silently replaced).
+//! `install` takes a local `.italapkg` path **or** a plugin name. A
+//! name resolves through the curated index: fetch the signed catalog,
+//! resolve the name, fetch the `.italapkg` over HTTPS, verify every
+//! link (root key → catalog → publisher → package → hash), then hand
+//! the bytes to the same consent + install path as a local file. Either
+//! way `install` shows exactly what will be installed — id, version,
+//! type, the publisher fingerprint (trust-on-first-use identity), and
+//! the requested capabilities — then asks for consent unless `--yes`.
+//! Unsigned local packages are refused unless `--allow-unsigned` (first
+//! installs only; a recorded publisher can never be silently replaced);
+//! index packages are always signed — the catalog's pin says so.
+//!
+//! `search` lists the index's rows matching a term, deterministic
+//! (sorted by id, then version).
 //!
 //! `run` dispatches an installed tool plugin over a note's body or loose
 //! text through the real wasm engine, printing the guest's flattened
@@ -24,6 +34,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
+use ed25519_dalek::VerifyingKey;
 use itala_kernel::PluginId;
 use itala_kernel::bus::EventBus;
 use itala_kernel::capability::CapabilityRegistry;
@@ -32,8 +43,87 @@ use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::wasm::ToolInput;
 use itala_plugin_host::install::{self, InstallOptions};
 use itala_plugin_host::package::{self, PackageTrust};
-use itala_plugin_host::{CommandRunError, CommandRunner, ToolRunner, WasmPluginHost};
+use itala_plugin_host::{
+    CommandRunError, CommandRunner, ToolRunner, WasmPluginHost, fetch_catalog, fetch_package,
+};
 use itala_vault::Vault;
+use serde::Deserialize;
+
+/// The built-in curated index (a placeholder host until the real index
+/// ships; dogfooding overrides it per vault — see [`index_settings`]).
+const DEFAULT_INDEX_URL: &str = "https://index.itala.dev/catalog.json";
+
+/// The built-in itala root key: hex ed25519 verifying key. A DEV
+/// PLACEHOLDER (sha256 of a fixed phrase), rotated before any real
+/// index ships — nothing signs catalogs under it today, so a default
+/// install fails typed (`fetch failed`) rather than trusting anything.
+const DEFAULT_ROOT_KEY_HEX: &str =
+    "cceb42b50cea142e41526f10c946a96d8a735900bf3cdf6a5817f210c2282fe0";
+
+/// The `[plugins]` section of `.itala/config.toml`.
+#[derive(Debug, Default, Deserialize)]
+struct PluginsConfig {
+    /// The catalog URL override (mirrors keep the itala root key; a
+    /// third-party index also sets `root_key`).
+    index: Option<String>,
+    /// The hex ed25519 verifying key pinning the catalog (dogfooding /
+    /// third-party indexes).
+    root_key: Option<String>,
+}
+
+/// The vault config document (only the sections this CLI reads; other
+/// sections pass through unknown, so future config stays loadable).
+#[derive(Debug, Default, Deserialize)]
+struct VaultConfig {
+    #[serde(default)]
+    plugins: PluginsConfig,
+}
+
+/// Resolves the index URL and root key: built-in defaults, overridden
+/// per vault by `.itala/config.toml` `[plugins] index` / `root_key`.
+fn index_settings(vault: &Path) -> Result<(String, VerifyingKey)> {
+    let path = vault.join(".itala").join("config.toml");
+    let config: VaultConfig = match std::fs::read_to_string(&path) {
+        Ok(raw) => toml::from_str(&raw)
+            .with_context(|| format!("reading vault config {}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => VaultConfig::default(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let url = config
+        .plugins
+        .index
+        .unwrap_or_else(|| DEFAULT_INDEX_URL.into());
+    let root_hex = config
+        .plugins
+        .root_key
+        .unwrap_or_else(|| DEFAULT_ROOT_KEY_HEX.into());
+    let root = parse_root_key(&root_hex)?;
+    Ok((url, root))
+}
+
+/// Decodes a hex root key; a malformed override fails closed with the
+/// offending config line named.
+fn parse_root_key(hex_key: &str) -> Result<VerifyingKey> {
+    let mut bytes = [0u8; 32];
+    if hex_key.len() != 64 || !hex_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("`root_key` must be 64 hex characters, got {hex_key:?}");
+    }
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = hex_val(hex_key.as_bytes()[i * 2]) << 4 | hex_val(hex_key.as_bytes()[i * 2 + 1]);
+    }
+    VerifyingKey::from_bytes(&bytes).context("root_key is not a valid ed25519 key")
+}
+
+/// One ASCII hex digit's value; callers pre-validate with
+/// `is_ascii_hexdigit`, so the fallback arm is unreachable.
+const fn hex_val(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
+    }
+}
 
 /// The CLI's built-in top-level verbs. Command plugins may not shadow
 /// them — registration rejects the collision — so a future dynamic
@@ -46,19 +136,30 @@ const BUILTIN_VERBS: &[&str] = &[
 /// The plugin-management subcommands.
 #[derive(Debug, Subcommand)]
 pub enum PluginAction {
-    /// Install a plugin from a local `.italapkg` file.
+    /// Install a plugin from a local `.italapkg` or, by name, from the
+    /// curated index.
     Install {
-        /// Path to the `.italapkg` file.
-        package: PathBuf,
+        /// A local `.italapkg` path, or a plugin name resolved through
+        /// the index.
+        package: String,
         /// Vault root directory. Default: current directory.
         #[arg(long, default_value = ".")]
         vault: PathBuf,
         /// Skip the capability consent prompt.
         #[arg(long)]
         yes: bool,
-        /// Allow an unsigned package (first installs only).
+        /// Allow an unsigned package (local files only, first installs
+        /// only — index packages are always signed).
         #[arg(long)]
         allow_unsigned: bool,
+    },
+    /// Search the curated index for packages by name substring.
+    Search {
+        /// Case-insensitive name substring.
+        term: String,
+        /// Vault root directory. Default: current directory.
+        #[arg(long, default_value = ".")]
+        vault: PathBuf,
     },
     /// Remove an installed plugin (directory + record + grants).
     Uninstall {
@@ -128,7 +229,15 @@ pub async fn handle_plugin(action: PluginAction) -> Result<()> {
             vault,
             yes,
             allow_unsigned,
-        } => install(&package, &vault, yes, allow_unsigned),
+        } => {
+            // A local file is a path; anything else is an index name.
+            if Path::new(&package).is_file() {
+                install(Path::new(&package), &vault, yes, allow_unsigned)
+            } else {
+                install_from_index(&package, &vault, yes).await
+            }
+        }
+        PluginAction::Search { term, vault } => search(&term, &vault).await,
         PluginAction::Uninstall { id, vault } => uninstall(&id, &vault),
         PluginAction::List { vault } => list(&vault),
         PluginAction::Run {
@@ -333,6 +442,113 @@ fn install(package_path: &Path, vault: &Path, yes: bool, allow_unsigned: bool) -
                 .join(", ")
         }
     );
+    Ok(())
+}
+
+/// Installs by name through the curated index: fetch + verify the
+/// catalog, resolve the name, fetch + chain-verify the package, then
+/// the same consent + install path as a local file. Every failure is
+/// typed and writes nothing.
+async fn install_from_index(name: &str, vault: &Path, yes: bool) -> Result<()> {
+    let (url, root) = index_settings(vault)?;
+    let catalog = fetch_catalog(&url, &root)
+        .await
+        .with_context(|| format!("fetching the plugin index at {url}"))?;
+    let row = catalog
+        .resolve(name)
+        .with_context(|| format!("resolving {name} in the index"))?;
+    let fetched = fetch_package(row)
+        .await
+        .with_context(|| format!("fetching {} {}", row.id, row.version))?;
+
+    // The catalog's publisher pin already vouches for identity; show it
+    // and the consent summary exactly like a local install.
+    let manifest = &fetched.opened.manifest;
+    let PackageTrust::Verified {
+        publisher_fingerprint,
+    } = &fetched.opened.trust
+    else {
+        bail!("index packages are always signed; this one is not — refusing");
+    };
+    println!("publisher fingerprint: {publisher_fingerprint}");
+    let caps = if manifest.capabilities.is_empty() {
+        "none".to_string()
+    } else {
+        manifest
+            .capabilities
+            .iter()
+            .map(|c| c.as_str().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!(
+        "plugin {} {} ({}) requests capabilities: {caps}",
+        manifest.id.as_str(),
+        manifest.version,
+        plugin_type_str(manifest.plugin_type),
+    );
+    if !yes {
+        print!("install? [y/N] ");
+        std::io::stdout().flush().ok();
+        let mut answer = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut answer)
+            .context("reading consent")?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            bail!("aborted — nothing was installed");
+        }
+    }
+    let record = install::install_package(
+        &fetched.bytes,
+        &format!("index:{}", row.url),
+        &plugins_dir(vault),
+        InstallOptions::default(),
+    )?;
+    println!(
+        "installed {} {} — grants: {}",
+        record.id.as_str(),
+        record.version,
+        if record.grants.is_empty() {
+            "none".to_string()
+        } else {
+            record
+                .grants
+                .iter()
+                .map(|c| c.as_str().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    Ok(())
+}
+
+/// Lists the index rows whose id contains `term` (case-insensitive),
+/// sorted by id then version — deterministic rows.
+async fn search(term: &str, vault: &Path) -> Result<()> {
+    let (url, root) = index_settings(vault)?;
+    let catalog = fetch_catalog(&url, &root)
+        .await
+        .with_context(|| format!("fetching the plugin index at {url}"))?;
+    let needle = term.to_lowercase();
+    let mut rows: Vec<_> = catalog
+        .packages()
+        .iter()
+        .filter(|p| p.id.to_lowercase().contains(&needle))
+        .collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+    if rows.is_empty() {
+        println!("no packages matching {term:?} in the index");
+        return Ok(());
+    }
+    for row in rows {
+        println!(
+            "{}  {}  {}",
+            row.id,
+            row.version,
+            plugin_type_str(row.plugin_type)
+        );
+    }
     Ok(())
 }
 

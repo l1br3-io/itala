@@ -102,10 +102,10 @@ fn ahead_version_catalog_is_stale() {
         packages: vec![],
     };
     let bytes = signed(&ahead, &seed(1));
-    assert_eq!(
+    assert!(matches!(
         verify_catalog(&bytes, &root_key(&seed(1))),
         Err(IndexError::CatalogStale(2))
-    );
+    ));
 }
 
 #[test]
@@ -144,10 +144,10 @@ fn exact_name_miss_is_package_missing() {
         &root_key(&seed(1)),
     )
     .unwrap();
-    assert_eq!(
-        verified.resolve("nope.other"),
-        Err(IndexError::PackageMissing("nope.other".into()))
-    );
+    match verified.resolve("nope.other") {
+        Err(IndexError::PackageMissing(name)) => assert_eq!(name, "nope.other"),
+        other => panic!("expected PackageMissing, got {other:?}"),
+    }
 }
 
 #[test]

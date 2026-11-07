@@ -27,6 +27,8 @@ time.workspace = true
 semver.workspace = true
 ed25519-dalek.workspace = true
 zip.workspace = true
+ureq.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

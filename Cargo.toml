@@ -61,6 +61,13 @@ wasmtime      = { version = "36", default-features = false, features = ["compone
 # additive format change, not a signature-breaking one.
 ed25519-dalek = "3"
 zip           = { version = "9", default-features = false }
+# The index HTTPS client (ext-index, plugin-host): deliberately small
+# blocking ureq over rustls (ring provider), called through
+# spawn_blocking. Feature set is minimal — no gzip, no cookies, no
+# native-tls; redirects are disabled in code so nothing can downgrade
+# to cleartext. `url` is the scheme/host validator for the same module.
+ureq         = { version = "3", default-features = false, features = ["rustls"] }
+url          = "2"
 itala-kernel      = { path = "crates/itala-kernel" }
 itala-vault       = { path = "crates/itala-vault" }
 itala-graph       = { path = "crates/itala-graph" }

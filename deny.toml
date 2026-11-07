@@ -7,6 +7,9 @@ version = 2
 # Apache-2.0 WITH LLVM-exception: the wasmtime/cranelift/wasm-tools tree
 # (itala-wasmtime adapter, M5). Apache-2.0 plus a permissive patent/attribution
 # exception — the license of LLVM, and the standard Bytecode Alliance license.
+# CDLA-Permissive-2.0: webpki-roots (ureq's rustls roots, ext-index M5) —
+# Mozilla's packaged root-certificate store. A permissive data license
+# (share freely, keep the notice); the standard bundle for rustls TLS.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -19,6 +22,7 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "Unicode-DFS-2016",
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.93
 

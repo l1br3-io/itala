@@ -36,7 +36,8 @@ pub use enforcement::HostContext;
 pub use exporter::{ExportRunError, ExporterRunner};
 pub use host::{PluginFactory, PluginHost};
 pub use index::{
-    Catalog, CatalogPackage, IndexError, VerifiedCatalog, pack_catalog, verify_catalog,
+    Catalog, CatalogPackage, FetchedPackage, IndexError, VerifiedCatalog, fetch_catalog,
+    fetch_package, pack_catalog, verify_catalog,
 };
 pub use install::{
     InstallError, InstallOptions, InstallRecord, InstallRegistry, install_package, uninstall,
