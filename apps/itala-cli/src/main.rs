@@ -85,8 +85,8 @@ enum Commands {
         #[command(subcommand)]
         action: Option<search::SearchAction>,
     },
-    /// Plugin management (install/uninstall/list) and tool execution
-    /// (`plugin run`).
+    /// Plugin management (install/uninstall/list), tool execution
+    /// (`plugin run`), and command execution (`plugin exec`).
     Plugin {
         #[command(subcommand)]
         action: plugin::PluginAction,

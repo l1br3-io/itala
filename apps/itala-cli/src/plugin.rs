@@ -1,5 +1,5 @@
-//! `itala plugin` — local plugin management (ext-pkg PK-2) and tool
-//! execution (ext-tool TL-2).
+//! `itala plugin` — local plugin management (ext-pkg PK-2), tool
+//! execution (ext-tool TL-2), and command execution (ext-command CM-2).
 //!
 //! `install` shows exactly what will be installed — id, version, type,
 //! the publisher fingerprint (trust-on-first-use identity), and the
@@ -10,6 +10,12 @@
 //! `run` dispatches an installed tool plugin over a note's body or loose
 //! text through the real wasm engine, printing the guest's flattened
 //! output one result per line.
+//!
+//! `exec` runs an installed command plugin by its declared name, argv
+//! verbatim after it, flattening the guest's output text; a nonzero
+//! plugin exit code fails the CLI with that code (clamped to 1..=255 —
+//! wider codes wrap at the OS boundary and could masquerade as success),
+//! never as a crash.
 
 use std::io::BufRead;
 use std::io::Write as _;
@@ -26,8 +32,16 @@ use itala_kernel::vfs_types::VfsPath;
 use itala_kernel::wasm::ToolInput;
 use itala_plugin_host::install::{self, InstallOptions};
 use itala_plugin_host::package::{self, PackageTrust};
-use itala_plugin_host::{ToolRunner, WasmPluginHost};
+use itala_plugin_host::{CommandRunError, CommandRunner, ToolRunner, WasmPluginHost};
 use itala_vault::Vault;
+
+/// The CLI's built-in top-level verbs. Command plugins may not shadow
+/// them — registration rejects the collision — so a future dynamic
+/// `itala <name>` registration stays unambiguous. Keep in sync with the
+/// `Commands` enum in `main.rs`.
+const BUILTIN_VERBS: &[&str] = &[
+    "init", "notes", "doc", "history", "graph", "search", "plugin", "export", "find", "version",
+];
 
 /// The plugin-management subcommands.
 #[derive(Debug, Subcommand)]
@@ -70,6 +84,18 @@ pub enum PluginAction {
         #[command(flatten)]
         source: ToolSource,
     },
+    /// Run an installed command plugin by its declared name.
+    Exec {
+        /// Command name, as shown by the unknown-name usage listing.
+        name: String,
+        /// Vault root directory. Default: current directory. Must come
+        /// before `<name>`: everything after it is the command's argv.
+        #[arg(long, default_value = ".")]
+        vault: PathBuf,
+        /// Arguments for the command, passed through verbatim.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 /// Where a tool's input text comes from — exactly one of the two.
@@ -92,7 +118,9 @@ pub struct ToolSource {
 /// fail before anything is written. `run` failures follow the search
 /// family's exit taxonomy: usage errors are clap's (2), everything else —
 /// non-vault, missing note, unknown or wrong-surface plugin, engine
-/// failure — is a runtime error (1).
+/// failure — is a runtime error (1). `exec` additionally exits with a
+/// command's own reported exit code when it succeeded as a call but
+/// failed as a command.
 pub async fn handle_plugin(action: PluginAction) -> Result<()> {
     match action {
         PluginAction::Install {
@@ -108,6 +136,7 @@ pub async fn handle_plugin(action: PluginAction) -> Result<()> {
             vault,
             source: ToolSource { note, input },
         } => run(&id, &vault, note, input).await,
+        PluginAction::Exec { name, vault, args } => exec(&name, &vault, &args).await,
     }
 }
 
@@ -143,8 +172,23 @@ async fn run(id: &str, vault: &Path, note: Option<String>, input: Option<String>
         _ => bail!("exactly one of --note or --input is required"),
     };
 
+    let host = loaded_host(&root).await?;
+    let out = ToolRunner::new(&host)
+        .run(&PluginId::new(id), ToolInput { text, note_path })
+        .await
+        .with_context(|| format!("running tool {id}"))?;
+
+    // Guest text is already flattened host-side; one result per line.
+    write_line_terminated(std::io::stdout(), &out.text)?;
+    Ok(())
+}
+
+/// Instantiates the vault's installed plugins through the real engine —
+/// the shared scaffolding of every dispatching subcommand (`run`,
+/// `exec`).
+async fn loaded_host(root: &camino::Utf8Path) -> Result<WasmPluginHost> {
     let runtime = itala_wasmtime::WasmtimeRuntime::new().context("starting the wasm engine")?;
-    let host_vfs: Arc<dyn DynVfs> = Arc::from(crate::open_vfs(&root)?);
+    let host_vfs: Arc<dyn DynVfs> = Arc::from(crate::open_vfs(root)?);
     let mut host = WasmPluginHost::new(
         EventBus::new(),
         Arc::new(CapabilityRegistry::new()),
@@ -154,20 +198,66 @@ async fn run(id: &str, vault: &Path, note: Option<String>, input: Option<String>
     host.discover_and_load(&plugins_dir(root.as_std_path()))
         .await
         .context("loading installed plugins")?;
+    Ok(host)
+}
 
-    let out = ToolRunner::new(&host)
-        .run(&PluginId::new(id), ToolInput { text, note_path })
-        .await
-        .with_context(|| format!("running tool {id}"))?;
+/// Runs one installed command by its declared name: dispatch through the
+/// real engine, print the flattened text, map the plugin's process-style
+/// exit code onto the CLI.
+async fn exec(name: &str, vault: &Path, args: &[String]) -> Result<()> {
+    let root = canonical_existing(vault)?;
+    let host = loaded_host(&root).await?;
+    let runner = CommandRunner::new(&host);
 
-    // Guest text is already flattened host-side; one result per line.
-    let stdout = std::io::stdout();
-    let mut lock = stdout.lock();
-    lock.write_all(out.text.as_bytes())
-        .context("write stdout")?;
-    if !out.text.ends_with('\n') {
-        lock.write_all(b"\n").context("write stdout")?;
+    let out = match runner.exec(name, args, BUILTIN_VERBS).await {
+        Ok(out) => out,
+        Err(CommandRunError::UnknownCommand { .. }) => {
+            // The usage error teaches: list what is installed.
+            let installed = runner.describe(BUILTIN_VERBS).await;
+            let listing = if installed.is_empty() {
+                "  (no commands installed)".to_string()
+            } else {
+                installed
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "  {} — {} ({})",
+                            c.spec.name,
+                            c.spec.description,
+                            c.plugin.as_str()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            bail!("no installed command named {name}; installed commands:\n{listing}");
+        }
+        Err(e) => return Err(anyhow!("running command {name}: {e}")),
+    };
+
+    if out.exit_code == 0 {
+        write_line_terminated(std::io::stdout(), &out.text)?;
+        Ok(())
+    } else {
+        // The command's own report goes to stderr, then its exit code
+        // becomes the process's — a failing plugin is an outcome, not a
+        // crash. Clamp to 1..=255: exit codes wrap modulo 256 at the OS
+        // boundary, so wider codes must never masquerade as success.
+        write_line_terminated(std::io::stderr(), &out.text)?;
+        std::process::exit(
+            i32::try_from(out.exit_code.clamp(1, 255)).expect("clamped into i32 range"),
+        );
     }
+}
+
+/// Writes guest text (already flattened host-side) with the trailing
+/// newline terminals want, flushed before any `process::exit`.
+fn write_line_terminated(mut w: impl std::io::Write, text: &str) -> Result<()> {
+    w.write_all(text.as_bytes()).context("write output")?;
+    if !text.ends_with('\n') {
+        w.write_all(b"\n").context("write output")?;
+    }
+    w.flush().context("flush output")?;
     Ok(())
 }
 

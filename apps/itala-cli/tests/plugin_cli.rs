@@ -511,3 +511,153 @@ fn plugin_run_flattens_control_bytes_from_guest_output() {
         "the echoed path arrives flattened: {stdout:?}"
     );
 }
+
+// ---- plugin exec (ext-command CM-2) ----
+
+/// The pinned proving component built by `just build-plugins`.
+const CMD_OUTLINE_COMPONENT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/itala-wasmtime/tests/fixtures/cmd_outline.wasm"
+);
+
+/// A typed manifest with explicit capabilities (the install-time consent).
+fn manifest_caps(id: &str, plugin_type: &str, caps: &[&str]) -> String {
+    let caps = caps
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "id = \"{id}\"\nversion = \"0.1.0\"\napi_range = \">=0.1, <2.0\"\nplugin_type = \"{plugin_type}\"\ncapabilities = [{caps}]\n"
+    )
+}
+
+/// Installs the real cmd-outline component under `id`, signed, with
+/// exactly `caps` granted.
+fn install_cmd_outline(vault: &TempDir, id: &str, caps: &[&str]) {
+    let component = std::fs::read(CMD_OUTLINE_COMPONENT).unwrap_or_else(|e| {
+        panic!("cmd-outline component missing (run `just build-plugins`): {e}")
+    });
+    let bytes = itala_plugin_host::pack_package(
+        &manifest_caps(id, "command", caps),
+        &component,
+        Some(&seed(3)),
+    )
+    .unwrap();
+    let pkg = vault.path().join(format!("{id}.italapkg"));
+    std::fs::write(&pkg, bytes).unwrap();
+    run_install(vault, &pkg, &["--yes"]).success();
+}
+
+/// `plugin exec --vault <vault> <name> [args…]` — `--vault` must precede
+/// the name; everything after it is the command's argv.
+fn run_exec(vault: &TempDir, name: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+    let mut cmd = cli();
+    cmd.arg("plugin")
+        .arg("exec")
+        .arg("--vault")
+        .arg(vault.path())
+        .arg(name);
+    for arg in args {
+        cmd.arg(arg);
+    }
+    cmd.assert()
+}
+
+#[test]
+fn plugin_exec_prints_outline_and_passes_spaced_args_exactly() {
+    let vault = fresh_vault();
+    install_cmd_outline(&vault, "cmd-outline", &["vault.read"]);
+    let path = create_note(&vault, "Demo", "# T\n\n## Sub one\n");
+
+    let out = run_exec(&vault, "outline", &[&path]);
+    out.success().stdout("T\n  Sub one\n");
+
+    // A filename with a space crosses as ONE argv element, verbatim: the
+    // vault has no slug constraint on direct-written files.
+    std::fs::create_dir_all(vault.path().join("Notes")).unwrap();
+    let spaced = "Notes/My Demo-01AAAAAAAAAAAAAAAAAAAAAAAA.md";
+    std::fs::write(vault.path().join(spaced), "# Spaced\n").unwrap();
+    run_exec(&vault, "outline", &[spaced])
+        .success()
+        .stdout("Spaced\n");
+}
+
+#[test]
+fn plugin_exec_wrong_arg_count_is_the_plugins_usage_failure() {
+    let vault = fresh_vault();
+    install_cmd_outline(&vault, "cmd-outline", &["vault.read"]);
+
+    let missing = run_exec(&vault, "outline", &[]);
+    let stderr = String::from_utf8(missing.get_output().stderr.clone()).unwrap();
+    missing.failure().code(2);
+    assert!(
+        stderr.contains("usage: outline <note-path>"),
+        "the plugin's usage text shows, got: {stderr}"
+    );
+
+    let extra = run_exec(&vault, "outline", &["a", "b"]);
+    extra.failure().code(2);
+}
+
+#[test]
+fn plugin_exec_grant_deny_matrix_e2e() {
+    // Same component, two installs: with the `vault.read` grant the
+    // outline prints; without it the guest relays the typed denial as a
+    // nonzero exit — the CLI survives both.
+    let granted = fresh_vault();
+    install_cmd_outline(&granted, "cmd-outline", &["vault.read"]);
+    let path = create_note(&granted, "Demo", "# T\n\n## Sub\n");
+    run_exec(&granted, "outline", &[&path])
+        .success()
+        .stdout("T\n  Sub\n");
+
+    let denied = fresh_vault();
+    install_cmd_outline(&denied, "cmd-outline", &[]);
+    let path = create_note(&denied, "Demo", "# T\n");
+    let out = run_exec(&denied, "outline", &[&path]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1).stdout("");
+    assert!(
+        stderr.contains("denied") && stderr.contains("vault.read"),
+        "the typed denial names the capability, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_exec_unknown_name_lists_installed_commands() {
+    let vault = fresh_vault();
+    install_cmd_outline(&vault, "cmd-outline", &["vault.read"]);
+
+    let out = run_exec(&vault, "ghost", &[]);
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    out.failure().code(1);
+    assert!(
+        stderr.contains("no installed command named ghost"),
+        "the unknown name is named, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("outline"),
+        "the usage error lists the installed commands, got: {stderr}"
+    );
+}
+
+#[test]
+fn plugin_exec_flattens_control_bytes_from_guest_output() {
+    let vault = fresh_vault();
+    install_cmd_outline(&vault, "cmd-outline", &["vault.read"]);
+
+    // A heading whose text carries an ANSI escape: the outline line the
+    // guest emits must arrive flattened.
+    std::fs::create_dir_all(vault.path().join("Notes")).unwrap();
+    let evil = "Notes/evil-01AAAAAAAAAAAAAAAAAAAAAAAA.md";
+    std::fs::write(vault.path().join(evil), "# evil\x1b[31m.md\n").unwrap();
+
+    let out = run_exec(&vault, "outline", &[evil]);
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    out.success();
+    assert_eq!(
+        stdout, "evil[31m.md\n",
+        "the heading line arrives flattened: {stdout:?}"
+    );
+}
