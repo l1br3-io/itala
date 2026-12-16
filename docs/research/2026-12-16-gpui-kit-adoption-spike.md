@@ -26,7 +26,7 @@
 | G1 | Toolchain | Red as specified. Kit minimum measured: 1.100.0 | [G1](#g1-toolchain) |
 | G2 | Dependency policy | Red on a short list: 2 license ids and 5 unmaintained advisories; `bans` and `sources` pass. Exceptions proposed for D-8, none applied | [G2](#g2-dependency-policy) |
 | G3 | Linux run | Green on this machine's Wayland session: window captured through the compositor, rendered with Mesa's Intel Vulkan driver over `i915`. The kit's dock example differs from the published crate in three places | [G3](#g3-linux-run) |
-| G4 | Editor contract | Not run yet | |
+| G4 | Editor contract | Green on the kit's test platform: 18 window tests and 6 unit tests keep engine and kit text equal through typing, programmatic deltas, undo and redo. The kit's own history is the undo stack: private to the kit, on whenever the user can type. The bridge carries costs | [G4](#g4-editor-contract) |
 | G5 | Headless tests | Not run yet | |
 | G6 | Lint posture | Not run yet | |
 | G7 | Threading | Not run yet | |
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G3, `git status --short` was diffed against
+After every command in G1 to G4, `git status --short` was diffed against
 this snapshot and the diff was empty.
 
 ## G1 Toolchain
@@ -2296,6 +2296,2971 @@ fn main() -> ExitCode {
 }
 ```
 
+## G4 Editor contract
+
+**Question:** can the kit `Editor` serve as the engine's `EditorSurface`,
+with the engine's `DocHandle` as the only document and the kit's buffer as
+the typing surface?
+
+**Pass means:** typing, a programmatic `apply_delta`, undo and redo each
+keep `DocHandle::text()` equal to the kit buffer text and never fail the
+revision check, each shown by a test that reads both texts; and the undo
+mechanism is named, from the kit's source at the pinned version.
+
+**Result: green on the kit's test platform.** 18 window tests, 6 unit tests
+and 1 test of the platform pass on 1.100.0, in an environment of `HOME`,
+`PATH` and `LANG` only, with neither `DISPLAY` nor `WAYLAND_DISPLAY` set.
+Typing, programmatic deltas, undo and redo keep the two texts equal, and the
+engine refused no delta. **The undo stack is the kit's own history.** It is
+private to the kit's input module and on whenever the user can type, so the
+bridge can neither keep `itala_note::model::History` in step with it nor
+switch it off without also stopping typing; that is the spec's fallback (a).
+The bridge carries costs that the `ui-edit` design has to
+answer for ([G4.4](#g44-costs-the-bridge-carries)): a silent programmatic
+write clears the kit's history and moves the caret, and a kit edit that
+lands between a programmatic delta and its frame is dropped. Linking the
+engine grew the scratch lock from 804 to 870 packages and changed none of
+G2's findings ([G4.5](#g45-the-dependency-tree-after-the-engine-link)). No
+keystroke went through a real window in G4.
+
+### G4.1 What was built
+
+SP-4 added these files to the scratch crate:
+
+- `src/editor_bridge.rs` (501 lines): `KitEditorSurface`, the bridge between
+  the two sides, and `delta_from_kit_edits`, which turns one kit change
+  event into one engine delta;
+- `tests/editor_contract.rs` (649 lines): the 18 window tests, each driving
+  the production kit `Editor` in a headless window;
+- `tests/drawn_frames.rs` (70 lines): one test of what a frame re-renders on
+  the test platform;
+- under `evidence/`, the scripts and logs quoted below.
+
+`src/lib.rs` gained `pub mod editor_bridge;`. The manifest gained the
+engine as a path dependency and the kit's `test-support` feature as a
+dev-dependency; lines 10 to 23 of `$SPIKE/Cargo.toml`, the part G4 changed:
+
+```toml
+[dependencies]
+gpui-kit = "=1.0.0"
+# Already in the kit's lock: this only lets the app read what GPUI logs.
+log = "=0.4.35"
+# The engine whose contract G4 measures, linked by path so the scratch app
+# drives the real `DocHandle`. The workspace's own build files stay untouched.
+itala-note = { path = "../itala/crates/itala-note" }
+
+[dev-dependencies]
+# `test-support` turns on `#[gpui_kit::test]` and `gpui_kit::test`.
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+
+# Own workspace root: the spike is deliberately outside the Itala workspace.
+[workspace]
+```
+
+`test-support` turns on the kit's `#[gpui_kit::test]` attribute and
+`gpui_kit::test`. The workspace's own build files are untouched: the engine
+is linked by path, and nothing moved into the workspace.
+
+The engine's contract for a surface (itala-note, `src/editor.rs`, module
+docs) says, in substance: the engine owns the document; a surface never
+edits a document in place and submits every mutation as a validated
+`DocumentDelta` through `DocHandle::apply`; the surface owns the undo stack,
+which is surface-local and never reaches the engine; the methods are
+synchronous by design; and an undo takes an inverse from the surface's
+history, rebases the decoration overlay across it, re-stamps its base
+revision to the engine's current one, and applies it like any other delta.
+The trait's methods, which get neither a window nor a context:
+
+```text
+--- the surface trait's methods (~/src/oss/l1br3/itala/crates/itala-note/src/editor.rs) ---
+  205  pub trait EditorSurface {
+  216      fn open(&mut self, doc: DocHandle) -> Result<(), EditorError>;
+  231      fn apply_delta(&mut self, delta: &DocumentDelta) -> Result<(), EditorError>;
+  238      fn decorations_mut(&mut self) -> &mut DecorationSet;
+  244      fn focus(&mut self);
+```
+
+`KitEditorSurface` is a GPUI view that owns the kit's state entity
+(`Entity<EditorState>`) and at most one `DocHandle`. Beside them it keeps
+the `DecorationSet`, the text it believes the kit holds (`kit_text`), the
+write that waits for the next frame (`PendingSync`), and counters
+(`BridgeStats`).
+
+**From the kit to the engine.** The bridge subscribes to the kit's edit
+event:
+
+```text
+--- the edit event (gpui-base-1.0.0/src/input/base/state.rs:160) ---
+  160  pub struct InputEditsEvent {
+  161      edits: Vec<(InputEdit, Rope)>,
+  162  }
+  163
+  164  impl InputEditsEvent {
+  165      /// The edits and the text after each edit, in application order.
+  166      pub fn edits(&self) -> &[(InputEdit, Rope)] {
+  167          &self.edits
+  168      }
+  169  }
+```
+
+
+`forward` counts the event. An event without edits is dropped. One is
+refused, with the reason recorded, when no document is open or when a
+programmatic delta is still waiting for its frame. Otherwise it compares the event's last text
+with the engine's text. Equal texts mean the event only reports the bridge's
+own write, and the event is ignored as an echo. For the rest,
+`delta_from_kit_edits` builds one engine delta in four steps:
+
+1. Each kit edit's byte offsets become char offsets against the text the
+   kit held right before that edit, and the inserted text is read out of
+   the text the kit held right after it.
+2. Each edit becomes a one-edit `DocumentDelta` against that text.
+3. The one-edit deltas are folded in the order the kit applied them, with
+   the engine's `compose`. That order differs from the engine's: the kit
+   applies the highest offset of a batch first, and the engine wants edits
+   by ascending span.
+4. The folded delta is replayed on the text the bridge believed the kit
+   held. Any other result than the kit's final text is refused as
+   `DoesNotReproduce`, which means the bridge's belief was wrong.
+
+The kit applies the highest offset of a batch first:
+
+```text
+ 5233          // Sort descending by start so applying front-of-vec first edits the
+ 5234          // highest offsets first, leaving lower offsets unchanged.
+ 5235          let mut sorted: Vec<(Range<usize>, &str)> = edits
+ 5236              .iter()
+ 5237              .map(|(range, text)| (self.normalize_token_range(range.clone()), text.as_str()))
+ 5238              .collect();
+ 5239          sorted.sort_by_key(|edit| std::cmp::Reverse(edit.0.start));
+```
+
+The delta's base is the engine's current revision, read when the event
+arrives, and the delta goes through `DocHandle::apply` like every other
+write. That is where the engine checks the revision:
+
+```text
+--- the engine refuses a delta whose base revision is not the current one (~/src/oss/l1br3/itala/crates/itala-note/src/buffer.rs:189) ---
+  189      pub fn apply(&mut self, delta: &DocumentDelta) -> Result<Revision, BufferError> {
+  190          if delta.base_rev != self.rev {
+  191              return Err(BufferError::StaleRevision {
+  192                  base: delta.base_rev,
+  193                  current: self.rev,
+  194              });
+  195          }
+  196          validate_edits(&delta.edits)?;
+  197          ensure_in_bounds(&delta.edits, self.rope.len_chars())?;
+```
+
+**From the engine to the kit.** `apply_delta` applies the delta to the
+document and records that the kit must be rewritten. The write cannot
+happen there: the trait method has no window and no context, and the kit's
+methods need both. So the write waits for the surface's `render`, the first
+moment both are in hand. Two ways of writing are built, chosen by `KitSync`:
+
+- `Silent` calls `set_value`. The kit reports no change, so nothing can
+  echo back. Its documentation also says the history is cleared and the
+  selection reset, and the code does both:
+
+```text
+--- set_value, through the line that clears the history (gpui-base-1.0.0/src/input/base/state.rs:1405) ---
+ 1405      /// Set the value of the input field: plain text, or [`InputContent`] to
+ 1406      /// restore text together with its inline tokens. Editing history is
+ 1407      /// cleared and no [`InputEvent::Change`] is emitted.
+ 1408      ///
+ 1409      /// For single-line inputs the caret is placed at the end of the text while
+ 1410      /// the view is scrolled back to the start, so a long value shows its
+ 1411      /// beginning instead of its tail (matching HTML `<input>`). Multi-line
+ 1412      /// inputs reset the selection to `0..0`.
+ 1413      pub fn set_value(
+ 1414          &mut self,
+ 1415          value: impl Into<super::InputContent>,
+ 1416          window: &mut Window,
+ 1417          cx: &mut Context<Self>,
+ 1418      ) {
+ 1419          let content = value.into();
+ 1420          self.inline_tokens = None;
+ 1421          self.undo_manager.set_ignoring(true);
+ 1422          self.emit_events = false;
+ 1423          self.replace_text(content.text().clone(), window, cx);
+ 1424          self.ime_original_text = None;
+ 1425          self.install_tokens(content);
+ 1426          self.undo_manager.set_ignoring(false);
+ 1427          self.emit_events = true;
+ 1428
+ 1429          self.reset_selection();
+ 1430          self.reset_lsp_state();
+ 1431          self.reset_scroll_to_start();
+ 1432
+ 1433          self.undo_manager.clear();
+ 1434          cx.notify();
+ 1435      }
+```
+
+- `Undoable` calls `replace_all`, which keeps the write as one undo step:
+
+```text
+--- replace_all (gpui-base-1.0.0/src/input/base/state.rs:1437) ---
+ 1437      /// Replace the entire text content.
+ 1438      ///
+ 1439      /// For editable inputs, this method records the replacement in the undo
+ 1440      /// stack, allowing the user to undo or redo the change. The selection is
+ 1441      /// placed at the end of the new text for single-line inputs, or cleared
+ 1442      /// (0..0) for multi-line inputs.
+```
+
+`replace_all` is the only write a host can call that reaches an arbitrary
+span as one undo step. The other three work at the caret or replace the
+whole text silently; the two methods that replace given ranges are closed
+to hosts, `pub(crate)`. And `replace_all` writes the whole text, as one
+atomic step:
+
+```text
+--- the writes of the input state that a host can call, and the range methods (gpui-base-1.0.0/src/input/base/state.rs) ---
+1413:    pub fn set_value(
+1446:    pub fn replace_all(
+1475:    pub fn insert(
+1494:    pub fn replace(
+5202:    pub(crate) fn replace_text_in_range_silent(
+5218:    pub(crate) fn replace_text_in_ranges(
+(end of list)
+
+--- replace_all writes the whole text as one atomic step (gpui-base-1.0.0/src/input/base/state.rs:1509) ---
+ 1509      fn replace_text(
+ 1510          &mut self,
+ 1511          text: impl Into<SharedString>,
+ 1512          window: &mut Window,
+ 1513          cx: &mut Context<Self>,
+ 1514      ) {
+ 1515          let text: SharedString = text.into();
+ 1516          self.with_edits_allowed(|this| {
+ 1517              this.undo_manager.set_pending_intent(EditIntent::Atomic);
+ 1518              let range = 0..this.text.len_utf16();
+ 1519              this.replace_text_in_range_silent(Some(range), &text, window, cx);
+ 1520              this.reset_highlighter(cx);
+ 1521          });
+ 1522      }
+```
+
+`open` always writes silently, so the kit's history starts over with the
+new document. A refused kit event also stages a write, while a document is
+open, so the next frame rewrites the kit from the engine. `focus` only records that focus is
+wanted; it is taken in `render` as well. `BridgeStats` counts the events
+received and forwarded, the kit edits forwarded, the echoes ignored, the
+events refused and the writes into the kit, and keeps the reason of the
+last refusal; `last_delta()` returns the last delta sent to the engine.
+
+### G4.2 The tests and what came out
+
+Each window test opens an 800 by 480 test window whose root is the kit's
+`Root`, holding the bridge's view, which holds the kit `Editor`. Most
+tests click the editor to focus it first. A test types with the kit's own
+test helpers and sends keys as the kit's key bindings expect them (`ctrl-z`
+and `ctrl-y` on this machine). After each step `assert_mirror` reads the
+engine's text and the kit's text, requires both to equal the expected text,
+and requires the bridge to have refused nothing. The helpers draw a frame
+around every key press and around every typed character:
+
+```text
+--- the test helper draws a frame around every key press (gpui-kit-1.0.0/src/test.rs:413) ---
+  413      fn press(&mut self, key: &str, cx: &mut App) {
+  414          let key = Keystroke::parse_with_os(key, cx.platform_info().os)
+  415              .unwrap_or_else(|error| panic!("invalid test keystroke: {error}"));
+  416          self.render_frame(cx);
+  417          press_key(self, key, cx);
+  418          self.render_frame(cx);
+  419      }
+  420      fn input(&mut self, text: &str, cx: &mut App) {
+  421          input_text(self, text, None, cx);
+  422      }
+
+--- the test helper draws a frame before the text and after each character (gpui-kit-1.0.0/src/test.rs:556) ---
+  556  fn input_text(window: &mut Window, text: &str, scope: Option<&[ElementId]>, cx: &mut App) {
+  557      window.render_frame(cx);
+  558      for character in text.chars() {
+  559          if let Some(scope) = scope {
+  560              require_scope_focus(window, scope);
+  561          }
+  562          type_character(window, character, cx)
+  563              .expect("a Unicode character is a valid GPUI keystroke");
+  564      }
+  565  }
+  566
+  567  /// Dispatches one character as a keystroke carrying it as text, then completes a frame.
+  568  pub(crate) fn type_character(
+  569      window: &mut Window,
+  570      character: char,
+  571      cx: &mut App,
+  572  ) -> Result<(), crate::InvalidKeystrokeError> {
+  573      let text = character.to_string();
+  574      let mut key = Keystroke::parse_with_os(&text, cx.platform_info().os)?;
+  575      key.key_char = Some(text);
+  576      window.dispatch_keystroke(key, cx);
+  577      window.render_frame(cx);
+  578      Ok(())
+  579  }
+```
+
+**RED.** The first test run on the new manifest stopped at the scratch
+crate, whose library declared a module whose file did not exist yet. The
+RED and unit logs were taken before `g4-test.sh` existed, so they carry no
+command line and are quoted by line number. From `evidence/g4-red.log`,
+lines 1 to 3 and 259 to 272:
+
+```text
+    Updating crates.io index
+    Updating git repository `https://github.com/tree-sitter-grammars/tree-sitter-markdown`
+     Locking 67 packages to highest Rust 1.100.0 compatible versions
+... (the packages being added and compiled, log lines 4 to 258)
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+error[E0583]: file not found for module `editor_bridge`
+ --> src/lib.rs:5:1
+  |
+5 | pub mod editor_bridge;
+  | ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: to create the module `editor_bridge`, create file "src/editor_bridge.rs" or "src/editor_bridge/mod.rs"
+  = note: if there is a `mod editor_bridge` elsewhere in the crate already, import it with `use crate::...` instead
+
+For more information about this error, try `rustc --explain E0583`.
+error: could not compile `itala-gpui-spike` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+exit=101 elapsed=39s
+```
+
+With the file in place and six unit tests written against an unimplemented
+function, the second RED. From `evidence/g4-unit-red.log`, lines 20 to 33
+and 62 to 72:
+
+```text
+running 6 tests
+test editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span ... FAILED
+test editor_bridge::tests::a_deleted_multibyte_char_covers_all_its_chars ... FAILED
+test editor_bridge::tests::two_edits_in_application_order_fold_into_one_ordered_delta ... FAILED
+test editor_bridge::tests::edits_that_do_not_reproduce_the_kit_text_are_refused ... FAILED
+test editor_bridge::tests::an_event_without_edits_is_refused ... FAILED
+test editor_bridge::tests::an_offset_inside_a_multibyte_char_is_refused ... FAILED
+
+failures:
+
+---- editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span stdout ----
+
+thread 'editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span' (288254) panicked at src/editor_bridge.rs:110:5:
+not yet implemented: G4 slice 1
+... (the other five failures, each with the same message, log lines 34 to 59)
+failures:
+    editor_bridge::tests::a_deleted_multibyte_char_covers_all_its_chars
+    editor_bridge::tests::an_event_without_edits_is_refused
+    editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span
+    editor_bridge::tests::an_offset_inside_a_multibyte_char_is_refused
+    editor_bridge::tests::edits_that_do_not_reproduce_the_kit_text_are_refused
+    editor_bridge::tests::two_edits_in_application_order_fold_into_one_ordered_delta
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+```
+
+**GREEN, the unit tests.** With `delta_from_kit_edits` implemented. From
+`evidence/g4-unit-green.log`, lines 14 to 22:
+
+```text
+running 6 tests
+test editor_bridge::tests::a_deleted_multibyte_char_covers_all_its_chars ... ok
+test editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span ... ok
+test editor_bridge::tests::an_offset_inside_a_multibyte_char_is_refused ... ok
+test editor_bridge::tests::edits_that_do_not_reproduce_the_kit_text_are_refused ... ok
+test editor_bridge::tests::two_edits_in_application_order_fold_into_one_ordered_delta ... ok
+test editor_bridge::tests::an_event_without_edits_is_refused ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+The six cases, on kit events built by hand:
+
+- an insertion after a four-byte character becomes the char span `2..2`:
+  in "a🦀b", byte 5, giving "a🦀字b";
+- a deleted four-byte character covers both of its chars: span `1..2`;
+- two edits in application order fold into one delta with ascending spans,
+  `0..0` and `3..3`;
+- edits that do not reproduce the kit's text are refused;
+- an offset inside a multi-byte character is refused;
+- an event without edits is refused.
+
+The first green run failed the third of them with `DoesNotReproduce`
+(`evidence/g4-unit-green-1.log`, lines 24 to 34): my test data took "ab\n"
+for 4 bytes, and it has 3. The data was corrected; the function was right.
+
+**GREEN, the whole suite.** The final run went through a script that starts
+cargo with `env -i`, passes it `HOME`, `PATH` and `LANG`, and records what
+it passed. From `evidence/g4-test.log`:
+
+```text
+$ cd $SPIKE && ./evidence/g4-test.sh g4-test
+date: 2026-12-16T22:15:04+08:00
+toolchain: rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo: cargo 1.100.0 (3acc79c0c 2026-11-05)
+environment given to cargo and the test binaries:
+  HOME=~
+... (the PATH, which names the agent harness's own directories, log line 6)
+  LANG=en_US.UTF-8
+command: cargo +1.100.0 test --manifest-path Cargo.toml
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (target/debug/build/itala-gpui-spike/178abfcc9025bb7e/out/itala_gpui_spike-178abfcc9025bb7e)
+
+running 6 tests
+test editor_bridge::tests::an_event_without_edits_is_refused ... ok
+test editor_bridge::tests::edits_that_do_not_reproduce_the_kit_text_are_refused ... ok
+test editor_bridge::tests::a_deleted_multibyte_char_covers_all_its_chars ... ok
+test editor_bridge::tests::two_edits_in_application_order_fold_into_one_ordered_delta ... ok
+test editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span ... ok
+test editor_bridge::tests::an_offset_inside_a_multibyte_char_is_refused ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+... (the binary of src/main.rs, which holds no test, log lines 21 to 27)
+     Running tests/drawn_frames.rs (target/debug/build/itala-gpui-spike/d0cd930fae4b9fca/out/drawn_frames-d0cd930fae4b9fca)
+
+running 1 test
+test every_drawn_frame_renders_every_view_on_the_test_platform ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/editor_contract.rs (target/debug/build/itala-gpui-spike/cb961b3befd6414f/out/editor_contract-cb961b3befd6414f)
+
+running 18 tests
+test a_surface_without_a_document_refuses_deltas ... ok
+test a_programmatic_delta_reaches_the_kit_in_the_next_drawn_frame ... ok
+test focus_takes_keyboard_focus_for_the_kit_editor ... ok
+test reopening_replaces_the_document_and_the_kit_history ... ok
+test an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded ... ok
+test an_undoable_sync_leaves_the_programmatic_delta_undoable ... ok
+test a_programmatic_delta_reaches_the_kit_without_an_echo ... ok
+test an_undo_reaches_the_engine_as_an_ordinary_delta ... ok
+test typing_through_the_kit_editor_reaches_the_engine ... ok
+test a_programmatic_delta_leaves_the_kit_caret_at_the_start ... ok
+test backspace_over_multibyte_characters_keeps_the_mirror ... ok
+test replacing_a_multibyte_selection_reaches_the_engine_as_one_edit ... ok
+test a_rejected_programmatic_delta_leaves_the_kit_unchanged ... ok
+test several_carets_type_one_batch_that_the_engine_applies_as_one_delta ... ok
+test an_undoable_sync_emits_one_kit_change_that_the_bridge_does_not_forward ... ok
+test typing_after_a_multibyte_character_uses_char_offsets_in_the_engine ... ok
+test a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone ... ok
+test undo_and_redo_through_the_kit_keep_engine_and_kit_text_equal ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+... (one empty line, log line 58)
+   Doc-tests itala_gpui_spike
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0 elapsed=1s
+```
+
+`cargo fmt --check` on the crate prints nothing and exits 0
+(`evidence/g4-fmt.log`).
+
+The 18 window tests, by what they show:
+
+- **Typing reaches the engine.**
+  `typing_through_the_kit_editor_reaches_the_engine`: "hello" typed into an
+  empty editor is 5 edit events and 5 forwarded edits, and the engine's
+  revision is 5.
+- **Offsets are chars in the engine.**
+  `typing_after_a_multibyte_character_uses_char_offsets_in_the_engine`: in
+  "a🦀b", one `left` and then "字" give the span `2..2`, where the kit
+  reported byte 5.
+  `replacing_a_multibyte_selection_reaches_the_engine_as_one_edit`: `home`,
+  `shift-end` and then "中" are one edit with the span `0..3`.
+  `backspace_over_multibyte_characters_keeps_the_mirror`: three backspaces
+  from the end of "é中🦀" give "é中", "é" and "".
+- **Several carets are one delta.**
+  `several_carets_type_one_batch_that_the_engine_applies_as_one_delta`: with
+  a caret on each line of "ab\ncd", one "X" is one event and one delta with
+  the spans `0..0` and `3..3`, giving "Xab\nXcd".
+- **Undo and redo keep the mirror.**
+  `undo_and_redo_through_the_kit_keep_engine_and_kit_text_equal`: "ab" and
+  "cd" typed as two groups; two undos give "ab" then "", a third leaves "",
+  two redos give "ab" then "abcd", and a third leaves it.
+  `an_undo_reaches_the_engine_as_an_ordinary_delta`: an undo is one more
+  forwarded event, the revision moves by one, and the delta replaces the
+  chars `2..4` with nothing.
+- **A programmatic delta reaches the kit.**
+  `a_programmatic_delta_reaches_the_kit_without_an_echo`: appending "!" to
+  "ab" gives "ab!" on both sides, the revision moves by one, and there is
+  neither a kit change nor a forwarded event.
+  `a_programmatic_delta_leaves_the_kit_caret_at_the_start`: the kit's caret
+  is at byte 2 before that write and at byte 0 after.
+  `a_programmatic_delta_reaches_the_kit_in_the_next_drawn_frame`: the write
+  lands in the next frame drawn, and `kit_syncs` counts it.
+- **Refusals leave the kit alone.**
+  `a_rejected_programmatic_delta_leaves_the_kit_unchanged`: a delta applied
+  a second time is refused by the engine with `EditorError::Engine`, and
+  both texts stay "one!?".
+  `a_surface_without_a_document_refuses_deltas`:
+  `EditorError::NoDocumentOpen`.
+- **A lost edit is recorded.**
+  `an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded`:
+  a delta is applied, the kit is edited before any frame, then a frame is
+  drawn. Both texts are then "ab!", the engine's; `rejected` is 1, and the
+  reason ends with "before the frame that shows the last programmatic
+  delta".
+- **The two writes differ.**
+  `a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone`:
+  after a silent write of "ab!" and a typed "c", two undos give "ab!" and
+  "ab!": the "ab" typed before the write can no longer be undone.
+  `an_undoable_sync_leaves_the_programmatic_delta_undoable`: with
+  `Undoable`, two undos give "ab" then "", and two redos give "ab" then
+  "ab!". `an_undoable_sync_emits_one_kit_change_that_the_bridge_does_not_forward`:
+  the kit reports one change, the bridge forwards nothing, and it counts
+  one echo.
+- **Reopening starts over.**
+  `reopening_replaces_the_document_and_the_kit_history`: after a silent
+  write of "one!" and a reopen on "two", an undo leaves "two".
+- **Focus.** `focus_takes_keyboard_focus_for_the_kit_editor`: after
+  `focus()` and a frame, the kit editor's focus handle is focused.
+
+**What the runs corrected.** Four expectations of mine were wrong. The
+tests now state what the kit does, and each log is kept.
+
+**The caret after a silent write.** I expected it to stay at the end. The
+kit puts it at the start of a multi-line input, as its documentation says,
+so the typed "c" went in front (`evidence/g4-green-3.log`, lines 44 to 50):
+
+```text
+---- a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone stdout ----
+
+thread 'a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone' (289900) panicked at tests/editor_contract.rs:248:9:
+assertion `left == right` failed: engine text
+  left: "cab!"
+ right: "ab!c"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+```
+
+**One event per typed character.** I expected `window.input("中文")` to be
+one change. Each character is one event, so the delta at hand was the
+second character's, not one edit over the whole selection (lines 59 to 64
+of the same log). The test types one character:
+
+```text
+---- replacing_a_multibyte_selection_reaches_the_engine_as_one_edit stdout ----
+
+thread 'replacing_a_multibyte_selection_reaches_the_engine_as_one_edit' (289909) panicked at tests/editor_contract.rs:298:5:
+assertion `left == right` failed
+  left: Span { start: 1, end: 1 }
+ right: Span { start: 0, end: 3 }
+```
+
+**The frame before the first character, and the refusal.** I expected to
+type through `window.input` between a programmatic delta and its frame.
+The helper draws a frame before the first character, so the delta was
+shown first and the engine read "xab!" where I expected "ab!" (lines 52 to
+57 of the same log). I then expected no refusal, where the bridge had
+refused exactly the edit the test is about (`evidence/g4-green-4.log`,
+lines 44 to 50). The test now inserts through the kit state's own method,
+and asserts one refusal:
+
+```text
+---- an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded stdout ----
+
+thread 'an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded' (289902) panicked at tests/editor_contract.rs:248:9:
+assertion `left == right` failed: engine text
+  left: "xab!"
+ right: "ab!"
+```
+
+And the refusal, from `evidence/g4-green-4.log`:
+
+```text
+---- an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded stdout ----
+
+thread 'an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded' (290407) panicked at tests/editor_contract.rs:250:9:
+assertion `left == right` failed: the bridge refused an edit: Some("the kit edited before the frame that shows the last programmatic delta")
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+```
+
+**A frame drawn without a refresh.** I expected it to leave the surface
+out, so that a programmatic delta would stay invisible until the host
+marked the surface changed. The kit's text was "ab!" where I expected "ab"
+(`evidence/g4-frame-1.log`, lines 14 to 23):
+
+```text
+test a_programmatic_delta_reaches_the_kit_only_after_the_surface_is_marked_changed ... FAILED
+
+failures:
+
+---- a_programmatic_delta_reaches_the_kit_only_after_the_surface_is_marked_changed stdout ----
+
+thread 'a_programmatic_delta_reaches_the_kit_only_after_the_surface_is_marked_changed' (297979) panicked at tests/editor_contract.rs:654:5:
+assertion `left == right` failed
+  left: "ab!"
+ right: "ab"
+```
+
+**What a frame contains on the test platform.** GPUI keeps a view's last
+frame when nothing marked the view changed and the window is not
+refreshing:
+
+```text
+--- a view keeps its last frame unless it was marked changed or the window is refreshing (gpui-0.3.0/src/view.rs:544) ---
+  544                  if let Some(mut element_state) = element_state
+  545                      && element_state.cache_key.bounds == bounds
+  546                      && element_state.cache_key.content_mask == content_mask
+  547                      && element_state.cache_key.text_style == text_style
+  548                      && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+  549                      && !window.dirty_views.contains(&entity_id)
+  550                      && !window.refreshing
+  551                  {
+  552                      let prepaint_start = window.prepaint_index();
+  553                      window.reuse_prepaint(element_state.prepaint_range.clone());
+  554                      cx.entities
+  555                          .extend_accessed(element_state.accessed_entities.iter().copied());
+  556                      let prepaint_end = window.prepaint_index();
+  557                      element_state.prepaint_range = prepaint_start..prepaint_end;
+  558
+  559                      return (None, element_state);
+  560                  }
+```
+
+A view is marked changed through `notify`. Updating an entity is not a
+notify; `write` is the update that notifies:
+
+```text
+--- a context's notify reaches the app (gpui-0.3.0/src/app/context.rs:215) ---
+  215      /// Tell GPUI that this entity has changed and observers of it should be notified.
+  216      pub fn notify(&mut self) {
+  217          self.app.notify(self.entity_state.entity_id);
+  218      }
+
+--- updating an entity leases it and puts it back; nothing marks it changed (gpui-0.3.0/src/app.rs:3604) ---
+ 3604      #[inline(never)]
+ 3605      fn update_entity_erased(
+ 3606          &mut self,
+ 3607          handle: &AnyEntity,
+ 3608          entity_type: &str,
+ 3609          update: &mut dyn FnMut(&mut dyn Any, &mut App),
+ 3610      ) {
+ 3611          self.update(|cx| {
+ 3612              let mut lease = cx.entities.lease_erased(handle, entity_type);
+ 3613              update(lease.entity.as_deref_mut().unwrap(), cx);
+ 3614              cx.entities.end_lease_erased(handle.entity_id, lease);
+ 3615          });
+ 3616      }
+
+--- end_lease_erased puts the entity back (gpui-0.3.0/src/app/entity_map.rs:304) ---
+  304      #[inline(never)]
+  305      fn end_lease_inner(&mut self, entity_id: EntityId, entity: Box<dyn Any>) {
+  306          self.entities.insert(entity_id, entity);
+  307      }
+
+--- write, the update that does notify (gpui-0.3.0/src/app/entity_map.rs:592) ---
+  592      /// Updates the entity referenced by this handle with the given function.
+  593      #[track_caller]
+  594      pub fn write<C: AppContext>(&self, cx: &mut C, value: T) {
+  595          self.update(cx, |entity, cx| {
+  596              *entity = value;
+  597              cx.notify();
+  598          })
+  599      }
+```
+
+That is the prediction behind the fourth correction above. The platform
+answered otherwise. `tests/drawn_frames.rs` opens a window with nothing from the kit
+in it, whose root view holds a nested view. It draws four frames with
+nothing changed in between, and both views render in every frame. The test
+is kept as a statement of the fact, and its module doc draws the
+consequences: no test on this platform can show a frame that leaves a view
+out, and the cost of a frame is not measurable here.
+
+For G4 this means two things:
+
+- The staged write always lands on this platform. So the 18 tests cannot
+  tell whether a programmatic delta would reach the kit in a real window
+  unless the host marks the surface changed, and `apply_delta` cannot mark
+  it, because it gets no context. That is listed under
+  [Not verified here](#not-verified-here).
+- G8 has to measure frames in a real window.
+
+### G4.3 The undo mechanism
+
+**The surface's undo stack is the kit's own history, and undo and redo
+reach the engine as ordinary deltas.**
+
+The kit's editor state is the shared input state, and it keeps its history
+in an `UndoManager`. Undo and redo are two key bindings of that state:
+
+```text
+--- the editor state is the shared input state with editor mode (gpui-base-1.0.0/src/input/editor/mod.rs:105) ---
+  105  pub type EditorState = InputBaseState<EditorMode>;
+
+--- key bindings for undo and redo (gpui-base-1.0.0/src/input/base/state.rs:322) ---
+  322          KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
+  323          #[cfg(target_os = "macos")]
+  324          KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
+
+--- key bindings for undo and redo, non-macOS (gpui-base-1.0.0/src/input/base/state.rs:342) ---
+  342          KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
+  343          #[cfg(not(target_os = "macos"))]
+  344          KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
+
+--- the undo manager field (gpui-base-1.0.0/src/input/base/state.rs:466) ---
+  466      pub(super) undo_manager: UndoManager,
+
+```
+
+The field and every method are `pub(super)`: private to gpui-base's input
+module. No line of the `src` directories of gpui-component 1.0.0 and
+gpui-kit 1.0.0 names the manager or asks whether it has anything to undo,
+and exactly one public function of the input module has undo, redo or
+history in its name:
+
+```text
+--- every method of the undo manager (gpui-base-1.0.0/src/input/base/undo_manager.rs) ---
+   83      pub(super) fn new() -> Self {
+   98      pub(super) fn set_group_interval(&mut self, interval: Duration) {
+  104      pub(super) fn take_pending_intent(&mut self) -> Option<EditIntent> {
+  109      pub(super) fn set_pending_intent(&mut self, intent: EditIntent) {
+  113      pub(super) fn record_transaction(&mut self, change: Change, intent: EditIntent) -> bool {
+  133      pub(super) fn begin_transaction(&mut self) {
+  143      pub(super) fn begin_transaction_with(&mut self, intent: EditIntent) {
+  157      pub(super) fn commit_transaction(&mut self) {
+  262      pub(super) fn record_selections(
+  274      pub(super) fn record_auto_closed_pairs(
+  290      pub(super) fn record_auto_closed_pairs_after(&mut self, after: AutoClosedPairs) {
+  318      pub(super) fn has_open_transaction(&self) -> bool {
+  322      pub(super) fn break_transaction_coalescing(&mut self) {
+  340      pub(super) fn is_ignoring(&self) -> bool {
+  345      pub(super) fn set_enabled(&mut self, enabled: bool) {
+  352      pub(super) fn set_ignoring(&mut self, ignoring: bool) {
+  359      pub(super) fn clear(&mut self) {
+  369      pub(super) fn undo(&mut self) -> Option<Replay> {
+  383      pub(super) fn redo(&mut self) -> Option<Replay> {
+  398      pub(super) fn has_undos(&self) -> bool {
+  403      pub(super) fn undo_count(&self) -> usize {
+
+--- lines of gpui-component 1.0.0 and gpui-kit 1.0.0 outside tests that name the undo manager ---
+(end of list)
+
+--- public functions of gpui-base 1.0.0's input module whose name names undo, redo or history ---
+gpui-base-1.0.0/src/input/base/state.rs:1208:    pub fn undo_group_interval(mut self, interval: Duration) -> Self {
+(end of list)
+
+--- the undo group interval, the one public function of them (gpui-base-1.0.0/src/input/base/state.rs:1204) ---
+ 1204      /// Set the maximum pause between compatible edits that can share an undo step.
+ 1205      ///
+ 1206      /// By default, compatible edits coalesce regardless of elapsed time. Explicit
+ 1207      /// boundaries and atomic edits still start separate undo steps.
+ 1208      pub fn undo_group_interval(mut self, interval: Duration) -> Self {
+ 1209          self.undo_manager.set_group_interval(interval);
+ 1210          self
+ 1211      }
+
+--- callers of undo_group_interval in gpui-component 1.0.0 and gpui-kit 1.0.0 ---
+(end of list)
+```
+
+So the bridge cannot reach the manager or read the history.
+
+The crate root of gpui-base exports two more types whose name has history
+in it, `UndoHistory` and `History`. Neither is the editor's: the manager
+uses neither, `UndoHistory` is named by nothing but the two export lines,
+and `History` is a back and forward trail, which the navigation stack of
+gpui-base holds:
+
+```text
+--- lines naming UndoHistory in gpui-base 1.0.0, gpui-component 1.0.0 and gpui-kit 1.0.0, outside its own file ---
+gpui-base-1.0.0/src/lib.rs:246:pub use undo_history::UndoHistory;
+gpui-component-1.0.0/src/history.rs:1:pub use gpui_base::{History, UndoHistory};
+(end of list)
+
+--- lines that name gpui-base's History as a type, in the three crates, outside its own file ---
+gpui-base-1.0.0/src/nav_stack.rs:87:    history: History<NavEntry>,
+(end of list)
+
+--- the generic undo container gpui-base exports at its root (gpui-base-1.0.0/src/undo_history.rs:1) ---
+    1  use std::time::Duration;
+    2  use web_time::Instant;
+    3
+    4  /// A history of grouped undo transactions.
+    5  #[derive(Debug)]
+    6  pub struct UndoHistory<T> {
+    7      undos: Vec<Vec<T>>,
+    8      redos: Vec<Vec<T>>,
+    9      last_changed_at: Option<Instant>,
+   10      max_undos: usize,
+   11      group_interval: Option<Duration>,
+   12      grouping: bool,
+   13      ignoring: bool,
+   14  }
+
+--- the back and forward trail gpui-base exports at its root (gpui-base-1.0.0/src/history.rs:1) ---
+    1  /// A browser-style linear trail with a current entry.
+    2  ///
+    3  /// Entries before the current one can be revisited with [`back`](Self::back),
+    4  /// and entries left behind by going back can be restored with
+    5  /// [`forward`](Self::forward). Pushing after going back starts a new branch
+    6  /// and drops the forward entries.
+    7  #[derive(Debug)]
+    8  pub struct History<T> {
+    9      entries: Vec<T>,
+   10      forward_entries: Vec<T>,
+   11      max_entries: usize,
+   12  }
+```
+
+The handlers of the two bindings take a replay from the manager and apply
+it:
+
+```text
+--- the undo and redo handlers (gpui-base-1.0.0/src/input/base/state.rs:3898) ---
+ 3898      pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+ 3899          self.replay_history(true, window, cx);
+ 3900      }
+ 3901
+ 3902      pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+ 3903          self.replay_history(false, window, cx);
+ 3904      }
+ 3905
+ 3906      fn replay_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+ 3907          if !self.is_editable() {
+ 3908              cx.propagate();
+ 3909              return;
+ 3910          }
+ 3911          let replay = if undo {
+ 3912              self.undo_manager.undo()
+ 3913          } else {
+ 3914              self.undo_manager.redo()
+ 3915          };
+ 3916          let Some(replay) = replay else {
+ 3917              // Nothing to replay: let an enclosing view handle the action.
+ 3918              cx.propagate();
+ 3919              return;
+ 3920          };
+
+```
+
+The replay records one edit with the whole text after it, and ends with
+one change event:
+
+```text
+--- the multi-line replay records one edit for all it replayed (gpui-base-1.0.0/src/input/base/state.rs:4110) ---
+ 4110              let edit = super::mode::replacement_input_edit(&old_text, &self.text, &range, new_text);
+ 4111              if emit_events {
+ 4112                  self.last_input_edits.push((edit, self.text.clone()));
+ 4113              }
+
+--- the multi-line replay ends with one change event (gpui-base-1.0.0/src/input/base/state.rs:4167) ---
+ 4167          self.undo_manager.set_ignoring(false);
+ 4168          self.replaying_history = false;
+ 4169          self.update_preferred_column();
+ 4170          self.dismiss_touch_selection(cx);
+ 4171          self.mode.update_auto_grow(&self.display_map);
+ 4172          if emit_events {
+ 4173              self.emit_change(cx);
+ 4174          }
+ 4175          cx.notify();
+
+```
+
+Nothing in the event says that it was an undo. To the bridge it is a
+replacement, exactly like typing: the delta's base is the engine's current
+revision, and the delta goes through `DocHandle::apply` like every other
+one.
+
+This is the part that the engine's contract gives to
+`itala_note::model::History`: the surface keeps the history, the inverse
+comes from it, and the delta that undoes is applied through the engine with
+its current revision as the base. The kit's manager plays that part.
+`History` itself has no part in the bridge. A second history beside the
+kit's would be two undo stacks over one document, which the `ui-edit` spec
+rules out, and the kit's could not be kept in step with it in any case,
+because nothing outside the kit's input module can read it.
+
+The history has a switch, and it follows one flag. The manager is enabled
+exactly when the input is editable, and disabling it discards both stacks.
+The two public methods that turn the flag, `set_disabled` and
+`set_readonly`, are documented to clear the undo and redo history:
+
+```text
+--- the history's own switch: disabling it discards both stacks (gpui-base-1.0.0/src/input/base/undo_manager.rs:340) ---
+  340      pub(super) fn is_ignoring(&self) -> bool {
+  341          self.ignoring || !self.enabled
+  342      }
+  343
+  344      /// Disabling history discards both stacks and any open transaction.
+  345      pub(super) fn set_enabled(&mut self, enabled: bool) {
+  346          self.enabled = enabled;
+  347          if !enabled {
+  348              self.clear();
+  349          }
+
+--- set_disabled, public; its document says it clears the history (gpui-base-1.0.0/src/input/base/state.rs:1568) ---
+ 1568      /// Set disabled mode. Disabling the input clears its undo and redo history.
+ 1569      pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+ 1570          if self.disabled == disabled {
+ 1571              return;
+ 1572          }
+ 1573
+ 1574          self.disabled = disabled;
+ 1575          self.undo_manager.set_enabled(self.is_editable());
+ 1576          if disabled {
+ 1577              M::hide_context_menu(self, cx);
+ 1578              M::clear_inline_completion(self, cx);
+ 1579          }
+ 1580          cx.notify();
+ 1581      }
+
+--- set_readonly, public; its document says it clears the history, and a read-only input rejects every change the user makes (gpui-base-1.0.0/src/input/base/state.rs:1597) ---
+ 1597      /// Set read-only mode. Making the input read-only clears its undo and redo history.
+ 1598      pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
+ 1599          if self.readonly == readonly {
+ 1600              return;
+ 1601          }
+ 1602
+ 1603          self.readonly = readonly;
+ 1604          self.undo_manager.set_enabled(self.is_editable());
+ 1605          if readonly {
+ 1606              M::hide_context_menu(self, cx);
+ 1607              M::clear_inline_completion(self, cx);
+ 1608              self.search_session.replace_mode = false;
+ 1609          }
+ 1610          cx.notify();
+ 1611      }
+```
+
+So the history cannot be off while the user can type in the kit editor.
+Both modes only reject the changes made by the user. A programmatic write
+still goes through, with the history off for it:
+
+```text
+--- programmatic writes are allowed in both modes; the history keeps the editability (gpui-base-1.0.0/src/input/base/state.rs:1460) ---
+ 1460      /// Perform `f` with the user-facing edit restrictions lifted.
+ 1461      ///
+ 1462      /// The `disabled` and `readonly` modes only reject the changes made by the
+ 1463      /// user, the programmatic APIs must always be able to update the text.
+ 1464      /// The undo manager continues to respect the original editability.
+ 1465      pub(super) fn with_edits_allowed(&mut self, f: impl FnOnce(&mut Self)) {
+ 1466          let (was_disabled, was_readonly) = (self.disabled, self.readonly);
+ 1467          (self.disabled, self.readonly) = (false, false);
+ 1468          f(self);
+ 1469          (self.disabled, self.readonly) = (was_disabled, was_readonly);
+ 1470      }
+```
+
+The lever that leaves typing on is the longest pause that may separate
+edits which still share an undo step. Neither kit crate sets it, so the
+default holds: compatible edits share a step regardless of time, and in the
+tests a caret move ended a group.
+
+So the answer to the spec's open question is: the kit `Editor`'s own undo
+history can be switched off only by making the input read-only or disabled,
+which also stops the user's typing, so a `History`-driven undo would need an
+editor the user cannot type into; and it cannot be kept in lockstep with
+`itala_note::model::History`, because nothing outside the kit's input module
+can read it. What the tests prove is the spec's fallback (a): the kit's own
+undo is the source of truth for undo, forwarded as ordinary deltas. Undo and
+redo were exercised only through their key bindings.
+
+### G4.4 Costs the bridge carries
+
+Each item names its evidence: a test of
+[G4.2](#g42-the-tests-and-what-came-out), or a line of kit source quoted
+above.
+
+1. **A silent write clears the kit's history and moves the caret.**
+   `set_value` ends with `reset_selection()` and `undo_manager.clear()`
+   (gpui-base 1.0.0, `base/state.rs`, lines 1429 and 1433). The tests
+   `a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone`
+   and `a_programmatic_delta_leaves_the_kit_caret_at_the_start` show both
+   effects. So with `Silent`, every programmatic delta, for example one
+   from a sync, costs the user everything typed before it that could still
+   be undone, and the caret.
+2. **An undoable write is one whole-document undo step, and the kit
+   reports it as a change.** `replace_all` records the replacement in the
+   undo stack, by its documentation, and emits one change
+   (`an_undoable_sync_leaves_the_programmatic_delta_undoable`,
+   `an_undoable_sync_emits_one_kit_change_that_the_bridge_does_not_forward`).
+   The bridge recognises its own write only because the event's text equals
+   the engine's. The same documentation says the selection is cleared to
+   `0..0` for a multi-line input; no test observed the caret after an
+   undoable write. The write is the whole document because `replace_all` is
+   the only undoable write a host can call that is not bound to the caret;
+   the list of writes is quoted in [G4.1](#g41-what-was-built). What the
+   caret method `replace` would give for a single-edit delta was not tried.
+3. **A kit edit that lands between a programmatic delta and its frame is
+   lost.** The kit then edited text the engine had already left. The bridge
+   refuses the event, counts it, keeps the engine's text, and the next
+   frame rewrites the kit from the engine
+   (`an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded`).
+   The bridge makes no attempt to transform the edit onto the new text.
+4. **The write into the kit waits for the surface's `render`.** The kit's
+   methods need a window and a context, and `apply_delta` gets neither. So
+   the outcome of the write is not in `apply_delta`'s result, and whether a
+   frame is drawn after `apply_delta` is the host's doing: the method
+   cannot mark its own view changed, because updating an entity does not
+   notify. On the test platform every drawn frame renders every view, so
+   the tests cannot show what happens otherwise.
+5. **Decorations are not rebased.** The trait asks the surface to keep its
+   `DecorationSet` addressed to the new content, so that overlays survive
+   an edit. After a kit edit the bridge does not touch the set. After a
+   programmatic delta, and after `open`, it replaces the set with an empty
+   one addressed to the new length. Nothing is visibly wrong while the set
+   is empty, but the decoration part of the contract is not proven.
+6. **Every kit event costs time in proportion to the size of the
+   document.** The echo guard copies the engine's whole text
+   (`DocHandle::text`) and walks the kit's rope to a string. The conversion
+   walks the rope once more per edit, counts the chars before each offset,
+   applies each single-edit delta to a string, and compares the result with
+   the kit's text. The texts in G4 are tiny; G8 measures this.
+7. **`test-support` is a dev-dependency that adds to the lock.** See
+   [G4.5](#g45-the-dependency-tree-after-the-engine-link).
+
+### G4.5 The dependency tree after the engine link
+
+Linking the engine changed the scratch lock, so the dependency findings of
+G2 were checked again on the lock as SP-4 leaves it, with the workspace's
+`deny.toml` still an unchanged copy (sha256
+`6afcf309387145fd32a80e749de2f7c96507c91de4c819584ad9f034909aeeba`). From
+`evidence/g4-deny-check.log`:
+
+```text
+$ cd $SPIKE && cargo +1.100.0 deny check    # deny.toml copied unchanged from the workspace; lock now includes the engine link and test-support
+... (the eight blocks and the 49 duplicate groups, log lines 2 to 5828)
+advisories FAILED, bans ok, licenses FAILED, sources ok
+exit=5
+```
+
+The eight blocks are those of [G2.2](#g22-kit-only-tree), unchanged. The
+script that compares them block by block found no difference, and none of
+the five errors that G2's union run traced to the workspace lock appears:
+this lock was resolved afresh, not seeded from the workspace lock, and
+holds `serde_json` 1.0.157, `url` 2.5.9 and `pin-project-lite` 0.2.19. From
+`evidence/g4-deny-compare.txt`, lines 1 to 2 and 11 to 17:
+
+```text
+$ python3 -I evidence/g2-parse-deny.py evidence/g4-deny-check.log itala-gpui-spike > evidence/g4-deny-summary.txt
+--- SP-4 run: every block that is not a duplicate-version group ---
+... (the eight blocks, log lines 3 to 10, the ones listed in G2.2)
+
+--- the same blocks in G2's kit-only run, and in the SP-4 run: differences ---
+(none: the same eight blocks)
+
+--- duplicate-version groups: G2 kit-only, then SP-4 ---
+G2 kit-only: 43
+SP-4:        49
+```
+
+The lock grew from 804 to 870 packages. Two scripts split the growth
+between its two causes; the second reads the first one's output:
+
+```text
+$ cd $SPIKE && cargo +1.100.0 metadata --format-version 1 --locked --offline | python3 -I evidence/g4-reach.py
+packages in the lock: 870
+reachable only through itala-note: 14
+   blake3 1.8.9
+   camino 1.2.6
+   constant_time_eq 0.6.2
+   granit-parser 0.0.2
+   itala-kernel 0.1.0
+   itala-note 0.1.0
+   ropey 1.6.1
+   serde-saphyr 0.0.26
+   streaming-iterator 0.1.9
+   tokio-stream 0.1.19
+   tree-sitter 0.27.3
+   tree-sitter-language 0.1.9
+   tree-sitter-md 0.5.4
+   ulid 1.2.1
+$ cd $SPIKE && python3 -I evidence/g4-lock-growth.py .
+packages in the G1 scratch lock (evidence/g1-bracket/1.100.0/Cargo.lock): 804
+packages in the scratch lock after SP-4 (Cargo.lock): 870
+added: 67   removed: 1
+added, reachable only through itala-note: 14
+added with the other manifest change since G1, the dev-dependency gpui-kit with feature test-support: 53
+    alloca 0.4.0
+    anes 0.1.6
+    anstream 1.0.1
+    anstyle-parse 1.0.1
+    anstyle-query 1.1.6
+    anstyle-wincon 3.0.12
+    atomic 0.5.3
+    borsh 1.9.0
+    borsh-derive 1.9.0
+    c-enum 0.2.3
+    cast 0.3.0
+    ciborium 0.2.2
+    ciborium-io 0.2.2
+    ciborium-ll 0.2.2
+    clap 4.6.10
+    clap_builder 4.6.10
+    clap_lex 1.1.2
+    colorchoice 1.0.6
+    convert_case 0.11.0
+    criterion 0.8.2
+    criterion-plot 0.8.2
+    crossbeam-queue 0.3.14
+    env_filter 2.1.0
+    env_logger 0.11.13
+    fixedbitset 0.5.9
+    futures-concurrency 7.7.1
+    gpui_bench_metrics 0.3.0
+    is_terminal_polyfill 1.70.2
+    itertools 0.13.0
+    once_cell_polyfill 1.70.2
+    oorandom 11.1.5
+    page_size 0.6.0
+    perf-event-data 0.1.8
+    perf-event-open-sys2 5.0.6
+    perf-event2 0.7.4
+    plotters 0.3.7
+    plotters-backend 0.3.7
+    plotters-svg 0.3.7
+    pollster 0.2.5
+    postage 0.5.0
+    proptest 1.12.0
+    proptest-macro 0.6.0
+    quick-error 1.2.3
+    rand_xorshift 0.5.0
+    rusty-fork 0.3.1
+    smallvec 1.15.2
+    time-macros 0.2.32
+    tinytemplate 1.2.1
+    tokio-macros 2.7.2
+    unarray 0.1.4
+    unicode-xid 0.2.6
+    utf8parse 0.2.2
+    wait-timeout 0.2.1
+removed:
+    smallvec 1.16.6
+```
+
+So 53 of the 67 added packages come with the `test-support`
+dev-dependency, among them `proptest` and `criterion` (the list above is
+complete), and 14 with the engine. One package left: `smallvec` 1.16.6 made
+way for 1.15.2, because two crates that the engine needs cap `smallvec`
+below 1.16.0. From `evidence/g4-smallvec.txt`:
+
+```text
+--- smallvec in the two locks ---
+g1-bracket/1.100.0/Cargo.lock: "1.16.6"
+../Cargo.lock: "1.15.2"
+
+--- packages that depend on smallvec only in the SP-4 lock: their requirement ---
+futures-concurrency-7.7.1: version = "1.13"
+granit-parser-0.0.2: version = ">= 1.0.0, < 1.16.0"
+ropey-1.6.1: version = "1.0.0"
+serde-saphyr-0.0.26: version = ">= 1.0.0, < 1.16.0"
+(end of list)
+```
+
+Duplicate versions are a warning under the workspace's `deny.toml`, so
+`bans` stays ok. The groups went from 43 in G2's kit-only run to 49. The
+six new groups, and the three that gained a version:
+
+| Crate | Versions in the SP-4 listing | The new version comes through |
+|---|---|---|
+| `convert_case` | 0.10.0 and 0.11.0 | `proptest-macro` 0.6.0, with `test-support` |
+| `granit-parser` | 0.0.2 and 1.3.0 | `serde-saphyr` 0.0.26, through `itala-note` |
+| `pollster` | 0.2.5 and 0.4.0 | `postage` 0.5.0, with `test-support` |
+| `quick-error` | 1.2.3 and 2.0.1 | `rusty-fork` 0.3.1, with `test-support` |
+| `ropey` | 1.6.1 and 2.0.0-beta.1 | `itala-note` 0.1.0 |
+| `serde-saphyr` | 0.0.26 and 1.3.0 | `itala-note` 0.1.0 |
+| `rand` | 0.8.8, 0.9.5 and 0.10.5 | `proptest` 1.12.0 |
+| `rand_core` | 0.6.4, 0.9.5 and 0.10.1 | `chacha20` 0.10.2, which `proptest` 1.12.0 needs |
+| `toml_datetime` | 0.6.11, 1.1.3 and 0.7.5 | `toml` 0.9.12, which `itala-kernel` 0.1.0 needs |
+
+The versions of the last three rows, and `toml` 0.9.12, were entries of
+the G1 lock file already, where no package in the kit-only graph depended
+on them. That is why G2's run did not list them, and why they are not
+among the 67 added packages. From `evidence/g4-orphan-versions.txt`, lines 1 to 13:
+
+```text
+--- the G1 scratch app, kit only (evidence/g1-bracket/1.100.0) ---
+$ cargo +1.100.0 tree --locked --offline --target all -e all -i rand@0.10.5
+warning: nothing to print.
+
+$ cargo +1.100.0 tree --locked --offline --target all -e all -i rand_core@0.10.1
+warning: nothing to print.
+
+$ cargo +1.100.0 tree --locked --offline --target all -e all -i toml@0.9.12+spec-1.1.0
+warning: nothing to print.
+
+$ cargo +1.100.0 tree --locked --offline --target all -e all -i toml_datetime@0.7.5+spec-1.1.0
+warning: nothing to print.
+
+```
+
+After SP-4 each has a dependent (lines 14 to 66 of the same file). Why the
+G1 lock holds entries that nothing depends on was not examined. In the
+listing, three further groups (`toml`, `serde_spanned`, `winnow`) changed
+only the dependent shown for a version.
+
+The scratch lock is not a subset of G2's union lock either:
+
+```text
+$ cd $SPIKE && python3 -I evidence/g4-lock-compare.py .
+packages in the scratch lock after SP-4 (Cargo.lock): 870
+packages in G2's union lock (evidence/g2-union/Cargo.lock): 850
+in both, same version: 727
+in both, different versions: 95
+only in the scratch lock: 48
+only in the union lock: 18
+
+names that differ in version, scratch version, union version:
+... (the 95 names, log lines 9 to 103)
+```
+
+The union lock was seeded from the workspace lock, which pins older
+versions than a fresh resolve picks
+([G2.3](#g23-union-with-the-workspace-crates)). What `ui-found` will lock
+is decided when the kit is added to the workspace.
+
+For D-8 and `ui-found`: G4 adds nothing to the eight blocks for which
+[G2.5](#g25-proposed-dispositions-for-d-8) proposes dispositions. If the
+real crate took a `test-support` dev-dependency, it would add about 53
+packages to a lock, fewer where the workspace lock already holds some of
+them.
+
+### G4.6 What this means for the adoption decision
+
+This is evidence for the owner's decision, not a recommendation.
+
+1. The kit `Editor` can be the first `EditorSurface`. The engine's contract
+   for typing, programmatic deltas, undo and redo is met by the spike's
+   bridge, on the test platform. The spec's fallbacks (b), a custom editor
+   on kit input primitives, and (c), ADR-0008's webview fallback, are not
+   needed for the contract.
+2. Undo follows fallback (a): the kit's own history is the source of
+   truth. The engine's contract names `History` as the surface's undo
+   stack. The bridge meets the substance of the contract, a stack that is
+   surface-local and never reaches the engine as history, with another
+   type.
+3. The go or no-go is the owner's. GO requires G1 to G4 and G7 green and no
+   unapproved dependency exception. G1 is red as specified, and the
+   dependency exceptions wait for D-8.
+4. Inputs for the `ui-edit` design, each from
+   [G4.4](#g44-costs-the-bridge-carries): which write a programmatic delta
+   uses, silent at the price of the user's undo history and the caret, or
+   undoable as a whole-document step; how the caret is put back; how a kit
+   edit is kept from landing between a programmatic delta and its frame, or
+   transformed instead of dropped; how the host makes the surface redraw
+   after `apply_delta`; how decorations are rebased across an edit.
+5. Candidates to raise with the kit's maintainers, not asked: a way to
+   control the undo manager from outside the input module; a public write
+   of given ranges as one undo step; a silent write of one range that keeps
+   the caret; a marker in `InputEditsEvent` that tells an undo or a redo from
+   typing.
+6. Not measured here: the cost per keystroke on a large note (G8), IME
+   composition through the bridge (G9), and any behaviour in a real
+   window.
+
+### G4.7 Scratch sources for G4
+
+The manifest's lines 1 to 9 are unchanged since
+[G3.7](#g37-scratch-sources-for-g3), and its lines 10 to 23 are in
+[G4.1](#g41-what-was-built). `src/main.rs` and `src/workbench.rs` are
+unchanged since G3.
+
+`$SPIKE/src/lib.rs`:
+
+```rust
+//! The scratch app's testable half. `main.rs` opens the workbench; this
+//! library target exists so the integration tests under `tests/` can drive
+//! the code the spike measures.
+
+pub mod editor_bridge;
+```
+
+`$SPIKE/src/editor_bridge.rs`:
+
+```rust
+//! G4: the kit `Editor` as an [`EditorSurface`] over an engine `DocHandle`.
+//!
+//! The engine owns the document ([`DocHandle`]); the kit editor is the
+//! typing surface. The bridge listens to the kit's edit events, turns each
+//! one into an engine [`DocumentDelta`], and writes engine-side changes into
+//! the kit. After every step both sides hold the same text.
+
+use gpui_kit::component::input::{Editor, EditorState, InputEdit, InputEditsEvent, Rope};
+use gpui_kit::prelude::{IntoElement, ParentElement, Render, Styled};
+use gpui_kit::{Context, Entity, Subscription, Window, div};
+use itala_note::editor::{DocHandle, EditorError, EditorSurface};
+use itala_note::model::{DocumentDelta, Edit, ModelError, Revision, Span, apply, compose};
+use itala_note::render::DecorationSet;
+
+/// What the bridge could not do, and why.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum BridgeError {
+    /// The kit reported an edit while no document was open.
+    NoDocumentOpen,
+    /// The kit reported an edit before the frame that shows the previous
+    /// programmatic delta. The two sides were not looking at the same text.
+    SyncPending,
+    /// An event that carried no edits.
+    NoEdits,
+    /// A kit byte offset fell inside a UTF-8 character.
+    NotOnCharBoundary {
+        /// Which edit of the event, counting from zero.
+        edit: usize,
+        /// The offending byte offset.
+        byte: usize,
+    },
+    /// Replaying the kit's edits on the text the bridge believed the kit
+    /// held did not reproduce the kit's text.
+    DoesNotReproduce,
+    /// The engine refused the delta or could not build it.
+    Engine(ModelError),
+    /// The document refused the delta: stale base revision or invalid batch.
+    Rejected(itala_note::BufferError),
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoDocumentOpen => write!(f, "the kit edited while no document was open"),
+            Self::SyncPending => write!(
+                f,
+                "the kit edited before the frame that shows the last programmatic delta"
+            ),
+            Self::NoEdits => write!(f, "the kit event carried no edits"),
+            Self::NotOnCharBoundary { edit, byte } => {
+                write!(f, "byte offset {byte} of edit {edit} is inside a character")
+            }
+            Self::DoesNotReproduce => {
+                write!(f, "replaying the kit edits did not reproduce the kit text")
+            }
+            Self::Engine(error) => write!(f, "the engine refused the delta: {error}"),
+            Self::Rejected(error) => write!(f, "the document refused the delta: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+impl From<ModelError> for BridgeError {
+    fn from(error: ModelError) -> Self {
+        Self::Engine(error)
+    }
+}
+
+/// Counters a test or a log can read after a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BridgeStats {
+    /// Edit events the kit sent.
+    pub events_received: usize,
+    /// Edit events that became an engine delta.
+    pub events_forwarded: usize,
+    /// Kit edits inside the forwarded events.
+    pub edits_forwarded: usize,
+    /// Kit events that only reported the bridge's own write.
+    pub echoes_ignored: usize,
+    /// Kit events that did not reach the engine.
+    pub rejected: usize,
+    /// Writes of the engine text into the kit.
+    pub kit_syncs: usize,
+    /// Why the last kit event was rejected, if one was.
+    pub last_error: Option<String>,
+}
+
+/// How the bridge writes a programmatic delta into the kit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KitSync {
+    /// `EditorState::set_value`: silent, so nothing echoes back to the
+    /// engine. It also clears the kit's undo history, and a multi-line input
+    /// puts the caret at the start.
+    #[default]
+    Silent,
+    /// `EditorState::replace_all`: the write stays undoable through the kit.
+    /// The kit reports it as one change, which the bridge ignores.
+    Undoable,
+}
+
+/// A write of engine text into the kit that waits for the surface's next
+/// frame. The `EditorSurface` methods get no window, so a frame is the first
+/// moment the bridge can write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingSync {
+    /// Nothing waits.
+    None,
+    /// A document was opened. Written silently, so the kit's undo history
+    /// starts over with the new document whatever [`KitSync`] says.
+    Open,
+    /// A programmatic delta landed. Written the way [`KitSync`] says.
+    Programmatic,
+}
+
+/// The kit `Editor` as an [`EditorSurface`]: a GPUI view that owns the kit's
+/// state entity and one engine document.
+///
+/// The surface's undo stack is the kit's own. The kit's undo manager is
+/// private to its input module (gpui-base 1.0.0, `base/state.rs`: the field
+/// is `pub(super)` and so is every method), so the bridge cannot disable,
+/// inspect or drive it. One lever is public, the grouping interval
+/// (`InputBaseState::undo_group_interval`). Undo and redo are key bindings
+/// whose effects arrive as ordinary edit events, and the bridge forwards
+/// them like typing.
+pub struct KitEditorSurface {
+    editor: Entity<EditorState>,
+    doc: Option<DocHandle>,
+    decorations: DecorationSet,
+    sync: KitSync,
+    /// The text the bridge believes the kit holds.
+    kit_text: String,
+    pending: PendingSync,
+    focus_wanted: bool,
+    stats: BridgeStats,
+    last_delta: Option<DocumentDelta>,
+    _subscription: Subscription,
+}
+
+impl KitEditorSurface {
+    /// Starts listening to `editor`'s edit events.
+    pub fn new(editor: Entity<EditorState>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&editor, |this, _, event: &InputEditsEvent, _| {
+            let _ = this.forward(event);
+        });
+        let kit_text = editor.read(cx).text().to_string();
+        Self {
+            editor,
+            doc: None,
+            decorations: empty_decorations(0),
+            sync: KitSync::Silent,
+            kit_text,
+            pending: PendingSync::None,
+            focus_wanted: false,
+            stats: BridgeStats::default(),
+            last_delta: None,
+            _subscription: subscription,
+        }
+    }
+
+    /// Sets how programmatic deltas are written into the kit.
+    #[must_use]
+    pub fn kit_sync(mut self, sync: KitSync) -> Self {
+        self.sync = sync;
+        self
+    }
+
+    /// The kit's editor state, for a host that renders or focuses it itself.
+    #[must_use]
+    pub fn editor(&self) -> &Entity<EditorState> {
+        &self.editor
+    }
+
+    /// The open document, if any.
+    #[must_use]
+    pub fn doc(&self) -> Option<&DocHandle> {
+        self.doc.as_ref()
+    }
+
+    /// The counters, for a test or a log.
+    #[must_use]
+    pub fn stats(&self) -> BridgeStats {
+        self.stats.clone()
+    }
+
+    /// The last delta the bridge sent to the engine.
+    #[must_use]
+    pub fn last_delta(&self) -> Option<&DocumentDelta> {
+        self.last_delta.as_ref()
+    }
+
+    /// Turns one kit edit event into an engine delta and applies it.
+    fn forward(&mut self, event: &InputEditsEvent) -> Result<(), BridgeError> {
+        self.stats.events_received += 1;
+        if event.edits().is_empty() {
+            return Ok(());
+        }
+        if self.doc.is_none() {
+            return Err(self.reject(BridgeError::NoDocumentOpen));
+        }
+        if self.pending != PendingSync::None {
+            return Err(self.reject(BridgeError::SyncPending));
+        }
+        let after = event
+            .edits()
+            .last()
+            .map_or_else(String::new, |(_, rope)| rope.to_string());
+        let doc = self.doc.as_mut().expect("checked above");
+        // A write of the bridge's own ends with the engine text. Sending it
+        // back would be an echo.
+        if after == doc.text() {
+            self.kit_text = after;
+            self.stats.echoes_ignored += 1;
+            return Ok(());
+        }
+        let delta = match delta_from_kit_edits(doc.revision(), &self.kit_text, event.edits()) {
+            Ok(delta) => delta,
+            Err(error) => return Err(self.reject(error)),
+        };
+        match doc.apply(&delta) {
+            Ok(_) => {
+                self.kit_text = after;
+                self.stats.events_forwarded += 1;
+                self.stats.edits_forwarded += delta.edits.len();
+                self.last_delta = Some(delta);
+                Ok(())
+            }
+            Err(error) => Err(self.reject(BridgeError::Rejected(error))),
+        }
+    }
+
+    /// Counts a kit event that did not reach the engine. The engine keeps
+    /// the truth, so the next frame rewrites the kit from it.
+    fn reject(&mut self, error: BridgeError) -> BridgeError {
+        self.stats.rejected += 1;
+        self.stats.last_error = Some(error.to_string());
+        if self.doc.is_some() {
+            self.pending = PendingSync::Programmatic;
+        }
+        error
+    }
+
+    /// Writes what the engine holds into the kit, and takes focus if asked.
+    /// Runs from `render`, the first moment both a window and the context
+    /// are in hand.
+    fn sync_kit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.pending;
+        if pending != PendingSync::None {
+            self.pending = PendingSync::None;
+            if let Some(doc) = &self.doc {
+                let text = doc.text();
+                let silent = pending == PendingSync::Open || self.sync == KitSync::Silent;
+                self.editor.update(cx, |editor, cx| {
+                    if silent {
+                        editor.set_value(text.as_str(), window, cx);
+                    } else {
+                        editor.replace_all(text.as_str(), window, cx);
+                    }
+                });
+                self.kit_text = text;
+                self.stats.kit_syncs += 1;
+            }
+        }
+        if self.focus_wanted {
+            self.focus_wanted = false;
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+}
+
+/// An empty decoration set addressed to a document of `char_len` chars.
+fn empty_decorations(char_len: usize) -> DecorationSet {
+    DecorationSet::new(Vec::new(), char_len).expect("an empty set is always valid")
+}
+
+impl Render for KitEditorSurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_kit(window, cx);
+        div().size_full().child(Editor::new(&self.editor))
+    }
+}
+
+impl EditorSurface for KitEditorSurface {
+    fn open(&mut self, doc: DocHandle) -> Result<(), EditorError> {
+        // The surface's undo stack is the kit's, and the kit starts it over
+        // when the new document is written in (`PendingSync::Open`).
+        self.decorations = empty_decorations(doc.len_chars());
+        self.doc = Some(doc);
+        self.pending = PendingSync::Open;
+        self.stats = BridgeStats::default();
+        self.last_delta = None;
+        Ok(())
+    }
+
+    fn apply_delta(&mut self, delta: &DocumentDelta) -> Result<(), EditorError> {
+        let doc = self.doc.as_mut().ok_or(EditorError::NoDocumentOpen)?;
+        doc.apply(delta)?;
+        // An empty overlay has no spans to rebase; it is re-addressed to the
+        // new length.
+        self.decorations = empty_decorations(doc.len_chars());
+        self.pending = PendingSync::Programmatic;
+        Ok(())
+    }
+
+    fn decorations_mut(&mut self) -> &mut DecorationSet {
+        &mut self.decorations
+    }
+
+    fn focus(&mut self) {
+        self.focus_wanted = true;
+    }
+}
+
+/// Builds the engine delta for one kit change event.
+///
+/// `before` is the text the kit held when the event's first edit applied.
+/// The kit reports byte offsets against the text right before each edit, and
+/// the whole text right after it (`InputEditsEvent::edits`, gpui-base 1.0.0
+/// `base/state.rs`). The engine counts chars against the text before the whole batch
+/// (`DocumentDelta`, itala-note `model/delta.rs`). So each kit edit becomes a
+/// one-edit delta against the text before it, the deltas are composed in
+/// application order, and the result is checked by replaying it on `before`.
+///
+/// # Errors
+///
+/// [`BridgeError::NoEdits`] for an empty event; [`BridgeError::NotOnCharBoundary`]
+/// for an offset inside a character; [`BridgeError::Engine`] when the engine
+/// refuses a delta; [`BridgeError::DoesNotReproduce`] when the replay does not
+/// give the kit's text, which means `before` was not what the kit held.
+pub fn delta_from_kit_edits(
+    base: Revision,
+    before: &str,
+    edits: &[(InputEdit, Rope)],
+) -> Result<DocumentDelta, BridgeError> {
+    let Some((_, final_text)) = edits.last() else {
+        return Err(BridgeError::NoEdits);
+    };
+
+    let mut folded: Option<DocumentDelta> = None;
+    let mut text = before.to_string();
+    for (index, (kit_edit, after)) in edits.iter().enumerate() {
+        // Each edit's inserted text is read out of the text after that edit.
+        // The rope is walked once per edit: simple, and linear in the
+        // document size, which G8 measures.
+        let after = after.to_string();
+        let inserted = text_range(&after, kit_edit.start_byte, kit_edit.new_end_byte, index)?;
+        let start = char_offset(&text, kit_edit.start_byte, index)?;
+        let old_end = char_offset(&text, kit_edit.old_end_byte, index)?;
+        let single = DocumentDelta::new(
+            base,
+            vec![Edit {
+                span: Span::new(start, old_end)?,
+                text: inserted.into(),
+            }],
+        )?;
+        text = apply(&single, &text)?;
+        folded = Some(match folded {
+            None => single,
+            Some(previous) => compose(&previous, &single)?,
+        });
+    }
+
+    let delta = folded.expect("a non-empty event folds into a delta");
+    if text != final_text.to_string() {
+        return Err(BridgeError::DoesNotReproduce);
+    }
+    Ok(delta)
+}
+
+/// The text between two byte offsets of `text`, which must both start a
+/// character.
+fn text_range(text: &str, start: usize, end: usize, edit: usize) -> Result<&str, BridgeError> {
+    if !(text.is_char_boundary(start) && text.is_char_boundary(end)) {
+        return Err(BridgeError::NotOnCharBoundary {
+            edit,
+            byte: if text.is_char_boundary(start) {
+                end
+            } else {
+                start
+            },
+        });
+    }
+    Ok(&text[start..end])
+}
+
+/// The char offset of byte offset `byte` in `text`.
+fn char_offset(text: &str, byte: usize, edit: usize) -> Result<usize, BridgeError> {
+    if !text.is_char_boundary(byte) {
+        return Err(BridgeError::NotOnCharBoundary { edit, byte });
+    }
+    Ok(text[..byte].chars().count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BridgeError, delta_from_kit_edits};
+    use gpui_kit::component::input::{InputEdit, Point, Rope};
+    use itala_note::model::{DocumentDelta, Edit, Revision, Span, apply};
+
+    const BASE: Revision = Revision {
+        num: 0,
+        checksum: [0; 32],
+    };
+
+    fn edit(start_byte: usize, old_end_byte: usize, new_end_byte: usize) -> InputEdit {
+        InputEdit {
+            start_byte,
+            old_end_byte,
+            new_end_byte,
+            start_position: Point::new(0, 0),
+            old_end_position: Point::new(0, 0),
+            new_end_position: Point::new(0, 0),
+        }
+    }
+
+    fn one(kit_edit: InputEdit, after: &str) -> Vec<(InputEdit, Rope)> {
+        vec![(kit_edit, Rope::from(after))]
+    }
+
+    fn single(span: Span, text: &str) -> DocumentDelta {
+        DocumentDelta::new(
+            BASE,
+            vec![Edit {
+                span,
+                text: text.into(),
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_insertion_after_a_multibyte_char_becomes_a_char_span() {
+        // The crab is 4 bytes, so byte 5 of "a🦀b" is char 2.
+        let delta = delta_from_kit_edits(BASE, "a🦀b", &one(edit(5, 5, 8), "a🦀字b")).unwrap();
+
+        assert_eq!(delta, single(Span::new(2, 2).unwrap(), "字"));
+    }
+
+    #[test]
+    fn a_deleted_multibyte_char_covers_all_its_chars() {
+        let delta = delta_from_kit_edits(BASE, "a🦀b", &one(edit(1, 5, 1), "ab")).unwrap();
+
+        assert_eq!(delta, single(Span::new(1, 2).unwrap(), ""));
+    }
+
+    #[test]
+    fn two_edits_in_application_order_fold_into_one_ordered_delta() {
+        // Two carets type at once, at the start of each line of "ab\ncd".
+        // The kit applies the higher offset first and reports the edits in
+        // that order; the engine wants ascending.
+        let edits = vec![
+            (edit(3, 3, 4), Rope::from("ab\nXcd")),
+            (edit(0, 0, 1), Rope::from("Xab\nXcd")),
+        ];
+
+        let delta = delta_from_kit_edits(BASE, "ab\ncd", &edits).unwrap();
+
+        assert_eq!(delta.base_rev, BASE);
+        assert_eq!(
+            delta.edits,
+            vec![
+                Edit {
+                    span: Span::new(0, 0).unwrap(),
+                    text: "X".into(),
+                },
+                Edit {
+                    span: Span::new(3, 3).unwrap(),
+                    text: "X".into(),
+                },
+            ]
+        );
+        assert_eq!(apply(&delta, "ab\ncd").unwrap(), "Xab\nXcd");
+    }
+
+    #[test]
+    fn edits_that_do_not_reproduce_the_kit_text_are_refused() {
+        // The record says "replace byte 0..1"; the kit text says "ab" is still there.
+        let error = delta_from_kit_edits(BASE, "ab", &one(edit(0, 1, 1), "abX")).unwrap_err();
+
+        assert!(matches!(error, BridgeError::DoesNotReproduce), "{error:?}");
+    }
+
+    #[test]
+    fn an_offset_inside_a_multibyte_char_is_refused() {
+        let error = delta_from_kit_edits(BASE, "🦀", &one(edit(1, 1, 4), "🦀x")).unwrap_err();
+
+        assert!(
+            matches!(error, BridgeError::NotOnCharBoundary { edit: 0, byte: 1 }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_event_without_edits_is_refused() {
+        let error = delta_from_kit_edits(BASE, "ab", &[]).unwrap_err();
+
+        assert!(matches!(error, BridgeError::NoEdits), "{error:?}");
+    }
+}
+```
+
+`$SPIKE/tests/drawn_frames.rs`:
+
+```rust
+//! What a drawn frame re-renders on the kit's test platform.
+//!
+//! GPUI keeps a view's last frame when nothing marked the view changed and
+//! the window was not refreshed (gpui 0.3.0, `src/view.rs`). The tests in
+//! this crate cannot rely on that: every frame they draw renders every view,
+//! in a window that holds nothing from the kit. So a test here cannot show a
+//! frame that leaves a view out, and the cost of a frame is not measurable on
+//! this platform.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::prelude::{IntoElement, ParentElement, Render, Styled};
+use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window, div, px, size};
+
+/// A view that counts its renders and may hold a nested view.
+struct Counted {
+    renders: Rc<Cell<usize>>,
+    child: Option<Entity<Counted>>,
+}
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        let mut div = div().size_full();
+        if let Some(child) = &self.child {
+            div = div.child(child.clone());
+        }
+        div
+    }
+}
+
+#[gpui_kit::test]
+fn every_drawn_frame_renders_every_view_on_the_test_platform(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let outer_renders = Rc::new(Cell::new(0));
+    let inner_renders = Rc::new(Cell::new(0));
+    let mut inner = None;
+    let window = cx.open_window(size(px(100.), px(100.)), |_, cx| {
+        let child = cx.new(|_| Counted {
+            renders: inner_renders.clone(),
+            child: None,
+        });
+        inner = Some(child.clone());
+        Counted {
+            renders: outer_renders.clone(),
+            child: Some(child),
+        }
+    });
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .expect("the window is open");
+    };
+
+    // Opening the window draws a frame of its own.
+    draw(cx);
+    let (outer_before, inner_before) = (outer_renders.get(), inner_renders.get());
+    assert!(
+        outer_before >= 1 && inner_before >= 1,
+        "the first frame rendered both views: {outer_before}, {inner_before}"
+    );
+
+    // Three more frames, with nothing marked changed in between.
+    draw(cx);
+    draw(cx);
+    draw(cx);
+
+    assert_eq!(outer_renders.get(), outer_before + 3);
+    assert_eq!(inner_renders.get(), inner_before + 3);
+}
+```
+
+`$SPIKE/tests/editor_contract.rs`:
+
+```rust
+//! G4: the kit `Editor` as an `EditorSurface` over an engine `DocHandle`.
+//!
+//! Every test drives the production kit `Editor` in a headless window the way
+//! the kit's own suite does (`tests/integration/input/history.rs` and
+//! `editor.rs` of gpui-kit 1.0.0): a click focuses it, `window.input` types,
+//! `window.press` sends commands. After each step two things must hold: the
+//! engine text equals the kit buffer, and the bridge refused nothing.
+//!
+//! The module imports what it uses instead of `use gpui_kit::*;`: with
+//! `test-support` on, that glob also brings in GPUI's `test` attribute, which
+//! would shadow the built-in `#[test]` that `#[gpui_kit::test]` expands to.
+
+use gpui_kit::base::Root;
+use gpui_kit::component::input::{EditorState, InputEvent};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, TestAppContext, Window, WindowHandle, div, px, size,
+};
+use itala_gpui_spike::editor_bridge::{BridgeStats, KitEditorSurface, KitSync};
+use itala_note::Revision;
+use itala_note::buffer::DocBuffer;
+use itala_note::editor::{DocHandle, EditorError, EditorSurface as _};
+use itala_note::model::{DocumentDelta, Edit, Span};
+
+#[cfg(target_os = "macos")]
+const UNDO: &str = "cmd-z";
+#[cfg(not(target_os = "macos"))]
+const UNDO: &str = "ctrl-z";
+#[cfg(target_os = "macos")]
+const REDO: &str = "cmd-shift-z";
+#[cfg(not(target_os = "macos"))]
+const REDO: &str = "ctrl-y";
+
+/// The kit's binding for a second caret on the line below, per platform.
+fn add_caret_below() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-alt-down"
+    } else if cfg!(target_os = "windows") {
+        "ctrl-alt-down"
+    } else {
+        "shift-alt-down"
+    }
+}
+
+/// Opens a synchronous test window and mounts the kit's `Root` around the
+/// view, as the kit's own fixtures do (`tests/common/mod.rs`, gpui-kit 1.0.0).
+fn open_window<V: Render>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> (WindowHandle<Root>, Entity<V>) {
+    let mut content = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = build(window, cx);
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(800.), px(480.)), build);
+    (window, content.expect("the window ran its builder"))
+}
+
+/// The window's root content: the bridge's view, plus a count of the kit
+/// editor's own change events, so a test can tell a user edit from the
+/// bridge's own write.
+struct Host {
+    surface: Entity<KitEditorSurface>,
+    changes: usize,
+    _subscription: Subscription,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.surface.clone())
+    }
+}
+
+/// A bridged editor: everything a test needs to drive it and read both sides.
+struct Bridged {
+    window: WindowHandle<Root>,
+    host: Entity<Host>,
+    surface: Entity<KitEditorSurface>,
+    editor: Entity<EditorState>,
+}
+
+impl Bridged {
+    /// Opens `text` in a bridged editor and focuses the editor by clicking it.
+    fn open(cx: &mut TestAppContext, text: &str, sync: KitSync) -> Self {
+        Self::mount(cx, text, sync, true)
+    }
+
+    /// The same, leaving the focus wherever the test puts it.
+    fn open_unfocused(cx: &mut TestAppContext, text: &str, sync: KitSync) -> Self {
+        Self::mount(cx, text, sync, false)
+    }
+
+    fn mount(cx: &mut TestAppContext, text: &str, sync: KitSync, click: bool) -> Self {
+        cx.update(gpui_kit::init);
+        let (window, host) = open_window(cx, |window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx));
+            cx.new(|cx| {
+                let surface = cx.new(|cx| KitEditorSurface::new(editor.clone(), cx).kit_sync(sync));
+                let subscription = cx.subscribe(&editor, |host: &mut Host, _, event, _| {
+                    if matches!(event, InputEvent::Change) {
+                        host.changes += 1;
+                    }
+                });
+                Host {
+                    surface,
+                    changes: 0,
+                    _subscription: subscription,
+                }
+            })
+        });
+        let surface = cx.update(|cx| host.read(cx).surface.clone());
+        let editor = cx.update(|cx| surface.read(cx).editor().clone());
+        let bridged = Self {
+            window,
+            host,
+            surface,
+            editor: editor.clone(),
+        };
+        bridged.open_document(cx, text);
+        if click {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.click(("input", editor.entity_id()), cx);
+            })
+            .expect("the window is open");
+        }
+        bridged
+    }
+
+    /// Hands the surface a document the way a host does, then draws the frame
+    /// that shows it.
+    fn open_document(&self, cx: &mut TestAppContext, text: &str) {
+        self.surface
+            .update(cx, |surface, _| {
+                surface.open(DocHandle::new(DocBuffer::new(text)))
+            })
+            .expect("the surface opens");
+        self.draw(cx);
+    }
+
+    fn input(&self, cx: &mut TestAppContext, text: &str) {
+        cx.update_window(self.window.into(), |_, window, cx| window.input(text, cx))
+            .expect("the window is open");
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        cx.update_window(self.window.into(), |_, window, cx| window.press(key, cx))
+            .expect("the window is open");
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("the window is open");
+    }
+
+    /// Applies `delta` the way a host does, then draws the frame that shows it.
+    fn apply(&self, cx: &mut TestAppContext, delta: &DocumentDelta) -> Result<(), EditorError> {
+        let outcome = self.apply_without_frame(cx, delta);
+        self.draw(cx);
+        outcome
+    }
+
+    /// Applies `delta` the way a host does, and draws no frame.
+    fn apply_without_frame(
+        &self,
+        cx: &mut TestAppContext,
+        delta: &DocumentDelta,
+    ) -> Result<(), EditorError> {
+        self.surface
+            .update(cx, |surface, _| surface.apply_delta(delta))
+    }
+
+    /// Draws a frame the way a window does when nothing asked for a whole
+    /// redraw. On this platform that still renders every view
+    /// (`tests/drawn_frames.rs`), so the bridge's staged write always lands.
+    fn draw_changed_only(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx)
+        })
+        .expect("the window is open");
+    }
+
+    /// Applies a delta that inserts `text` at the end of the document, then
+    /// draws the frame that shows it.
+    fn append(&self, cx: &mut TestAppContext, text: &str) -> Result<(), EditorError> {
+        let delta = self.insertion_at_end(cx, text);
+        self.apply(cx, &delta)
+    }
+
+    /// A delta that inserts `text` at the end of the document, built on the
+    /// engine's current revision.
+    fn insertion_at_end(&self, cx: &mut TestAppContext, text: &str) -> DocumentDelta {
+        let (revision, len) = cx.update(|cx| {
+            let doc = self.surface.read(cx).doc().expect("a document is open");
+            (doc.revision(), doc.len_chars())
+        });
+        DocumentDelta::new(
+            revision,
+            vec![Edit {
+                span: Span::new(len, len).expect("an empty span is valid"),
+                text: text.into(),
+            }],
+        )
+        .expect("one edit is a valid batch")
+    }
+
+    fn engine_text(&self, cx: &mut TestAppContext) -> String {
+        cx.update(|cx| {
+            self.surface
+                .read(cx)
+                .doc()
+                .expect("a document is open")
+                .text()
+        })
+    }
+
+    fn kit_text(&self, cx: &mut TestAppContext) -> String {
+        cx.update(|cx| self.editor.read(cx).text().to_string())
+    }
+
+    fn stats(&self, cx: &mut TestAppContext) -> BridgeStats {
+        cx.update(|cx| self.surface.read(cx).stats())
+    }
+
+    fn revision(&self, cx: &mut TestAppContext) -> u64 {
+        cx.update(|cx| {
+            self.surface
+                .read(cx)
+                .doc()
+                .expect("a document is open")
+                .revision()
+                .num
+        })
+    }
+
+    fn last_delta(&self, cx: &mut TestAppContext) -> DocumentDelta {
+        cx.update(|cx| {
+            self.surface
+                .read(cx)
+                .last_delta()
+                .expect("a delta was forwarded")
+                .clone()
+        })
+    }
+
+    /// Where the kit put its caret, as a byte offset.
+    fn cursor(&self, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| self.editor.read(cx).cursor())
+    }
+
+    fn changes(&self, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| self.host.read(cx).changes)
+    }
+
+    /// The G4 invariant after one step: engine text and kit text both equal
+    /// `expected`, and the bridge refused nothing.
+    fn assert_mirror(&self, cx: &mut TestAppContext, expected: &str) {
+        let stats = self.stats(cx);
+        assert_eq!(self.engine_text(cx), expected, "engine text");
+        assert_eq!(self.kit_text(cx), expected, "kit text");
+        assert_eq!(
+            stats.rejected, 0,
+            "the bridge refused an edit: {:?}",
+            stats.last_error
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn typing_through_the_kit_editor_reaches_the_engine(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+
+    bridged.input(cx, "hello");
+
+    bridged.assert_mirror(cx, "hello");
+    let stats = bridged.stats(cx);
+    assert_eq!(stats.events_forwarded, 5);
+    assert_eq!(stats.edits_forwarded, 5);
+    assert_eq!(bridged.revision(cx), 5);
+}
+
+#[gpui_kit::test]
+fn typing_after_a_multibyte_character_uses_char_offsets_in_the_engine(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "a🦀b");
+    // One left press moves over the whole crab: byte 5 of "a🦀b" is char 2.
+    bridged.press(cx, "left");
+
+    bridged.input(cx, "字");
+
+    bridged.assert_mirror(cx, "a🦀字b");
+    let delta = bridged.last_delta(cx);
+    assert_eq!(delta.edits.len(), 1);
+    // The kit reported byte 5. As a char offset, 5 lies past the end of this
+    // 3-char document and the engine would have refused the delta.
+    assert_eq!(
+        delta.edits[0].span,
+        Span::new(2, 2).expect("an empty span is valid")
+    );
+    assert_eq!(delta.edits[0].text.as_str(), "字");
+}
+
+#[gpui_kit::test]
+fn replacing_a_multibyte_selection_reaches_the_engine_as_one_edit(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "a🦀b");
+    bridged.press(cx, "home");
+    bridged.press(cx, "shift-end");
+
+    // One keystroke: `window.input` sends each character as its own change.
+    bridged.input(cx, "中");
+
+    bridged.assert_mirror(cx, "中");
+    let delta = bridged.last_delta(cx);
+    assert_eq!(delta.edits.len(), 1);
+    // The selection covers 5 bytes and 3 chars.
+    assert_eq!(delta.edits[0].span, Span::new(0, 3).expect("a valid span"));
+    assert_eq!(delta.edits[0].text.as_str(), "中");
+}
+
+#[gpui_kit::test]
+fn backspace_over_multibyte_characters_keeps_the_mirror(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "é中🦀", KitSync::Silent);
+    // Opening puts the caret at the start.
+    bridged.press(cx, "end");
+
+    bridged.press(cx, "backspace");
+    bridged.assert_mirror(cx, "é中");
+    bridged.press(cx, "backspace");
+    bridged.assert_mirror(cx, "é");
+    bridged.press(cx, "backspace");
+    bridged.assert_mirror(cx, "");
+}
+
+#[gpui_kit::test]
+fn several_carets_type_one_batch_that_the_engine_applies_as_one_delta(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    bridged.press(cx, "enter");
+    bridged.input(cx, "cd");
+    bridged.assert_mirror(cx, "ab\ncd");
+    bridged.press(cx, "up");
+    bridged.press(cx, "home");
+    bridged.press(cx, add_caret_below());
+    let before = bridged.stats(cx).events_forwarded;
+
+    bridged.input(cx, "X");
+
+    bridged.assert_mirror(cx, "Xab\nXcd");
+    let delta = bridged.last_delta(cx);
+    assert_eq!(delta.edits.len(), 2);
+    assert_eq!(
+        delta.edits[0].span,
+        Span::new(0, 0).expect("an empty span is valid")
+    );
+    // "ab\n" is 3 bytes and 3 chars.
+    assert_eq!(
+        delta.edits[1].span,
+        Span::new(3, 3).expect("an empty span is valid")
+    );
+    assert!(delta.edits.iter().all(|edit| edit.text == "X"));
+    assert_eq!(bridged.stats(cx).events_forwarded, before + 1);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_through_the_kit_keep_engine_and_kit_text_equal(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    // Moving the caret away and back ends the kit's typing group, so "ab" and
+    // "cd" undo separately. The kit's history suite splits groups the same way.
+    bridged.press(cx, "left");
+    bridged.press(cx, "right");
+    bridged.input(cx, "cd");
+    bridged.assert_mirror(cx, "abcd");
+
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "ab");
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "");
+    // Nothing left to undo: the kit leaves the text alone.
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "");
+
+    bridged.press(cx, REDO);
+    bridged.assert_mirror(cx, "ab");
+    bridged.press(cx, REDO);
+    bridged.assert_mirror(cx, "abcd");
+    // Nothing left to redo.
+    bridged.press(cx, REDO);
+    bridged.assert_mirror(cx, "abcd");
+}
+
+#[gpui_kit::test]
+fn an_undo_reaches_the_engine_as_an_ordinary_delta(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    bridged.press(cx, "left");
+    bridged.press(cx, "right");
+    bridged.input(cx, "cd");
+    let before = bridged.stats(cx).events_forwarded;
+    let revision = bridged.revision(cx);
+
+    bridged.press(cx, UNDO);
+
+    bridged.assert_mirror(cx, "ab");
+    assert_eq!(bridged.stats(cx).events_forwarded, before + 1);
+    assert_eq!(bridged.revision(cx), revision + 1);
+    // The kit reports its own undo as "replace chars 2 to 4 with nothing".
+    // Nothing in the event says that it was an undo.
+    let delta = bridged.last_delta(cx);
+    assert_eq!(delta.edits.len(), 1);
+    assert_eq!(delta.edits[0].span, Span::new(2, 4).expect("a valid span"));
+    assert_eq!(delta.edits[0].text.as_str(), "");
+}
+
+#[gpui_kit::test]
+fn a_programmatic_delta_reaches_the_kit_without_an_echo(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    let stats = bridged.stats(cx);
+    let revision = bridged.revision(cx);
+    let changes = bridged.changes(cx);
+
+    bridged
+        .append(cx, "!")
+        .expect("the engine accepts the delta");
+
+    bridged.assert_mirror(cx, "ab!");
+    assert_eq!(bridged.revision(cx), revision + 1);
+    // Nothing travelled back: the kit reported no change, so nothing was forwarded.
+    assert_eq!(bridged.changes(cx), changes);
+    assert_eq!(bridged.stats(cx).events_forwarded, stats.events_forwarded);
+}
+
+#[gpui_kit::test]
+fn a_silent_sync_clears_the_kit_history_so_earlier_typing_cannot_be_undone(
+    cx: &mut TestAppContext,
+) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    bridged
+        .append(cx, "!")
+        .expect("the engine accepts the delta");
+    // The write put the caret at the start. Put it back at the end, where
+    // the user was typing.
+    bridged.press(cx, "end");
+    bridged.input(cx, "c");
+    bridged.assert_mirror(cx, "ab!c");
+
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "ab!");
+    // "ab" was typed before the programmatic delta. The kit no longer knows it.
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "ab!");
+}
+
+#[gpui_kit::test]
+fn an_undoable_sync_leaves_the_programmatic_delta_undoable(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Undoable);
+    bridged.input(cx, "ab");
+    bridged
+        .append(cx, "!")
+        .expect("the engine accepts the delta");
+    bridged.assert_mirror(cx, "ab!");
+
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "ab");
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "");
+    bridged.press(cx, REDO);
+    bridged.assert_mirror(cx, "ab");
+    bridged.press(cx, REDO);
+    bridged.assert_mirror(cx, "ab!");
+}
+
+#[gpui_kit::test]
+fn an_undoable_sync_emits_one_kit_change_that_the_bridge_does_not_forward(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Undoable);
+    bridged.input(cx, "ab");
+    let stats = bridged.stats(cx);
+    let changes = bridged.changes(cx);
+
+    bridged
+        .append(cx, "!")
+        .expect("the engine accepts the delta");
+
+    bridged.assert_mirror(cx, "ab!");
+    assert_eq!(
+        bridged.changes(cx),
+        changes + 1,
+        "the kit reports its own change"
+    );
+    assert_eq!(
+        bridged.stats(cx).events_forwarded,
+        stats.events_forwarded,
+        "the bridge must not send its own write back"
+    );
+    assert_eq!(bridged.stats(cx).echoes_ignored, stats.echoes_ignored + 1);
+}
+
+#[gpui_kit::test]
+fn a_rejected_programmatic_delta_leaves_the_kit_unchanged(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "one", KitSync::Silent);
+    bridged.input(cx, "!");
+    let delta = bridged.insertion_at_end(cx, "?");
+    bridged.apply(cx, &delta).expect("the first delta is fresh");
+    bridged.assert_mirror(cx, "one!?");
+
+    // The same delta again names a revision the engine has left.
+    let outcome = bridged.apply(cx, &delta);
+
+    assert!(
+        matches!(&outcome, Err(EditorError::Engine(_))),
+        "{outcome:?}"
+    );
+    bridged.assert_mirror(cx, "one!?");
+}
+
+#[gpui_kit::test]
+fn a_surface_without_a_document_refuses_deltas(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, surface) = open_window(cx, |window, cx| {
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        cx.new(|cx| KitEditorSurface::new(editor, cx))
+    });
+    let delta = DocumentDelta::new(
+        Revision {
+            num: 0,
+            checksum: [0; 32],
+        },
+        Vec::new(),
+    )
+    .expect("an empty batch is valid");
+
+    let outcome = surface.update(cx, |surface, _| surface.apply_delta(&delta));
+
+    assert!(
+        matches!(&outcome, Err(EditorError::NoDocumentOpen)),
+        "{outcome:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn reopening_replaces_the_document_and_the_kit_history(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "one", KitSync::Silent);
+    bridged.input(cx, "!");
+    bridged.assert_mirror(cx, "one!");
+
+    bridged.open_document(cx, "two");
+
+    bridged.assert_mirror(cx, "two");
+    bridged.press(cx, UNDO);
+    bridged.assert_mirror(cx, "two");
+}
+
+#[gpui_kit::test]
+fn focus_takes_keyboard_focus_for_the_kit_editor(cx: &mut TestAppContext) {
+    let bridged = Bridged::open_unfocused(cx, "", KitSync::Silent);
+    // GPUI delivers focus only for an active window.
+    cx.update_window(bridged.window.into(), |_, window, _| {
+        window.activate_window()
+    })
+    .expect("the window is open");
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(bridged.window.into(), |_, window, cx| {
+            bridged.editor.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .expect("the window is open")
+    };
+    assert!(!focused(cx));
+
+    bridged.surface.update(cx, |surface, _| surface.focus());
+    bridged.draw(cx);
+
+    assert!(focused(cx));
+}
+
+#[gpui_kit::test]
+fn a_programmatic_delta_leaves_the_kit_caret_at_the_start(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "", KitSync::Silent);
+    bridged.input(cx, "ab");
+    assert_eq!(bridged.cursor(cx), 2);
+    bridged
+        .append(cx, "!")
+        .expect("the engine accepts the delta");
+
+    bridged.assert_mirror(cx, "ab!");
+    // The kit's `set_value` resets a multi-line input's selection to `0..0`.
+    assert_eq!(bridged.cursor(cx), 0);
+}
+
+#[gpui_kit::test]
+fn an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded(
+    cx: &mut TestAppContext,
+) {
+    let bridged = Bridged::open(cx, "ab", KitSync::Silent);
+    // Applied without the frame that would show it, as a caller outside the
+    // frame loop could do.
+    let delta = bridged.insertion_at_end(cx, "!");
+    bridged
+        .surface
+        .update(cx, |surface, _| surface.apply_delta(&delta))
+        .expect("the engine accepts the delta");
+    // `window.input` draws a frame before each character, so the edit that
+    // lands before any frame goes in through the kit state's own method.
+    cx.update_window(bridged.window.into(), |_, window, cx| {
+        bridged
+            .editor
+            .update(cx, |editor, cx| editor.insert("x", window, cx));
+    })
+    .expect("the window is open");
+    bridged.draw(cx);
+
+    // The kit edited text the engine had already left. The engine keeps its
+    // text, the kit is rewritten from it, and the edit is lost.
+    assert_eq!(bridged.engine_text(cx), "ab!");
+    assert_eq!(bridged.kit_text(cx), "ab!");
+    let stats = bridged.stats(cx);
+    assert_eq!(stats.rejected, 1, "{stats:?}");
+    assert!(
+        stats
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("before the frame"),
+        "{stats:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_programmatic_delta_reaches_the_kit_in_the_next_drawn_frame(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, "ab", KitSync::Silent);
+    let syncs = bridged.stats(cx).kit_syncs;
+
+    let delta = bridged.insertion_at_end(cx, "!");
+    bridged
+        .apply_without_frame(cx, &delta)
+        .expect("the engine accepts the delta");
+    bridged.draw_changed_only(cx);
+
+    // The trait method gets no context, so the bridge cannot mark itself
+    // changed; the write waits for the surface's next render. A frame drawn
+    // without a refresh still reaches it here only because this platform
+    // renders every view in every frame.
+    bridged.assert_mirror(cx, "ab!");
+    assert_eq!(bridged.stats(cx).kit_syncs, syncs + 1);
+}
+```
+
+`$SPIKE/evidence/g4-test.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's test suite with an explicit environment.
+#
+# Usage: g4-test.sh <log-name> [cargo test arguments...]
+#
+# The shell that runs this script is the agent harness's, which exports
+# LD_LIBRARY_PATH and EGL_PLATFORM of its own mount, and the desktop
+# session's display variables. The suite gets none of them: only HOME, PATH
+# and LANG, so it is shown to run without a display server. The variables
+# given are printed at the top of the log.
+set -u
+name=$1
+shift
+here=$(cd "$(dirname "$0")" && pwd)
+
+run_env=(
+  "HOME=$HOME"
+  "PATH=$PATH"
+  "LANG=${LANG:-C.UTF-8}"
+)
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "toolchain: $(rustc +1.100.0 --version)"
+  echo "cargo: $(cargo +1.100.0 --version)"
+  echo "environment given to cargo and the test binaries:"
+  printf '  %s\n' "${run_env[@]}"
+  echo "command: cargo +1.100.0 test --manifest-path Cargo.toml $*"
+} > "$here/$name.log"
+
+start=$(date +%s)
+cd "$here/.." && env -i "${run_env[@]}" cargo +1.100.0 test --manifest-path Cargo.toml "$@" >> "$here/$name.log" 2>&1
+code=$?
+echo "exit=$code elapsed=$(( $(date +%s) - start ))s" >> "$here/$name.log"
+exit "$code"
+```
+
+`$SPIKE/evidence/g4-kit-facts.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the kit and engine source lines that the G4 findings cite, each with
+# its file and line number, so the note quotes them instead of paraphrasing.
+#
+# Usage: g4-kit-facts.sh > g4-kit-facts.txt
+#
+# Every excerpt starts at the first line that matches a pattern and runs for
+# a fixed number of lines, lists the lines of one file that match a pattern,
+# or, where a pattern would match in many places, runs over a fixed range of
+# lines. The files are the published crates at the versions the scratch app
+# pins, and the engine crate of the workspace.
+set -u
+registry=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -n 1)
+base=$registry/gpui-base-1.0.0/src/input
+state=$base/base/state.rs
+kit=$registry/gpui-kit-1.0.0/src
+gpui=$registry/gpui-0.3.0/src
+engine=$(cd "$(dirname "$0")/../../itala/crates/itala-note/src" && pwd)
+
+number() {
+  awk -v start="$1" '{ printf "%5d  %s\n", start + NR - 1, $0 }'
+}
+
+show() {
+  local label=$1 file=$2 pattern=$3 count=$4
+  local first
+  first=$(grep -n -m 1 -F -- "$pattern" "$file" | cut -d: -f1)
+  if [ -z "$first" ]; then
+    echo "--- $label: pattern not found: $pattern ---"
+    return
+  fi
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  sed -n "${first},$((first + count - 1))p" "$file" | number "$first"
+  echo
+}
+
+list() {
+  local label=$1 file=$2 pattern=$3
+  echo "--- $label (${file#"$registry"/}) ---"
+  awk -v pattern="$pattern" '$0 ~ pattern { printf "%5d  %s\n", NR, $0 }' "$file"
+  echo
+}
+
+show_lines() {
+  local label=$1 file=$2 first=$3 last=$4
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  sed -n "${first},${last}p" "$file" | number "$first"
+  echo
+}
+
+show "the editor state is the shared input state with editor mode" \
+  "$base/editor/mod.rs" "pub type EditorState" 1
+show "key bindings for undo and redo" "$state" 'KeyBinding::new("cmd-z", Undo' 3
+show "key bindings for undo and redo, non-macOS" "$state" 'KeyBinding::new("ctrl-z", Undo' 3
+show "the undo manager field" "$state" "pub(super) undo_manager: UndoManager" 1
+list "every method of the undo manager" "$base/base/undo_manager.rs" '^    pub\\(super\\) fn '
+echo "--- lines of gpui-component 1.0.0 and gpui-kit 1.0.0 outside tests that name the undo manager ---"
+grep -rn "undo_manager\|has_undos\|can_undo\|undo_count" \
+  "$registry/gpui-component-1.0.0/src" "$registry/gpui-kit-1.0.0/src" --include='*.rs' \
+  | sed "s|$registry/||" || true
+echo "(end of list)"
+echo
+echo "--- public functions of gpui-base 1.0.0's input module whose name names undo, redo or history ---"
+grep -rn "pub fn" "$base" --include='*.rs' | grep -i "undo\|redo\|history" | sed "s|$registry/||" || true
+echo "(end of list)"
+echo
+show_lines "the undo group interval, the one public function of them" "$state" 1204 1211
+echo "--- callers of undo_group_interval in gpui-component 1.0.0 and gpui-kit 1.0.0 ---"
+grep -rn "undo_group_interval" \
+  "$registry/gpui-component-1.0.0/src" "$registry/gpui-kit-1.0.0/src" --include='*.rs' \
+  | sed "s|$registry/||" || true
+echo "(end of list)"
+echo
+show "the undo and redo handlers" "$state" "pub(super) fn undo" 23
+show_lines "the multi-line replay records one edit for all it replayed" "$state" 4110 4113
+show_lines "the multi-line replay ends with one change event" "$state" 4167 4175
+show "set_value, through the line that clears the history" "$state" "/// Set the value of the input field" 34
+show "replace_all" "$state" "/// Replace the entire text content." 14
+show "the edit event" "$state" "pub struct InputEditsEvent" 10
+show "the rope and emit_change" "$state" "pub fn text(&self) -> &Rope" 17
+show "the silent replace and the batch replace, which sorts descending" \
+  "$state" "/// Replace text in range in silent." 42
+list "where an edit is recorded with the text after it" "$state" 'last_input_edits\\.push'
+show "cursor, a byte offset" "$state" "/// Get byte offset of the cursor." 6
+show "focus" "$state" "/// Focus the input field." 8
+show "the test helper draws a frame around every key press" "$kit/test.rs" "fn press(&mut self, key: &str, cx: &mut App) {" 10
+show "the test helper draws a frame before the text and after each character" \
+  "$kit/test.rs" "fn input_text(" 27
+show_lines "the kit's test helper refreshes the whole window before it draws" "$kit/test.rs" 348 351
+show_lines "a view keeps its last frame unless it was marked changed or the window is refreshing" \
+  "$gpui/view.rs" 544 560
+show_lines "refresh marks the window for a whole redraw" "$gpui/window.rs" 3030 3036
+show_lines "marking a view changed marks the views above it too" "$gpui/window.rs" 2859 2872
+show_lines "notify marks an entity's view changed in the windows that show it" "$gpui/app.rs" 3443 3478
+show_lines "a context's notify reaches the app" "$gpui/app/context.rs" 215 218
+show_lines "updating an entity leases it and puts it back; nothing marks it changed" \
+  "$gpui/app.rs" 3604 3616
+show_lines "end_lease_erased puts the entity back" "$gpui/app/entity_map.rs" 304 307
+show_lines "write, the update that does notify" "$gpui/app/entity_map.rs" 592 599
+list "the surface trait's methods" "$engine/editor.rs" '^pub trait EditorSurface|^    fn (open|apply_delta|decorations_mut|focus)'
+show_lines "the engine refuses a delta whose base revision is not the current one" \
+  "$engine/buffer.rs" 189 197
+show_lines "the history's own switch: disabling it discards both stacks" \
+  "$base/base/undo_manager.rs" 340 349
+show_lines "set_disabled, public; its document says it clears the history" "$state" 1568 1581
+show_lines "set_readonly, public; its document says it clears the history, and a read-only input rejects every change the user makes" \
+  "$state" 1597 1611
+show_lines "programmatic writes are allowed in both modes; the history keeps the editability" \
+  "$state" 1460 1470
+echo "--- the writes of the input state that a host can call, and the range methods (gpui-base-1.0.0/src/input/base/state.rs) ---"
+grep -n "^    pub fn \(set_value\|replace_all\|insert\|replace\)(" "$state"
+grep -n "^    pub(crate) fn replace_text_in_range" "$state"
+echo "(end of list)"
+echo
+show_lines "replace_all writes the whole text as one atomic step" "$state" 1509 1522
+echo "--- lines naming UndoHistory in gpui-base 1.0.0, gpui-component 1.0.0 and gpui-kit 1.0.0, outside its own file ---"
+grep -rn "UndoHistory" \
+  "$registry/gpui-base-1.0.0/src" "$registry/gpui-component-1.0.0/src" "$registry/gpui-kit-1.0.0/src" --include='*.rs' \
+  | grep -v "/undo_history.rs:" | sed "s|$registry/||" || true
+echo "(end of list)"
+echo
+echo "--- lines that name gpui-base's History as a type, in the three crates, outside its own file ---"
+grep -rn "History<" \
+  "$registry/gpui-base-1.0.0/src" "$registry/gpui-component-1.0.0/src" "$registry/gpui-kit-1.0.0/src" --include='*.rs' \
+  | grep -v "/history.rs:\|/undo_history.rs:" | sed "s|$registry/||" || true
+echo "(end of list)"
+echo
+show_lines "the generic undo container gpui-base exports at its root" \
+  "$registry/gpui-base-1.0.0/src/undo_history.rs" 1 14
+show_lines "the back and forward trail gpui-base exports at its root" \
+  "$registry/gpui-base-1.0.0/src/history.rs" 1 12
+```
+
+`$SPIKE/evidence/g4-reach.py`:
+
+```python
+"""List the packages that the scratch lock holds only because of the engine
+link (`itala-note`, by path).
+
+Usage: cargo metadata --format-version 1 --locked | g4-reach.py
+
+The kit's `test-support` feature cannot be separated the same way: the root
+depends on `gpui-kit` twice, and the resolve graph merges the two feature
+sets. Its share is the remainder, given in the note as arithmetic.
+"""
+import json
+import sys
+
+metadata = json.load(sys.stdin)
+nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+names = {p["id"]: f"{p['name']} {p['version']}" for p in metadata["packages"]}
+root = next(
+    p["id"] for p in metadata["packages"] if p["name"] == "itala-gpui-spike"
+)
+
+
+def closure(starts):
+    seen, stack = set(), list(starts)
+    while stack:
+        pkg = stack.pop()
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        stack.extend(dep["pkg"] for dep in nodes[pkg]["deps"])
+    return seen
+
+
+def dependency(name):
+    return [
+        dep["pkg"]
+        for dep in nodes[root]["deps"]
+        if names[dep["pkg"]].startswith(name + " ")
+    ]
+
+
+via_engine = closure(dependency("itala-note")) - closure(dependency("gpui-kit")) - {root}
+print("packages in the lock:", len(metadata["packages"]))
+print("reachable only through itala-note:", len(via_engine))
+for pkg in sorted(names[p] for p in via_engine):
+    print("  ", pkg)
+```
+
+`$SPIKE/evidence/g4-lock-growth.py`:
+
+```python
+"""Split the growth of the scratch lock since G1 between its two causes.
+
+Usage: g4-lock-growth.py <scratch-dir> > g4-lock-growth.txt
+
+Since G1 the scratch manifest gained two things: the dev-dependency
+`gpui-kit` with feature `test-support`, and the path dependency `itala-note`.
+`g4-reach.txt` lists the packages reachable only through `itala-note`.
+"""
+
+import os
+import re
+import sys
+
+scratch = sys.argv[1]
+
+
+def pairs(path):
+    text = open(path, encoding="utf-8").read()
+    return set(
+        re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', text)
+    )
+
+
+old = pairs(os.path.join(scratch, "evidence/g1-bracket/1.100.0/Cargo.lock"))
+new = pairs(os.path.join(scratch, "Cargo.lock"))
+added = sorted(new - old)
+removed = sorted(old - new)
+reach = open(os.path.join(scratch, "evidence/g4-reach.txt"), encoding="utf-8").read()
+via_engine = [f"{name} {version}" for name, version in added if f"   {name} {version}\n" in reach]
+via_test = [f"{name} {version}" for name, version in added if f"{name} {version}" not in via_engine]
+
+print("packages in the G1 scratch lock (evidence/g1-bracket/1.100.0/Cargo.lock):", len(old))
+print("packages in the scratch lock after SP-4 (Cargo.lock):", len(new))
+print("added:", len(added), "  removed:", len(removed))
+print("added, reachable only through itala-note:", len(via_engine))
+print(
+    "added with the other manifest change since G1, the dev-dependency"
+    " gpui-kit with feature test-support:",
+    len(via_test),
+)
+for item in via_test:
+    print("   ", item)
+print("removed:")
+for item in removed:
+    print("   ", " ".join(item))
+```
+
+`$SPIKE/evidence/g4-lock-compare.py`:
+
+```python
+"""Compare the scratch lock as SP-4 leaves it with G2's union lock.
+
+Usage: g4-lock-compare.py <scratch-dir> > g4-lock-compare.txt
+
+G2's union lock was seeded from the workspace lock, which pins older
+versions than a fresh resolve picks. This says how far the two locks are
+apart, so nobody reads the union lock as a subset of the other.
+"""
+import os
+import re
+import sys
+
+scratch = sys.argv[1]
+
+
+def pairs(path):
+    text = open(path, encoding="utf-8").read()
+    return set(
+        re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', text)
+    )
+
+
+scratch_lock = pairs(os.path.join(scratch, "Cargo.lock"))
+union_lock = pairs(os.path.join(scratch, "evidence/g2-union/Cargo.lock"))
+scratch_names = {name for name, _ in scratch_lock}
+union_names = {name for name, _ in union_lock}
+same = scratch_lock & union_lock
+differ = sorted(
+    name for name, version in scratch_lock
+    if name in union_names and (name, version) not in union_lock
+)
+
+print("packages in the scratch lock after SP-4 (Cargo.lock):", len(scratch_lock))
+print("packages in G2's union lock (evidence/g2-union/Cargo.lock):", len(union_lock))
+print("in both, same version:", len(same))
+print("in both, different versions:", len(differ))
+print("only in the scratch lock:", len(scratch_names - union_names))
+print("only in the union lock:", len(union_names - scratch_names))
+print()
+print("names that differ in version, scratch version, union version:")
+union_by_name = {name: version for name, version in union_lock}
+scratch_by_name = {name: version for name, version in scratch_lock}
+for name in differ:
+    print(f"   {name} {scratch_by_name[name]} | {union_by_name[name]}")
+```
+
+`$SPIKE/evidence/g4-deny-compare.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Compare the dependency findings on the scratch lock as SP-4 leaves it with
+# G2's kit-only run.
+#
+# Usage: g4-deny-compare.sh > g4-deny-compare.txt
+#
+# Both runs went through g2-parse-deny.py. The first part lists every block
+# of the SP-4 run that is not a duplicate-version group; the second part
+# diffs the duplicate groups against G2's kit-only summary.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
+
+echo "\$ python3 -I evidence/g2-parse-deny.py evidence/g4-deny-check.log itala-gpui-spike > evidence/g4-deny-summary.txt"
+echo "--- SP-4 run: every block that is not a duplicate-version group ---"
+grep -v "^  \|^DUPLICATES" g4-deny-summary.txt
+echo
+echo "--- the same blocks in G2's kit-only run, and in the SP-4 run: differences ---"
+diff \
+  <(grep -v "^  \|^DUPLICATES" g2-deny-summary.txt | cut -f1-5 | sort) \
+  <(grep -v "^  \|^DUPLICATES" g4-deny-summary.txt | cut -f1-5 | sort) \
+  && echo "(none: the same eight blocks)"
+echo
+echo "--- duplicate-version groups: G2 kit-only, then SP-4 ---"
+echo "G2 kit-only: $(sed -n '/^DUPLICATES/,$p' g2-deny-summary.txt | grep -c '^  ')"
+echo "SP-4:        $(sed -n '/^DUPLICATES/,$p' g4-deny-summary.txt | grep -c '^  ')"
+echo
+echo "--- duplicate-version groups, G2 kit-only against SP-4 ---"
+diff \
+  <(sed -n '/^DUPLICATES/,$p' g2-deny-summary.txt | grep '^  ' | sort) \
+  <(sed -n '/^DUPLICATES/,$p' g4-deny-summary.txt | grep '^  ' | sort)
+echo "(end of diff)"
+echo
+echo "--- the last lines of evidence/g4-deny-check.log ---"
+tail -n 2 g4-deny-check.log
+```
+
+`$SPIKE/evidence/g4-smallvec.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show why the scratch lock's `smallvec` went from 1.16.6 to 1.15.2 when the
+# engine was linked.
+#
+# Usage: g4-smallvec.sh > g4-smallvec.txt
+#
+# The packages that depend on smallvec only in the SP-4 lock are read from
+# the two lock files. Their requirement lines come from the published
+# manifests at the versions the SP-4 lock holds.
+set -u
+registry=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -n 1)
+here=$(cd "$(dirname "$0")" && pwd)
+old_lock=$here/g1-bracket/1.100.0/Cargo.lock
+new_lock=$here/../Cargo.lock
+
+dependents() {
+  awk '
+    /^\[\[package\]\]/ { if (hit) print name, version; hit = 0 }
+    /^name = / { name = $3 }
+    /^version = / { version = $3 }
+    /^dependencies = \[/ { inside = 1; next }
+    inside && /^\]/ { inside = 0 }
+    inside && /"smallvec/ { hit = 1 }
+    END { if (hit) print name, version }
+  ' "$1" | tr -d '",' | sort
+}
+
+echo "--- smallvec in the two locks ---"
+for lock in "$old_lock" "$new_lock"; do
+  printf '%s: ' "${lock#"$here"/}"
+  awk '/^name = "smallvec"/ { getline; print $3 }' "$lock" | tr '\n' ' '
+  echo
+done
+echo
+
+new=$(comm -13 <(dependents "$old_lock") <(dependents "$new_lock"))
+echo "--- packages that depend on smallvec only in the SP-4 lock: their requirement ---"
+for package in $(echo "$new" | tr ' ' '-'); do
+  manifest=$registry/$package/Cargo.toml
+  printf '%s: ' "$package"
+  if [ -f "$manifest" ]; then
+    grep -A1 '^\[dependencies.smallvec\]' "$manifest" | grep version | tr -d '\n'
+  else
+    printf 'manifest not in the registry cache'
+  fi
+  echo
+done
+echo "(end of list)"
+```
+
+`$SPIKE/evidence/g4-orphan-versions.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show where the dependents of four duplicate versions come from.
+#
+# Usage: g4-orphan-versions.sh > g4-orphan-versions.txt
+#
+# cargo-deny's kit-only run in G2 did not list rand 0.10.5, toml 0.9.12,
+# toml_datetime 0.7.5 or rand_core 0.10.1 in a duplicate group, although the
+# G1 lock file holds them. `cargo tree -i` prints "nothing to print" for a
+# package that nothing in the graph depends on. The G1 directory holds the
+# manifest and the lock of the kit-only scratch app; `--locked` leaves both
+# as they are.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+packages=(rand@0.10.5 rand_core@0.10.1 toml@0.9.12+spec-1.1.0 toml_datetime@0.7.5+spec-1.1.0)
+
+cd "$here/g1-bracket/1.100.0"
+echo "--- the G1 scratch app, kit only (evidence/g1-bracket/1.100.0) ---"
+for package in "${packages[@]}"; do
+  echo "\$ cargo +1.100.0 tree --locked --offline --target all -e all -i $package"
+  cargo +1.100.0 tree --locked --offline --target all -e all -i "$package" 2>&1 | sed -n '1p'
+  echo
+done
+
+cd "$here/.."
+echo "--- the scratch app after SP-4: the direct dependents (log lines 2 to 12 of each) ---"
+for package in "${packages[@]}"; do
+  echo "\$ cargo +1.100.0 tree --locked --offline --target all -e all -i $package"
+  cargo +1.100.0 tree --locked --offline --target all -e all -i "$package" 2>&1 | sed -n '2,12p'
+  echo
+done
+```
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -2315,6 +5280,31 @@ fn main() -> ExitCode {
 - **Interaction, scale, monitors, the discrete GPU.** G3 opened the window
   and captured it. Nothing was typed, dragged, resized or toggled; the
   window ran at scale 1 on one monitor, on the Intel adapter only.
+- **G4 in a real window.** Every G4 test ran on the kit's test platform,
+  where every drawn frame renders every view. Whether a programmatic delta
+  reaches the kit in a real window unless the host marks the surface
+  changed was not tested. Nothing in G4 went through a real window.
+- **Large documents in G4.** Every text in the G4 tests is under 10
+  characters. That each kit event costs time in proportion to the size of
+  the document is read from the code; G8 measures it.
+- **Decorations across an edit.** The bridge keeps an empty decoration set
+  and does not rebase it. That overlays survive an edit, as the surface
+  trait asks, is not proven.
+- **Undo grouping over time.** Only the kit's default grouping ran, and
+  only groups split by moving the caret. `undo_group_interval` was not
+  exercised.
+- **Undo and redo dispatched from host code.** Both were exercised through
+  their key bindings only.
+- **A read-only kit editor with `History` driving undo.** Read from the kit's
+  documentation only: `set_readonly` and `set_disabled` clear the kit's
+  history, and both modes reject the changes the user makes. No test ran a
+  read-only editor.
+- **The caret after an undoable write.** That `replace_all` clears the
+  selection is known from the kit's documentation only; no test observed it.
+- **IME composition through the bridge.** G4 typed each character as its
+  own keystroke. What a composition looks like to the bridge is G9's.
+- **G4 on macOS and Windows.** All tests ran on Linux, with `ctrl-z` and
+  `ctrl-y`. The macOS bindings were read from the source only.
 
 ## Sources
 
@@ -2345,3 +5335,22 @@ fn main() -> ExitCode {
 - The scratch app's own stdout and stderr, the strace log, the compositor's
   registry listing, the window capture and the host facts, each produced by
   a command quoted in G3.
+- gpui-base 1.0.0 from the cargo registry, for G4: `src/input/base/state.rs`,
+  `src/input/base/undo_manager.rs`, `src/input/base/element.rs`,
+  `src/input/editor/mod.rs` and `src/input/editor/indent.rs`; `src/lib.rs`,
+  `src/undo_history.rs`, `src/history.rs` and `src/nav_stack.rs` (the two
+  history types it exports); the `src` directories of `gpui-component` 1.0.0
+  and `gpui-kit` 1.0.0, searched for the undo manager, and
+  `gpui-component` 1.0.0 `src/history.rs`; `gpui-kit` 1.0.0 `src/test.rs`,
+  `tests/common/mod.rs`, `tests/integration/input/history.rs` and
+  `tests/integration/input/editor.rs`.
+- gpui 0.3.0 from the cargo registry, for G4: `src/view.rs`, `src/window.rs`,
+  `src/app.rs`, `src/app/context.rs`, `src/app/entity_map.rs`,
+  `src/app/test_context.rs` and `src/platform.rs`.
+- The engine crate of the workspace, for G4: `itala-note` `src/editor.rs`,
+  `src/buffer.rs`, `src/model/history.rs` and `src/model/delta.rs`.
+- `Cargo.toml` of `granit-parser` 0.0.2, `serde-saphyr` 0.0.26, `ropey` 1.6.1
+  and `futures-concurrency` 7.7.1 from the cargo registry (their `smallvec`
+  requirements, read for G4.5).
+- The scratch crate's test logs, the `cargo deny` output, the lock files and
+  the outputs of the scripts under `$SPIKE/evidence/`, each named in G4.
