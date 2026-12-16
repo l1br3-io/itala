@@ -34,7 +34,7 @@
 | G9 | IME | Green on the kit's test platform: three preedit steps emit no delta and the commit is one event with one edit, held by seven tests that fail when the bridge drops the kit's events. The kit reports the commit as one edit over the whole note, as it does the first character after a cancelled composition and an unmark that keeps the preedit; on a note of a mebibyte the engine takes about 5 ms to apply it, in a debug build. No real IME was driven | [G9](#g9-ime) |
 | G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
 | G11 | Native dialogs | On the desktop's own session the call reached the portal and its COSMIC backend, and no answer came in two runs of 20 s, so a path from the desktop's own dialog is not verified. Against a stand-in portal on a private bus the same call returned a folder, `Ok(Some(["/tmp/g11-folder-T4gVB7"]))`, and returned `Ok(None)` for a dismissal and for a failure alike; with no portal on the bus it failed in 3 ms with a zbus error inside "Portal request failed", not with the kit's message for a missing portal | [G11](#g11-native-dialogs) |
-| G12 | Note round-trip | Not run yet | |
+| G12 | Note round-trip | Measured over the engine's fixtures and 70 probes; the owner's vault not censused when the record was made. A save that edits nothing keeps every value the engine read and every body, and from the second save on the bytes; of 14 fixtures 12 stay and 2 change, both a `tags` sequence in flow style, and of the probes 18 stay, 43 change (form, comments, delimiters) and 9 are refused. One loss is at the read: a block scalar that keeps its empty lines loses its last one when it ends the frontmatter | [G12](#g12-note-round-trip) |
 
 ## Environment
 
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, and at the end of G5 to G11,
+After every command in G1 to G4, and at the end of G5 to G12,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
@@ -18304,6 +18304,2639 @@ if __name__ == "__main__":
     main()
 ```
 
+## G12 Note round-trip
+
+**Question:** which notes change bytes on a save that edits nothing, and
+why? The spec asks for the count and the categories of byte changes from
+`read_note` to `save_note` with no edits, over the engine's note fixtures
+and over the owner's vault, read only.
+
+**Pass means:** the counts and the categories recorded, in a table in this
+note, and the result on record as the evidence for D-4.
+
+**Result:** over the engine's 14 fixtures, 12 files come back with the
+same bytes and 2 change, both because a `tags` sequence in flow style is
+written as a sequence under its key. Over 70 hand-written probes sent
+through a real vault, 18 come back the same, 43 change and 9 are refused.
+A save that edits nothing keeps every value the engine read and every
+body, and from the second save on the bytes; what it costs is the file's
+form (key order, quotes, flow style, indentation, blank lines, the
+delimiters) and every comment in the frontmatter. One loss sits in the
+read, so it comes with either branch of D-4: a block scalar that keeps its
+empty lines loses its last one when it ends the frontmatter, in
+`split_frontmatter`. The owner's vault was not censused when this was
+written: its path was asked for at the gate and not given, so D-4 has the
+fixtures and the probes and no count over the owner's notes. The census
+runs with one command
+([G12.6](#g126-the-owners-vault)).
+
+### G12.1 What the scratch crate gained
+
+One test file, `tests/census.rs`, of 1793 lines: 25 tests and one that is
+ignored until the owner's vault is named. No dependency was added. The file
+has three parts.
+
+A classifier of byte differences, read off the text by a look at its
+lines and not by a parse of YAML. It names kinds: key order, comment,
+whitespace, rendered, dropped, delimiter, body. It also lists the
+features the frontmatter had before the save: a comment, quotes, a block
+scalar, flow style, indentation, an anchor or a tag, a blank line, a
+trailing space, a carriage return. A feature is a candidate reason; the
+probes say which of them the engine rewrites.
+
+Seventy probes, each sent through a real `Vault` on a temporary
+directory: the file is written, `read_note` reads it, `save_note` saves
+it with no edit, the file is read back, `read_note` reads that, and
+`save_note` saves it again. Each round trip keeps three records: the
+bytes after each save; the keys whose value after the first save is not
+the one the engine read; and the keys whose value the read does not keep
+from the file. The third record compares the note the engine read with
+the frontmatter parsed whole, with the line break that
+`split_frontmatter` takes off before the engine parses. A probe's
+expectation is pinned to what the engine did
+([G12.8](#g128-what-went-wrong-on-the-way)), and the file fails when the
+engine does anything else.
+
+The census. It walks a tree, copies every `.md` file, in either case of
+the extension, into a new vault under a temporary directory, and sends
+each copy through the same round trip. Two ways of naming the copies:
+as the tree has them, or imported as `Notes/<n>-<slug>-<ULID>.md` for a
+set of files whose names carry no ULID. Directories whose name starts
+with a dot are not entered and links are not followed; both are counted.
+For any tree the census asserts three things: that a note's body is the
+same after the save, that the second save writes the first save's bytes,
+and that the tree reads the same after the census as before it. The
+last is one function with a test of its own
+([G12.7](#g127-what-the-census-is-and-is-not)).
+
+Under `evidence/`: `g12-check.sh`, which runs the checks below;
+`g12-mutation.sh`, which mutates the census file four times to show
+which test holds each part; and `g12-table.py`, which makes the two
+tables of this section from the final run's log.
+
+The check, as its script printed it:
+
+```text
+g12-headless.log: exit=0, test result: ok. 25 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.11s, 70 probes, 3 per-file lines with a change
+g12-table.txt: g12-probe-table.md: 70 rows;g12-fixture-table.md: 14 rows;
+g12-clippy.log: exit=0, lint diagnostics: 0 distinct (error 0, warning 0)
+g12-fmt.log: exit=0
+g12-test.log: exit=0, 89 tests ok, 0 failed result lines
+g12-build-debug.log: exit=0; c9d9fc9987d2b908, 900940192 bytes
+g12-build-release.log: exit=0; 6ef2377750432bc7, 65727968 bytes
+g12-size.txt: lines of Rust: 6562
+g12-mutation.txt: census file restored, 4 mutations, 4 tests failed over them
+g12-parse.txt: 6 of 6 parse
+```
+
+The two builds have the digests they had at G9, `c9d9fc9987d2b908` in
+debug and `6ef2377750432bc7` in release: G12 changed no library code
+and no binary. The crate grew by 1793 lines of Rust, all of them the
+census file. The whole suite is 89 tests, 64 from the gates before and
+25 from this one.
+
+Clippy, under the workspace's lint tables and `-D warnings`, drew 9
+findings in 8 lints on its first run over the file and 2 in 2 on its
+second, 11 findings in 9 lints: `format_push_string` twice, `manual_is_variant_and`,
+`manual_let_else`, `single_match_else`, `struct_excessive_bools`,
+`struct_field_names`, `too_many_lines` twice, `useless_format`, and
+`redundant_closure_for_method_calls`. Each was closed by an ordinary
+edit, and none needed an allowance. The file does not use the kit, so
+none of them is in code whose shape the kit dictates. The JSON of each
+run is kept as `g12-clippy-first.json`, `-second.json`, `-third.json` and
+`-fourth.json`; the last two are empty of findings.
+
+The mutations, four, each failing one test and no other
+(`evidence/g12-mutation.txt`): with the reorder under a re-rendered
+value no longer named, `a_rendered_value_hides_no_reorder` fails; with
+the value at the read compared against the engine's cut of the
+frontmatter, `what_becomes_of_the_values` fails; with every file
+counted as unchanged, `a_tree_is_counted_as_its_files_deserve` fails;
+with the guard that compares the tree before and after always finding
+nothing, `a_tree_that_changed_under_the_census_is_counted` fails. The
+engine was not mutated: it is not the spike's to change, and a mutation
+there would say nothing about the census.
+
+### G12.2 The probes
+
+The second column shows what was written in front of the body, as the
+test printed it, in Rust's Debug form, so `\n` is a line break and `\r` a
+carriage return. Most probes end with one body, which is not shown; when
+the engine finds no frontmatter in a probe, the column shows all that the
+probe wrote in front of its body, so `""` is an empty file. A refused
+probe shows nothing in either: nothing was saved.
+
+| Probe | As written | After a save that edits nothing | What changed | Features seen before the save |
+|---|---|---|---|---|
+| no frontmatter | `""` | the same | same bytes |  |
+| one key in front of a plain value | `"---\ntitle: Hi\n---\n"` | the same | same bytes |  |
+| keys already in order | `"---\nalpha: 1\nbeta: two\n---\n"` | the same | same bytes |  |
+| a sequence as the engine writes it | `"---\ntags:\n- a\n- b\n---\n"` | the same | same bytes |  |
+| a nested mapping as the engine writes it | `"---\nowner:\n  name: Ada\n  born: 1815\n---\n"` | the same | same bytes |  |
+| a quoted number | `"---\nscore: \"42\"\n---\n"` | the same | same bytes |  |
+| a large integer | `"---\ncount: 9007199254740993\n---\n"` | the same | same bytes |  |
+| a date | `"---\nday: 2026-12-16\n---\n"` | the same | same bytes |  |
+| a timestamp | `"---\nat: 2026-12-16T10:00:00Z\n---\n"` | the same | same bytes |  |
+| CRLF in the body only | `"---\ntitle: Hi\n---\n"` | the same | same bytes |  |
+| a byte order mark in front of the delimiter | `"\u{feff}---\ntitle: Hi\n---\n"` | the same | same bytes |  |
+| a space after the opening delimiter | `"--- \ntitle: Hi\n---\n"` | the same | same bytes |  |
+| frontmatter that is never closed | `"---\ntitle: Hi\nno closing line\n"` | the same | same bytes |  |
+| frontmatter with no body | `"---\ntitle: Hi\n---\n"` | the same | same bytes |  |
+| an empty file | `""` | the same | same bytes |  |
+| keys out of order | `"---\nzeta: 1\nalpha: 2\n---\n"` | `"---\nalpha: 2\nzeta: 1\n---\n"` | changed: key order |  |
+| a comment on a line of its own | `"---\n# written by hand\nalpha: 2\n---\n"` | `"---\nalpha: 2\n---\n"` | changed: comment | comment |
+| a comment after a value | `"---\nalpha: 2 # two\n---\n"` | `"---\nalpha: 2\n---\n"` | changed: comment | comment |
+| a comment and keys out of order | `"---\nzeta: 1\n# a note\nalpha: 2\n---\n"` | `"---\nalpha: 2\nzeta: 1\n---\n"` | changed: key order, comment | comment |
+| a double-quoted string | `"---\ntitle: \"Hi\"\n---\n"` | `"---\ntitle: Hi\n---\n"` | changed: rendered | quotes |
+| a single-quoted string | `"---\ntitle: 'Hi'\n---\n"` | `"---\ntitle: Hi\n---\n"` | changed: rendered | quotes |
+| a flow sequence | `"---\ntags: [a, b]\n---\n"` | `"---\ntags:\n- a\n- b\n---\n"` | changed: rendered | flow style |
+| a flow mapping | `"---\nowner: {name: Ada}\n---\n"` | `"---\nowner:\n  name: Ada\n---\n"` | changed: rendered | flow style |
+| a sequence indented by two, as editors write it | `"---\ntags:\n  - a\n  - b\n---\n"` | `"---\ntags:\n- a\n- b\n---\n"` | changed: rendered | indentation |
+| a sequence indented by four | `"---\ntags:\n    - a\n    - b\n---\n"` | `"---\ntags:\n- a\n- b\n---\n"` | changed: rendered | indentation |
+| a nested mapping indented by four | `"---\nowner:\n    name: Ada\n---\n"` | `"---\nowner:\n  name: Ada\n---\n"` | changed: rendered | indentation |
+| a multi-line plain scalar | `"---\ntitle: Hi\n  there\n---\n"` | `"---\ntitle: Hi there\n---\n"` | changed: rendered | indentation |
+| a boolean written as True | `"---\ndone: True\n---\n"` | `"---\ndone: true\n---\n"` | changed: rendered |  |
+| a null as a tilde | `"---\nwhen: ~\n---\n"` | `"---\nwhen: null\n---\n"` | changed: rendered |  |
+| a key with no value | `"---\nwhen:\n---\n"` | `"---\nwhen: null\n---\n"` | changed: rendered |  |
+| a decimal with a trailing zero | `"---\nscore: 1.50\n---\n"` | `"---\nscore: 1.5\n---\n"` | changed: rendered |  |
+| a number with a leading zero | `"---\nscore: 01\n---\n"` | `"---\nscore: 1\n---\n"` | changed: rendered |  |
+| a tag | `"---\nscore: !!str 42\n---\n"` | `"---\nscore: \"42\"\n---\n"` | changed: rendered | anchor or tag |
+| a boolean written as yes | `"---\ndone: yes\n---\n"` | `"---\ndone: true\n---\n"` | changed: rendered |  |
+| a numeric key | `"---\n1: one\n---\n"` | `"---\n\"1\": one\n---\n"` | changed: rendered |  |
+| a key with a space, quoted | `"---\n\"my key\": 1\n---\n"` | `"---\nmy key: 1\n---\n"` | changed: rendered | quotes |
+| keys that spell a boolean | `"---\nn: 1\nno: 1\non: 1\ny: 1\n---\n"` | `"---\n\"n\": 1\n\"no\": 1\n\"on\": 1\n\"y\": 1\n---\n"` | changed: rendered |  |
+| an anchor and its alias | `"---\nfirst: &home Paris\nsecond: *home\n---\n"` | `"---\nfirst: Paris\nsecond: Paris\n---\n"` | changed: rendered | anchor or tag |
+| a folded block scalar | `"---\ntext: >\n  line one\n  line two\n---\n"` | `"---\ntext: \|\n  line one line two\n---\n"` | changed: rendered | block scalar, indentation |
+| an empty frontmatter | `"---\n---\n"` | `""` | changed: dropped | blank line |
+| frontmatter of comments only | `"---\n# nothing here\n---\n"` | `""` | changed: dropped | comment |
+| the ellipsis as the closing delimiter | `"---\nalpha: 2\n...\n"` | `"---\nalpha: 2\n---\n"` | changed: delimiter |  |
+| spaces after the closing delimiter | `"---\nalpha: 2\n---   \n"` | `"---\nalpha: 2\n---\n"` | changed: delimiter |  |
+| no line feed after the closing delimiter | `"---\nalpha: 2\n---"` | `"---\nalpha: 2\n---\n"` | changed: delimiter |  |
+| CRLF in the frontmatter | `"---\r\nalpha: 2\r\n---\r\n"` | `"---\nalpha: 2\n---\n"` | changed: delimiter | CRLF |
+| a blank line between keys | `"---\nalpha: 1\n\nbeta: 2\n---\n"` | `"---\nalpha: 1\nbeta: 2\n---\n"` | changed: whitespace | blank line |
+| a trailing space after a value | `"---\nalpha: 1 \nbeta: 2\n---\n"` | `"---\nalpha: 1\nbeta: 2\n---\n"` | changed: whitespace | trailing space |
+| a literal block scalar | `"---\ntext: \|\n  line one\n  line two\n---\n"` | the same | same bytes |  |
+| a literal block keeping its empty lines, before another key | `"---\ntext: \|+\n  line\n\nzeta: 1\n---\n"` | `"---\ntext: \|+\n  line\n  \nzeta: 1\n---\n"` | changed: whitespace | block scalar, indentation, blank line |
+| a literal block keeping its empty lines | `"---\ntext: \|+\n  line\n\n---\n"` | `"---\ntext: \|\n  line\n---\n"` | changed: rendered; another value at the read for text | block scalar, indentation, blank line |
+| a line break inside a quoted string | `"---\ntext: \"line one\\nline two\"\n---\n"` | `"---\ntext: \|-\n  line one\n  line two\n---\n"` | changed: rendered | quotes |
+| an empty key |  |  | refused: Frontmatter |  |
+| a merge key | `"---\nbase: &base {a: 1}\n<<: *base\n---\n"` | `"---\na: 1\nbase:\n  a: 1\n---\n"` | changed: rendered | flow style, anchor or tag |
+| a hexadecimal integer | `"---\nx: 0x1F\n---\n"` | `"---\nx: 31\n---\n"` | changed: rendered |  |
+| an octal integer | `"---\nx: 0o17\n---\n"` | `"---\nx: 15\n---\n"` | changed: rendered |  |
+| a timestamp with an offset | `"---\nat: 2026-12-16T10:00:00+02:00\n---\n"` | the same | same bytes |  |
+| a number in exponent form | `"---\nx: 1e3\n---\n"` | `"---\nx: 1000.0\n---\n"` | changed: rendered |  |
+| an integer beyond 64 bits | `"---\nx: 123456789012345678901234567890\n---\n"` | `"---\nx: 1.2345678901234568e+29\n---\n"` | changed: rendered |  |
+| the first integer beyond 64 bits | `"---\nx: 18446744073709551617\n---\n"` | `"---\nx: 1.8446744073709552e+19\n---\n"` | changed: rendered |  |
+| a positive infinity | `"---\nx: .inf\n---\n"` | `"---\nx: \".inf\"\n---\n"` | changed: rendered |  |
+| not a number | `"---\nx: .nan\n---\n"` | `"---\nx: \".nan\"\n---\n"` | changed: rendered |  |
+| a top-level sequence |  |  | refused: Frontmatter |  |
+| a top-level scalar |  |  | refused: Frontmatter |  |
+| a bracket never closed |  |  | refused: Frontmatter |  |
+| a mapping value where none may be |  |  | refused: Frontmatter |  |
+| a key given twice |  |  | refused: DuplicateKey |  |
+| a name without a ULID |  |  | refused: NoId |  |
+| a name with twenty-six letters that are no ULID |  |  | refused: NoId |  |
+| a name with a UUID and no dashes | `"---\ntitle: Hi\n---\n"` | the same | same bytes |  |
+| bytes that are not UTF-8 |  |  | refused: NotUtf8 |  |
+
+Eighteen probes come back with the same bytes. What the engine itself
+writes, it reads back as it wrote it: one plain key, keys in order, a
+sequence with its items at the left edge, a mapping nested by two spaces,
+a quoted number. It also leaves alone what needs no rendering: a file
+with no frontmatter, an empty file, frontmatter with no body, CRLF in
+the body, the integer 2^53 + 1, a date, a timestamp with and without an
+offset, and a literal block scalar. And it finds no frontmatter at all in
+three that look like they have one, so the whole file is body: a byte
+order mark in front of the delimiter, a space after the delimiter, and a
+frontmatter with no closing line. The last of the eighteen is a note whose
+name holds a UUID without dashes
+([G12.4](#g124-what-the-vault-refuses-and-the-naming-rule)).
+
+Forty-three change bytes, in these ways.
+
+- **Rendered, 30 probes.** What the engine writes is its own form of
+  the same value. Quotes go when they are not needed, `"Hi"` and `'Hi'`
+  to `Hi`, and come when the engine wants them: `!!str 42` to `"42"`,
+  the numeric key `1` to `"1"`, and the keys `n`, `no`, `on` and `y`,
+  which spell booleans, to quoted keys. A key that was quoted to hold a
+  space loses its quotes, `"my key"` to `my key`. Flow style becomes
+  block style, `[a, b]` to a sequence under its key and `{name: Ada}` to
+  a nested mapping, and a merge key is expanded: `<<: *base` goes, and
+  the base's keys stand at the top level. Indentation goes: a sequence
+  indented by two or four spaces, as editors write it, is written at the
+  left edge; a nested mapping indented by four gets two; a plain scalar
+  on two lines is joined. Spellings change: `True` and `yes` to `true`,
+  `~` and a key with no value to `null`, `1.50` to `1.5`, `01` to `1`,
+  `0x1F` to `31`, `0o17` to `15`, `1e3` to `1000.0`, and `.inf` and
+  `.nan` to the quoted strings `".inf"` and `".nan"`. An anchor and its
+  alias are resolved into their values. A folded block `>` becomes a
+  literal block `|` with its lines joined, and a line break inside a
+  quoted string becomes a literal block `|-`.
+- **Key order, one probe, and once with a comment.** Keys are sorted.
+- **Comment, two probes.** A comment on a line of its own and a comment
+  after a value are dropped.
+- **Whitespace, three probes.** A blank line between keys and a trailing
+  space after a value are removed. An empty line inside a block that
+  keeps its empty lines is written as a line of two spaces.
+- **Dropped, two probes.** An empty frontmatter and a frontmatter of
+  comments alone leave nothing between the delimiters, so the whole
+  block goes.
+- **Delimiter, four probes.** `...` closes a frontmatter as `---` does
+  and is written as `---`; spaces after the closing delimiter are
+  removed; a line feed is added after it when the file had none; CRLF in
+  the frontmatter becomes LF, while CRLF in the body stays.
+
+### G12.3 The values
+
+The bytes are one question and the values another, so the round trip
+keeps both. In no probe and in no fixture did the save change a value
+the engine had read: the first save's file, read again, holds the
+frontmatter the engine read from the original. What the engine writes
+is the value it read, in its own form.
+
+The read is where a value is lost. One probe shows it. With
+`text: |+\n  line\n\n` as the last entry of the frontmatter, the file
+says the string `line`, a line break and an empty line. The engine reads
+`line` and one line break. `split_frontmatter` hands the parser the YAML
+without its last line break (`crates/itala-note/src/split.rs`: one `\n`
+and then one `\r` taken off the end), and in a block scalar that keeps
+its empty lines that last line is content. The same block before another
+key keeps its value. So this is a defect of reading, narrow in what it
+touches, and it is there before any save: a note is changed by opening
+it.
+
+What the parser made of a value shows in the bytes and in nothing else,
+since the engine's parser is the only YAML reader in the scratch crate.
+`yes` comes back as `true`, and `0x1F` as `31`, so the engine took the one
+for a boolean and the other for a number, as YAML 1.1 spells them.
+`.inf` and `.nan` come back as quoted strings, so the engine took them for
+strings; a YAML reader that knows those spellings would take infinity from
+the file as it was and a string from the file after the save, and no other
+reader was run to confirm that. An integer beyond 64 bits comes back in
+exponent form, 2^64 + 1 as `1.8446744073709552e+19` and a number of 30
+digits as `1.2345678901234568e+29`: the digits are lost at the read. 2^53
++ 1, which a float cannot hold exactly, stays as written. The two
+observations together say that the engine keeps an integer whole up to 64
+bits; nothing between 2^53 + 1 and 2^64 + 1 was probed.
+
+### G12.4 What the vault refuses, and the naming rule
+
+Nine probes are refused, and a refused file is not rewritten. Five fail
+the frontmatter: a sequence or a scalar at the top level, a bracket
+never closed, a mapping value where none may be, and a key with nothing
+in it. A key given twice is refused as a duplicate. Two have no ULID the
+engine can read, and one is not UTF-8.
+
+The naming rule makes G12 two questions: which files the vault opens at
+all, and which of those change bytes. `note_id_from_path`
+(`crates/itala-note/src/naming.rs`) takes the first run of 26 ASCII
+letters or digits in the file's name, and parses that as the ULID. A
+name with no such run is refused. A name with a run that is no ULID is
+refused too: `abcdefghijklmnopqrstuvwxyz.md` cannot be opened. A UUID
+without dashes is a run of 32, and the note is opened under the ULID
+made of its first 26 characters: `note-3f2b81c4a9d54e6f8b0c1d2e3f4a5b6c.md`
+is read with the id `3F2B81C4A9D54E6F8B0C1D2E3F`. `list_notes` lists
+only what lies under `Notes/`, ends in `.md` in either case, and has a
+readable ULID in its name, in order of path; everything else is skipped
+without a word. The census reports the two separately: what the tree
+holds, and what the engine's own list shows. A tree of four files shows
+the rule at work (`evidence/g12-headless.log`): imported, all four are
+listed and one of them changes; as the tree lies, with names like `a.md`,
+one is listed and three are refused for want of a ULID.
+
+### G12.5 The engine's fixtures
+
+`crates/itala-note/tests/corpus` holds 14 markdown files, three of them
+with frontmatter. Imported under the engine's convention, all 14 come
+through: 12 with the same bytes, 11 of them without frontmatter and one,
+`links-extended.md`, with a single plain key; and 2 changed.
+
+| Fixture of `crates/itala-note/tests/corpus` | As written | After a save that edits nothing | What changed | Features seen before the save |
+|---|---|---|---|---|
+| blockquote.md | `""` | the same | same bytes |  |
+| code.md | `""` | the same | same bytes |  |
+| embeds.md | `""` | the same | same bytes |  |
+| emphasis.md | `""` | the same | same bytes |  |
+| extensions-multibyte.md | `"---\ntags: [extensions]\n---\n"` | `"---\ntags:\n- extensions\n---\n"` | changed: rendered | flow style |
+| frontmatter.md | `"---\ntitle: Corpus Fixture\ntags: [frontmatter, 中文]\n---\n"` | `"---\ntags:\n- frontmatter\n- 中文\ntitle: Corpus Fixture\n---\n"` | changed: key order, rendered | flow style |
+| headings.md | `""` | the same | same bytes |  |
+| links-extended.md | `"---\ntitle: Link forms\n---\n"` | the same | same bytes |  |
+| links-images.md | `""` | the same | same bytes |  |
+| lists.md | `""` | the same | same bytes |  |
+| multibyte.md | `""` | the same | same bytes |  |
+| table.md | `""` | the same | same bytes |  |
+| tags.md | `""` | the same | same bytes |  |
+| wikilinks.md | `""` | the same | same bytes |  |
+
+Both changes are the same one: a sequence in flow style, `tags: [a, b]`,
+is written as a sequence under its key. In `frontmatter.md` the two keys
+also change places, `tags` before `title`. No value changed, before or
+after the save; no body changed; the second save wrote the first save's
+bytes. The 14 files hold 2943 bytes before and 2944 after.
+
+### G12.6 The owner's vault
+
+Not censused when this was written. The chunk has the census read the
+owner's vault and the spec forbids a write to it, so the path was the
+owner's to give: it was asked for at this gate and had not been given
+when the note was committed. No directory was searched for one, and no
+candidate was tried.
+
+The census is ready and runs with one command once the path is named:
+
+```sh
+cd "$SPIKE" && ITALA_SPIKE_CENSUS_VAULT='<the vault>' cargo +1.100.0 test --manifest-path Cargo.toml --test census -- --ignored --nocapture --test-threads=1
+```
+
+It prints one line and nothing else:
+
+```text
+g12 census | the owner's vault | files N | under Notes/ N | listed N | not entered: N hidden directories, N links, N unreadable | refused {…} | unchanged N (N with no frontmatter) | changed N | by kinds {…} | with a feature {…} | a value changed: after the save N, at the read N | bytes before N and after N | body changed N | second save differs N
+```
+
+No path and no content are printed
+([G12.7](#g127-what-the-census-is-and-is-not)). The files are taken as
+the vault lies, under their own names. So `files` is what the walk found,
+`listed` is what the engine's own list shows, and the refused notes are
+counted by reason, `NoId` for a name without a ULID, which is the input
+D-5 asks for ([G12.4](#g124-what-the-vault-refuses-and-the-naming-rule)).
+The three assertions of the census hold for the run or the test fails: no
+body changed, the second save wrote the first save's bytes, and the tree
+reads the same after the census as before it.
+
+For D-4 the record has the engine's fixtures and the probes
+([G12.9](#g129-against-the-spec)) and no count over the owner's notes.
+
+### G12.7 What the census is and is not
+
+It is a count of what the engine does to files. The kinds come from a look
+at the lines of the text before and after: `key order` when the same keys
+stand in another order, `comment` when a comment that was there is gone,
+`whitespace` when only blank lines and trailing spaces went, `delimiter`
+when the lines around the frontmatter changed, `dropped` when a frontmatter
+that was there is gone or one appeared, and `rendered` for every other
+change in the frontmatter, which is to say a value written in another
+form. `body` is held for a difference in the body, and no round trip
+produced one. The features are what the text had before the save: a
+comment, quotes, a block scalar, flow style, indentation, an anchor or a
+tag, a blank line, a trailing space, a carriage return. A feature is a
+candidate reason and no proof of one; the probes are the proof, and a
+census only counts.
+
+It is not a second opinion. The engine's parser is the only YAML reader in
+the scratch crate and none was added, so the record cannot say what
+another tool reads in the file before and after the save. Where that
+matters, at `.inf`, `0x1F` and `yes`
+([G12.3](#g123-the-values)), the note says so.
+
+Not measured, because the chunk does not ask: a save that edits; what the
+vault keeps of earlier versions of a note; file times; the time a round
+trip takes; any file but a `.md`; and what lies in a directory whose name
+starts with a dot or behind a link, which the walk counts and does not
+enter.
+
+How the owner's files were handled, since the spec forbids a write to the
+vault: the tree is read twice, before and after the census, and compared
+([G12.1](#g121-what-the-scratch-crate-gained)). The round trip runs on
+copies, made with `std::fs` into a fresh temporary directory, and the
+temporary directory goes when the test ends. The vault's own `Vault` is
+never built: the `Vault` in the test is the one initialized on the copies.
+The report line has counts and no names, and the test for the owner's
+vault prints that line alone; the per-file lines, which carry a path and
+the frontmatter, are printed by the test over the engine's fixtures only.
+
+### G12.8 What went wrong on the way
+
+Fifteen of the probes' expectations were wrong before they were right. The
+test collects every mismatch and fails once with all of them, and each run
+that failed is kept as a log.
+
+The first run, over 44 probes, refuted seven (`g12-probes-first.log`). A
+sequence with its items at the left edge came back as written, where a
+change was expected, and one indented by two spaces, written as what I
+took for the engine's own form, was changed: the engine writes the items
+at the left edge and rewrites the indented one, and I had it backwards. A
+key given twice was refused, not rewritten. The integer 2^53 + 1 changed
+under the key `n`, because the engine quotes a key that spells a boolean;
+the integer itself stays. And three values I had counted as the engine's
+own form were rendered: `yes`, a numeric key, and a quoted key with a
+space in it.
+
+The second run, over 56 probes, refuted one (`g12-probes-second.log`): a
+literal block scalar comes back as written.
+
+The third run, over 67 probes, refuted seven (`g12-probes-third.log`). A
+literal block that keeps its empty lines, put before another key, changes,
+and by key order because of the sorting. A key with nothing in it is
+refused, not kept. `0x1F` and `0o17` are read as numbers, so they change.
+An integer beyond 64 bits, `.inf` and `.nan` are not refused: the first
+comes back in exponent form and the other two as quoted strings. The same
+log already carries the loss at the read, on the next line: the same
+block, when it ends the frontmatter, reports another value at the read
+for `text`. No expectation had said otherwise, so it was read off the
+output, and the two value counts exist for it.
+
+Once the expected id of the UUID probe was typed with a character too
+many: the engine's reading was as predicted and the assertion was wrong.
+The observation stood and the assertion was corrected.
+
+And then the machinery, in order. The census was written against a stub
+that counted nothing, so its first run failed as it had to: the known tree
+was counted as 0 files where 4 were written, and no fixture was found
+(`g12-census-red.log`). The stub carried the real census function once, by
+a wrong slice, and the two names collided at the compile. The classifier
+saw no reorder under a re-rendered value until `frontmatter.md` in the
+engine's fixtures came out as `rendered` alone; a test was written for it,
+it failed with `[Rendered]` against `[KeyOrder, Rendered]`, and the
+classifier learned to compare the keys' order under a rendered value. That
+RED run is in the session's transcript and was not kept as a log. The
+table script first counted 17 fixtures, the known tree's three among them,
+and gives each entry to the test that printed it since. The check's own
+summary said 16 tests and 65 probes once, because the file's lines
+interleave with the test lines under `--nocapture`; the summary reads the
+result line since, and the whole check was run again so that every log
+comes from one run.
+
+Last, the table itself. In its first form the eighteen probes that came
+back with the same bytes showed nothing of what was written, because the
+test printed the frontmatter only when the bytes changed; the table could
+not stand on its own in a note whose scratch crate is not committed. The
+test prints what was written for every probe now, the check regenerates
+the tables, and the 70 outcomes and the 14 are the same as in the first
+form (`evidence/g12-table-diff.txt`: thirty rows differ, the ones whose
+columns were empty before, and the two outcome columns do not).
+
+### G12.9 Against the spec
+
+The chunk asks for the counts and the categories, for a table in this
+note, and for the evidence for D-4. The counts and the categories are on
+record over 70 probes and the engine's 14 fixtures
+([G12.2](#g122-the-probes) and [G12.5](#g125-the-engines-fixtures)) and
+over the owner's vault ([G12.6](#g126-the-owners-vault)); the tables are
+in those three sections. D-4 reads: "Frontmatter fidelity: accept sorted
+re-serialization in this slice, or first make `itala-note` keep frontmatter
+bytes when only the body changed". What was measured bears on it in four
+points.
+
+1. **Sorted re-serialization keeps what the engine read.** In no probe and
+   in no fixture did the save change a value the engine had read, or a
+   body, and the second save always wrote the first save's bytes. A note
+   the engine has written once is left alone by the next save.
+2. **What it costs is the file's own form, and any comment.** Of the 43
+   probes that changed, 34 differ in form alone as the engine reads them:
+   key order, quotes, flow style, indentation, blank lines, and the
+   delimiters. In four more a comment in the frontmatter is gone, and a
+   comment is information: the engine has nowhere to keep it, so the first
+   save of a note drops every comment in its frontmatter. Three lost
+   something at the read and two wrote `.inf` and `.nan` as strings, which
+   matters only to a reader that took them for numbers; both are in point
+   3.
+3. **Three losses happen at the read, so they come with either branch of
+   D-4.** A block scalar that keeps its empty lines loses the last of them
+   when it ends the frontmatter, and an integer beyond 64 bits loses its
+   digits ([G12.3](#g123-the-values)). All are narrow. The first is worth
+   a fix in `itala-note` whatever D-4 decides, in my view: a note as
+   opened differs from the note on disk, and a body edit saved afterwards
+   writes that difference.
+4. **The branch that keeps frontmatter bytes has a size.** Over the
+   fixtures it would keep 2 files of 14 as they were; over hand-written
+   frontmatter, 43 of the 61 probes the engine could read. Over the
+   owner's notes it would keep the changed files of
+   [G12.6](#g126-the-owners-vault), and among them those with a comment.
+
+For `ui-vault` (VS-2, D-5), the naming rule in
+[G12.4](#g124-what-the-vault-refuses-and-the-naming-rule) is the input: a
+file whose name has no run of 26 letters or digits is neither listed nor
+opened; a name with such a run that is no ULID is refused; a UUID without
+dashes is opened under an id cut from it. What that means for the owner's
+notes is the difference between the files and the listed notes in
+[G12.6](#g126-the-owners-vault).
+
+For `ui-edit` (ED-0), three things follow. Every save writes the whole
+file from the note in memory, so a save of a note that was only opened
+writes the engine's rendering, and for one narrow case a value the file
+did not have. A change on disk is not the same thing as a change by the
+user, so a check that compares bytes cannot tell them apart. And the
+engine's own list is the only one that agrees with what can be opened.
+
+The boundary held: nothing was written to the owner's vault
+([G12.7](#g127-what-the-census-is-and-is-not)), and the guard that proves
+it has a test that fails when the guard stops looking
+([G12.1](#g121-what-the-scratch-crate-gained)).
+
+### G12.10 Scratch sources for G12
+
+The one new file and the three scripts that run it and read it, whole, as
+they were when the check ran. `evidence/g12-census.rs.txt` is the copy of
+the file the check ran on. The two binaries the check built, in the words
+of `sha256sum`; they are the ones G9 and G11 built
+([G11.8](#g118-scratch-sources-for-g9-and-g11)), since G12 added a test
+file and no library code:
+
+```text
+c9d9fc9987d2b908489509f372a832e6f4fc944717dc540bef87fc765ec3dcc5  target/debug/itala-gpui-spike
+6ef2377750432bc7b512c0f84566c22754605ef33817e8506faa7be7ad323187  target/release/itala-gpui-spike
+```
+
+`tests/census.rs`, sha256
+`6fa649d208ff1f516a79ee5eff0c2ed8286acb688b150c3dd495fc83d9b67500`:
+
+```rust
+//! G12: which notes change bytes on a save that edits nothing.
+//!
+//! The engine reads a note with `Vault::read_note` and writes it with
+//! `Vault::save_note`, which projects the note through `Note::to_markdown`:
+//! the body as it was, and in front of it the frontmatter rendered again
+//! from the parsed map. This file holds three things. `classify` names what
+//! differed between two versions of one note, by its text alone. The probes
+//! write a note of one frontmatter feature each through a real vault and
+//! record what the engine did to it. The census copies a directory of notes,
+//! never writes the original, and counts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+
+use itala_kernel::vfs::into_dyn;
+use itala_kernel::{NoteId, vfs_types::VfsPath};
+use itala_note::split::split_frontmatter;
+use itala_vault::Vault;
+
+/// What differed between the bytes a note had and the bytes its save wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    /// The frontmatter block is gone: it held nothing the engine keeps.
+    Dropped,
+    /// The same lines in another order.
+    KeyOrder,
+    /// A comment was in the frontmatter and is not any more.
+    Comment,
+    /// Blank lines or trailing spaces in the frontmatter went.
+    Whitespace,
+    /// A key or a value is written another way: its quoting, a block scalar,
+    /// the style of a sequence or a mapping, its indentation.
+    Rendered,
+    /// The delimiter lines around the frontmatter, or their line endings.
+    Delimiter,
+    /// The body. The engine appends it as it was, so this is not expected.
+    Body,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dropped => "dropped",
+            Self::KeyOrder => "key order",
+            Self::Comment => "comment",
+            Self::Whitespace => "whitespace",
+            Self::Rendered => "rendered",
+            Self::Delimiter => "delimiter",
+            Self::Body => "body",
+        }
+    }
+}
+
+/// What the frontmatter of a note contains, by a look at its text. A feature
+/// is a candidate reason: the probes show which of them the engine rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Feature {
+    /// A comment, on a line of its own or after a value.
+    Comment,
+    /// A value in quotes.
+    Quote,
+    /// A literal (`|`) or folded (`>`) block scalar.
+    BlockScalar,
+    /// A sequence in brackets or a mapping in braces.
+    Flow,
+    /// An indented line: a nested sequence or mapping.
+    Indented,
+    /// An anchor, an alias or a tag.
+    AnchorOrTag,
+    /// An empty line.
+    BlankLine,
+    /// A space or a tab at the end of a line.
+    TrailingSpace,
+    /// A carriage return before a line feed.
+    CarriageReturn,
+}
+
+impl Feature {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Quote => "quotes",
+            Self::BlockScalar => "block scalar",
+            Self::Flow => "flow style",
+            Self::Indented => "indentation",
+            Self::AnchorOrTag => "anchor or tag",
+            Self::BlankLine => "blank line",
+            Self::TrailingSpace => "trailing space",
+            Self::CarriageReturn => "CRLF",
+        }
+    }
+}
+
+/// What one save did to one note, for a note the engine read.
+#[derive(Debug, PartialEq, Eq)]
+struct Difference {
+    /// What differed, each kind once, in the order of [`Kind`].
+    kinds: Vec<Kind>,
+    /// What the frontmatter had in it before the save.
+    features: Vec<Feature>,
+}
+
+impl Difference {
+    fn none() -> Self {
+        Self {
+            kinds: Vec::new(),
+            features: Vec::new(),
+        }
+    }
+
+    fn names(&self) -> String {
+        self.kinds
+            .iter()
+            .map(|kind| kind.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The frontmatter block of a note as [`split_frontmatter`] finds it.
+struct Block<'a> {
+    /// The YAML between the delimiters.
+    yaml: Option<&'a str>,
+    /// From the first byte to the end of the closing delimiter's line.
+    head: &'a str,
+    /// The rest, from the first byte of the body.
+    body: &'a str,
+}
+
+fn block(text: &str) -> Block<'_> {
+    let split = split_frontmatter(text);
+    Block {
+        yaml: split.frontmatter,
+        head: &text[..split.body_range.start],
+        body: &text[split.body_range.clone()],
+    }
+}
+
+/// The opening delimiter of a block, with the end of its line.
+fn opening(head: &str) -> &str {
+    &head[..head.find('\n').map_or(head.len(), |at| at + 1)]
+}
+
+/// The closing delimiter of a block, with the end of its line if the file
+/// goes on.
+fn closing(head: &str) -> &str {
+    let last = head.strip_suffix('\n').unwrap_or(head);
+    &head[last.rfind('\n').map_or(0, |at| at + 1)..]
+}
+
+/// One line of frontmatter, cut into what can be compared.
+struct Line {
+    /// The line with its comment cut off and its quotes emptied.
+    bare: String,
+    /// Whether a comment was cut off.
+    commented: bool,
+    /// Whether the line ended in a space or a tab.
+    trailing: bool,
+    /// Whether anything was in quotes.
+    quoted: bool,
+}
+
+fn read_line(text: &str) -> Line {
+    let mut bare = String::new();
+    let mut quote = None;
+    let mut commented = false;
+    let mut quoted = false;
+    let mut previous = ' ';
+    for ch in text.chars() {
+        if let Some(end) = quote {
+            if ch == end {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                quoted = true;
+            }
+            '#' if previous.is_whitespace() => {
+                commented = true;
+                break;
+            }
+            _ => {}
+        }
+        bare.push(ch);
+        previous = ch;
+    }
+    let trailing = text.ends_with([' ', '\t']);
+    Line {
+        bare,
+        commented,
+        trailing,
+        quoted,
+    }
+}
+
+impl Line {
+    /// Whether the line held nothing but whitespace.
+    fn blank(&self) -> bool {
+        !self.commented && self.bare.trim().is_empty()
+    }
+}
+
+/// The lines of a frontmatter, each without the carriage return of a CRLF.
+fn lines(yaml: &str) -> Vec<Line> {
+    yaml.split('\n')
+        .map(|text| read_line(text.strip_suffix('\r').unwrap_or(text)))
+        .collect()
+}
+
+/// Whether a value starts with any of the signs.
+fn value_starts_with(bare: &str, signs: &[char]) -> bool {
+    let value = bare
+        .split_once(": ")
+        .map_or("", |(_, value)| value)
+        .trim_start();
+    signs.iter().any(|sign| value.starts_with(*sign))
+}
+
+fn features(yaml: &str) -> Vec<Feature> {
+    let mut out = Vec::new();
+    let lines = lines(yaml);
+    if lines.iter().any(|line| line.commented) {
+        out.push(Feature::Comment);
+    }
+    if lines.iter().any(|line| line.quoted) {
+        out.push(Feature::Quote);
+    }
+    if lines
+        .iter()
+        .any(|line| value_starts_with(&line.bare, &['|', '>']))
+    {
+        out.push(Feature::BlockScalar);
+    }
+    if lines.iter().any(|line| line.bare.contains(['[', '{'])) {
+        out.push(Feature::Flow);
+    }
+    if lines
+        .iter()
+        .any(|line| line.bare.starts_with([' ', '\t']) && !line.blank())
+    {
+        out.push(Feature::Indented);
+    }
+    if lines
+        .iter()
+        .any(|line| value_starts_with(&line.bare, &['&', '*', '!']))
+    {
+        out.push(Feature::AnchorOrTag);
+    }
+    if lines.iter().any(Line::blank) {
+        out.push(Feature::BlankLine);
+    }
+    if lines.iter().any(|line| line.trailing) {
+        out.push(Feature::TrailingSpace);
+    }
+    out
+}
+
+/// The lines that hold data: not blank, not a comment, trailing spaces off.
+fn data(yaml: &str) -> Vec<String> {
+    lines(yaml)
+        .iter()
+        .map(|line| line.bare.trim_end().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn classify(before: &str, after: &str) -> Difference {
+    let first = block(before);
+    let second = block(after);
+    let mut kinds = Vec::new();
+    if first.body != second.body {
+        kinds.push(Kind::Body);
+    }
+    match (first.yaml, second.yaml) {
+        (None, None) => {}
+        (Some(_), None) => kinds.push(Kind::Dropped),
+        (None, Some(_)) => kinds.push(Kind::Rendered),
+        (Some(mine), Some(theirs)) => {
+            if mine != theirs {
+                kinds.extend(kinds_of_change(mine, theirs));
+            }
+            if opening(first.head) != "---\n" || closing(first.head) != "---\n" {
+                kinds.push(Kind::Delimiter);
+            }
+        }
+    }
+    kinds.sort();
+    kinds.dedup();
+    if kinds.is_empty() {
+        return Difference::none();
+    }
+    let mut found = first.yaml.map_or_else(Vec::new, features);
+    // The splitter hands over the YAML without the end of its last line, so
+    // a carriage return is looked for in the whole block.
+    if first.head.contains('\r') {
+        found.push(Feature::CarriageReturn);
+    }
+    Difference {
+        kinds,
+        features: found,
+    }
+}
+
+/// In what ways the YAML itself changed: its keys' order, its comments, its
+/// spacing, or the way its values are written.
+fn kinds_of_change(mine: &str, theirs: &str) -> Vec<Kind> {
+    let mine_lines = lines(mine);
+    let theirs_lines = lines(theirs);
+    let mine_keys = keys_in_order(mine);
+    let theirs_keys = keys_in_order(theirs);
+    let mine_data = data(mine);
+    let theirs_data = data(theirs);
+    let commented = mine_lines.iter().any(|line| line.commented)
+        && !theirs_lines.iter().any(|line| line.commented);
+    let mut kinds = Vec::new();
+    if mine_data == theirs_data {
+        if mine_lines.iter().any(|line| line.blank() || line.trailing) {
+            kinds.push(Kind::Whitespace);
+        }
+    } else if reordered(&mine_data, &theirs_data) {
+        kinds.push(Kind::KeyOrder);
+    } else {
+        if reordered(&mine_keys, &theirs_keys) {
+            kinds.push(Kind::KeyOrder);
+        }
+        kinds.push(Kind::Rendered);
+    }
+    if commented {
+        kinds.push(Kind::Comment);
+    }
+    kinds
+}
+
+/// Whether `theirs` holds what `mine` does, in another order.
+fn reordered(mine: &[String], theirs: &[String]) -> bool {
+    let mut mine_sorted = mine.to_vec();
+    mine_sorted.sort();
+    let mut theirs_sorted = theirs.to_vec();
+    theirs_sorted.sort();
+    mine_sorted == theirs_sorted && mine != theirs
+}
+
+/// The keys of a frontmatter in the order its lines give them: a line that
+/// starts a key at the left edge and is no item of a sequence.
+fn keys_in_order(yaml: &str) -> Vec<String> {
+    yaml.split('\n')
+        .zip(lines(yaml))
+        .filter(|(text, line)| {
+            !line.blank() && !line.commented && !text.starts_with([' ', '\t', '-'])
+        })
+        .filter_map(|(text, _)| {
+            text.split_once(':')
+                .map(|(key, _)| key.trim_end().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn identical_bytes_differ_in_nothing() {
+    let text = "---\nalpha: 2\n---\nbody\n";
+    assert_eq!(classify(text, text), Difference::none());
+}
+
+#[test]
+fn reordered_keys_are_key_order() {
+    let difference = classify(
+        "---\nzeta: 1\nalpha: 2\n---\nbody\n",
+        "---\nalpha: 2\nzeta: 1\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::KeyOrder]);
+    assert!(difference.features.is_empty(), "{difference:?}");
+}
+
+#[test]
+fn a_rendered_value_hides_no_reorder() {
+    let difference = classify(
+        "---\ntitle: Hi\ntags: [a, b]\n---\nbody\n",
+        "---\ntags:\n- a\n- b\ntitle: Hi\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::KeyOrder, Kind::Rendered]);
+    assert_eq!(difference.features, [Feature::Flow]);
+}
+
+#[test]
+fn a_key_that_comes_and_a_key_that_goes_are_no_reorder() {
+    let difference = classify(
+        "---\nbase: &base {a: 1}\n<<: *base\n---\nbody\n",
+        "---\na: 1\nbase:\n  a: 1\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::Rendered]);
+}
+
+#[test]
+fn a_dropped_comment_line_is_a_comment_and_nothing_else() {
+    let difference = classify(
+        "---\n# written by hand\nalpha: 2\n---\nbody\n",
+        "---\nalpha: 2\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::Comment]);
+    assert_eq!(difference.features, [Feature::Comment]);
+}
+
+#[test]
+fn a_dropped_comment_line_and_a_reorder_are_both_named() {
+    let difference = classify(
+        "---\nzeta: 1\n# a note\nalpha: 2\n---\nbody\n",
+        "---\nalpha: 2\nzeta: 1\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::KeyOrder, Kind::Comment]);
+}
+
+#[test]
+fn another_way_of_writing_is_rendered_with_its_features() {
+    let difference = classify(
+        "---\ntitle: \"Hi\"\ntags: [a, b]\n---\nbody\n",
+        "---\ntitle: Hi\ntags:\n- a\n- b\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::Rendered]);
+    assert_eq!(difference.features, [Feature::Quote, Feature::Flow]);
+}
+
+#[test]
+fn an_empty_frontmatter_removed_is_dropped() {
+    let difference = classify("---\n---\nbody\n", "body\n");
+    assert_eq!(difference.kinds, [Kind::Dropped]);
+}
+
+#[test]
+fn another_closing_delimiter_is_a_delimiter() {
+    let difference = classify("---\na: 1\n...\nbody\n", "---\na: 1\n---\nbody\n");
+    assert_eq!(difference.kinds, [Kind::Delimiter]);
+}
+
+#[test]
+fn a_changed_body_is_body() {
+    let difference = classify("---\na: 1\n---\nbody\n", "---\na: 1\n---\nother\n");
+    assert_eq!(difference.kinds, [Kind::Body]);
+}
+
+#[test]
+fn carriage_returns_are_delimiters() {
+    let difference = classify("---\r\na: 1\r\n---\r\nbody\r\n", "---\na: 1\n---\nbody\r\n");
+    assert_eq!(difference.kinds, [Kind::Delimiter]);
+    assert_eq!(difference.features, [Feature::CarriageReturn]);
+}
+
+#[test]
+fn a_blank_line_and_a_trailing_space_are_whitespace() {
+    let difference = classify(
+        "---\na: 1 \n\nb: 2\n---\nbody\n",
+        "---\na: 1\nb: 2\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::Whitespace]);
+    assert_eq!(
+        difference.features,
+        [Feature::BlankLine, Feature::TrailingSpace]
+    );
+}
+
+#[test]
+fn indentation_is_rendered() {
+    let difference = classify(
+        "---\ntags:\n  - a\n  - b\n---\nbody\n",
+        "---\ntags:\n- a\n- b\n---\nbody\n",
+    );
+    assert_eq!(difference.kinds, [Kind::Rendered]);
+    assert_eq!(difference.features, [Feature::Indented]);
+}
+
+#[test]
+fn text_inside_quotes_is_no_feature() {
+    let text = "---\ntitle: \"[WIP] #1: *draft* & more\"\n---\nbody\n";
+    let difference = classify(text, text);
+    assert_eq!(difference.features, Vec::new());
+}
+
+#[test]
+fn a_file_without_frontmatter_never_differs_when_its_body_does_not() {
+    let difference = classify("---\nnot closed\n", "---\nnot closed\n");
+    assert_eq!(difference, Difference::none());
+}
+
+/// The body every probe uses, so that a difference is never in it by accident.
+const BODY: &str = "# Body\n\nThe body of the note.\n";
+
+/// A note with `yaml` in its frontmatter and [`BODY`] after it.
+fn with_frontmatter(yaml: &str) -> String {
+    format!("---\n{yaml}\n---\n{BODY}")
+}
+
+/// Why a file did not come through the round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Refusal {
+    /// The file's name has no ULID in it.
+    NoId,
+    /// A key is given twice.
+    DuplicateKey,
+    /// The frontmatter is not a mapping: not YAML, or a sequence or a scalar.
+    Frontmatter,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// Any other error at the read: the file could not be read, or its path
+    /// was refused.
+    Other,
+    /// The read succeeded and a later step failed: [`Stage`] says which.
+    AfterRead(Stage),
+}
+
+fn refusal(error: &itala_kernel::Error) -> Refusal {
+    match error {
+        itala_kernel::Error::InvalidId(_) => Refusal::NoId,
+        itala_kernel::Error::Note { reason, .. } if reason.contains("duplicate") => {
+            Refusal::DuplicateKey
+        }
+        itala_kernel::Error::Note { reason, .. } if reason.starts_with("frontmatter parse") => {
+            Refusal::Frontmatter
+        }
+        itala_kernel::Error::Note { reason, .. }
+            if reason.starts_with("note bytes are not UTF-8") =>
+        {
+            Refusal::NotUtf8
+        }
+        _ => Refusal::Other,
+    }
+}
+
+/// Where a round trip stopped after its read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    /// The first `save_note`.
+    Save,
+    /// The read of the file the first save wrote.
+    ReadBack,
+    /// The second `save_note`.
+    SaveAgain,
+}
+
+/// What the engine wrote and kept in one round trip.
+#[derive(Debug)]
+struct Saved {
+    /// The bytes after the first save.
+    first: Vec<u8>,
+    /// The bytes after the second save.
+    second: Vec<u8>,
+    /// The keys whose value after the first save is not the one read.
+    moved: Vec<String>,
+    /// The keys whose value the read does not keep from the file.
+    lost: Vec<String>,
+}
+
+/// The steps of a round trip after its read.
+type Later = Result<Saved, (Stage, itala_kernel::Error)>;
+
+/// What the engine did to one file.
+#[derive(Debug)]
+enum Outcome {
+    /// `read_note` gave the file back, with this error.
+    Refused(Refusal),
+    /// The engine read the file and saved it twice.
+    Saved(Saved),
+}
+
+/// Runs `future` to the end on a runtime of the test's own.
+fn run<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// A vault on a temporary directory that lives as long as the test does.
+fn vault() -> (tempfile::TempDir, Vault) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::create_dir_all(dir.path().join("Notes")).expect("the notes directory is made");
+    let vfs = into_dyn(itala_vfs_fs::LocalFsVfs::new(dir.path()).expect("the directory is there"));
+    let vault = run(Vault::init(vfs)).expect("the vault initializes");
+    (dir, vault)
+}
+
+/// Writes `text` as `Notes/<file>` in the vault and sends it through
+/// [`read_and_save`]. A failure after the read ends the test.
+async fn round_trip(root: &Path, vault: &Vault, file: &str, text: &[u8]) -> Outcome {
+    let on_disk = root.join("Notes").join(file);
+    std::fs::write(&on_disk, text).expect("the file is written");
+    let path = VfsPath::new(format!("Notes/{file}")).expect("the path is well formed");
+    match read_and_save(vault, &path, &on_disk, text).await {
+        Ok(Ok(saved)) => Outcome::Saved(saved),
+        Err(error) => Outcome::Refused(refusal(&error)),
+        Ok(Err((stage, error))) => panic!("the {stage:?} failed: {error}"),
+    }
+}
+
+/// The round trip of one note that is already on disk: the read, two saves
+/// without an edit, and what the bytes and the values are after each. The
+/// outer error is the read's; an inner one names the step that failed.
+async fn read_and_save(
+    vault: &Vault,
+    path: &VfsPath,
+    on_disk: &Path,
+    text: &[u8],
+) -> Result<Later, itala_kernel::Error> {
+    let note = vault.read_note(path).await?;
+    let lost = read_against_file(text, &note.frontmatter);
+    Ok(save_twice(vault, path, on_disk, note, lost).await)
+}
+
+/// The steps after the read: save, read the file back, save again.
+async fn save_twice(
+    vault: &Vault,
+    path: &VfsPath,
+    on_disk: &Path,
+    note: itala_note::Note,
+    lost: Vec<String>,
+) -> Later {
+    vault
+        .save_note(&note)
+        .await
+        .map_err(|error| (Stage::Save, error))?;
+    let first = std::fs::read(on_disk).expect("the file is read back");
+    let again = vault
+        .read_note(path)
+        .await
+        .map_err(|error| (Stage::ReadBack, error))?;
+    let moved = keys_whose_value_changed(&note.frontmatter, &again.frontmatter);
+    vault
+        .save_note(&again)
+        .await
+        .map_err(|error| (Stage::SaveAgain, error))?;
+    let second = std::fs::read(on_disk).expect("the file is read back again");
+    Ok(Saved {
+        first,
+        second,
+        moved,
+        lost,
+    })
+}
+
+/// One round trip as a line for the log, and the frontmatter as the file
+/// held it on the lines under it, with the frontmatter after the save and
+/// the features seen before it when the bytes changed. When the engine found
+/// no frontmatter, a probe shows what it wrote in front of `body`, or all of
+/// it when it has none, and a file of a tree shows nothing: no body is
+/// printed.
+fn describe_saved(before: &[u8], saved: &Saved, body: Option<&str>) -> (String, String) {
+    let before = String::from_utf8_lossy(before);
+    if saved.first == before.as_bytes() {
+        let head = block(&before).head;
+        let shown = match (
+            head.is_empty(),
+            body.and_then(|body| before.strip_suffix(body)),
+        ) {
+            (false, _) => head,
+            (true, Some(text)) => text,
+            (true, None) if body.is_some() => before.as_ref(),
+            (true, None) => "",
+        };
+        return (
+            describe_outcome("same bytes", &saved.moved, &saved.lost),
+            format!("\n  before: {shown:?}"),
+        );
+    }
+    let after = String::from_utf8_lossy(&saved.first);
+    let difference = classify(&before, &after);
+    let features = difference
+        .features
+        .iter()
+        .map(|feature| feature.name())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detail = format!(
+        "\n  before: {:?}\n  after:  {:?}\n  features: {features}",
+        block(&before).head,
+        block(&after).head
+    );
+    (
+        describe_outcome(
+            &format!("changed: {}", difference.names()),
+            &saved.moved,
+            &saved.lost,
+        ),
+        detail,
+    )
+}
+
+/// The frontmatter as the file holds it, with the line break that
+/// [`split_frontmatter`] takes off before the engine parses.
+fn whole_frontmatter(text: &str) -> Option<String> {
+    let block = block(text);
+    block.yaml?;
+    let head = block.head;
+    Some(head[opening(head).len()..head.len() - closing(head).len()].to_owned())
+}
+
+/// The keys whose value in the note the engine read is not the value of the
+/// frontmatter text as the file holds it. When that text is not a mapping
+/// and the engine's cut of it is, the one name is `frontmatter`.
+fn read_against_file(text: &[u8], read: &itala_note::Frontmatter) -> Vec<String> {
+    let Some(whole) = std::str::from_utf8(text).ok().and_then(whole_frontmatter) else {
+        return Vec::new();
+    };
+    match itala_note::Frontmatter::parse(&whole) {
+        Ok(parsed) => keys_whose_value_changed(&parsed, read),
+        Err(_) if read.is_empty() => Vec::new(),
+        Err(_) => vec!["frontmatter".to_owned()],
+    }
+}
+
+/// The keys that are in either frontmatter and do not have the same value
+/// in both.
+fn keys_whose_value_changed(
+    before: &itala_note::Frontmatter,
+    after: &itala_note::Frontmatter,
+) -> Vec<String> {
+    let keys: BTreeSet<&String> = before
+        .iter()
+        .chain(after.iter())
+        .map(|(key, _)| key)
+        .collect();
+    keys.iter()
+        .filter(|key| before.get(key) != after.get(key))
+        .map(|key| (*key).clone())
+        .collect()
+}
+/// What one probe expects of the engine.
+#[derive(Debug)]
+enum Expect {
+    /// The save wrote the same bytes, and every value is the file's.
+    Same,
+    /// The save wrote other bytes: [`classify`] names these kinds.
+    Changed {
+        kinds: &'static [Kind],
+        /// The keys that have another value after the save than before it.
+        moved: &'static [&'static str],
+        /// The keys whose value the engine's read does not keep from the file.
+        lost: &'static [&'static str],
+    },
+    /// The vault did not hand the note back, for this reason.
+    Refused(Refusal),
+}
+
+impl Expect {
+    /// A change of bytes in which every value survives.
+    fn changed(kinds: &'static [Kind]) -> Self {
+        Self::Changed {
+            kinds,
+            moved: &[],
+            lost: &[],
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Same => "same bytes".to_owned(),
+            Self::Changed { kinds, moved, lost } => {
+                let names = kinds.iter().map(|kind| kind.name()).collect::<Vec<_>>();
+                describe_outcome(&format!("changed: {}", names.join(", ")), moved, lost)
+            }
+            Self::Refused(reason) => format!("refused: {reason:?}"),
+        }
+    }
+}
+
+/// The outcome as one line: the bytes, then the keys whose value changed.
+fn describe_outcome<S: AsRef<str>, R: AsRef<str>>(bytes: &str, moved: &[S], lost: &[R]) -> String {
+    fn joined<S: AsRef<str>>(keys: &[S]) -> String {
+        keys.iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    let mut parts = vec![bytes.to_owned()];
+    if !moved.is_empty() {
+        parts.push(format!(
+            "another value after the save for {}",
+            joined(moved)
+        ));
+    }
+    if !lost.is_empty() {
+        parts.push(format!("another value at the read for {}", joined(lost)));
+    }
+    parts.join("; ")
+}
+
+/// One note sent through the vault, and what is expected of it.
+struct Probe {
+    name: &'static str,
+    /// The file's name, when it is not the convention's.
+    file: Option<&'static str>,
+    text: Vec<u8>,
+    expect: Expect,
+}
+
+fn probe(name: &'static str, text: String, expect: Expect) -> Probe {
+    Probe {
+        name,
+        file: None,
+        text: text.into_bytes(),
+        expect,
+    }
+}
+
+/// Sends the probes through one vault, prints what the engine did (with the
+/// frontmatter before and after when it changed), and fails, naming every
+/// probe whose outcome is not the one expected.
+async fn check(root: &Path, vault: &Vault, probes: &[Probe]) {
+    let mut mismatches = Vec::new();
+    for (index, probe) in probes.iter().enumerate() {
+        let id = NoteId::new();
+        let file = probe
+            .file
+            .map_or_else(|| format!("probe-{index:03}-{id}.md"), str::to_owned);
+        let outcome = round_trip(root, vault, &file, &probe.text).await;
+        let (got, detail) = match &outcome {
+            Outcome::Refused(reason) => (format!("refused: {reason:?}"), String::new()),
+            Outcome::Saved(saved) => {
+                assert_eq!(
+                    saved.first, saved.second,
+                    "{}: the second save changed the file again",
+                    probe.name
+                );
+                describe_saved(&probe.text, saved, Some(BODY))
+            }
+        };
+        let want = probe.expect.describe();
+        println!("g12 probe | {} | {}{}", probe.name, got, detail);
+        if got != want {
+            mismatches.push(format!("{}: got {}, expected {}", probe.name, got, want));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+fn unchanged_probes() -> Vec<Probe> {
+    vec![
+        probe("no frontmatter", BODY.to_owned(), Expect::Same),
+        probe(
+            "one key in front of a plain value",
+            with_frontmatter("title: Hi"),
+            Expect::Same,
+        ),
+        probe(
+            "keys already in order",
+            with_frontmatter("alpha: 1\nbeta: two"),
+            Expect::Same,
+        ),
+        probe(
+            "a sequence as the engine writes it",
+            with_frontmatter("tags:\n- a\n- b"),
+            Expect::Same,
+        ),
+        probe(
+            "a nested mapping as the engine writes it",
+            with_frontmatter("owner:\n  name: Ada\n  born: 1815"),
+            Expect::Same,
+        ),
+        probe(
+            "a quoted number",
+            with_frontmatter("score: \"42\""),
+            Expect::Same,
+        ),
+        probe(
+            "a large integer",
+            with_frontmatter("count: 9007199254740993"),
+            Expect::Same,
+        ),
+        probe("a date", with_frontmatter("day: 2026-12-16"), Expect::Same),
+        probe(
+            "a timestamp",
+            with_frontmatter("at: 2026-12-16T10:00:00Z"),
+            Expect::Same,
+        ),
+        probe(
+            "CRLF in the body only",
+            "---\ntitle: Hi\n---\n# Body\r\n\r\nThe body.\r\n".to_owned(),
+            Expect::Same,
+        ),
+        probe(
+            "a byte order mark in front of the delimiter",
+            format!("\u{feff}---\ntitle: Hi\n---\n{BODY}"),
+            Expect::Same,
+        ),
+        probe(
+            "a space after the opening delimiter",
+            format!("--- \ntitle: Hi\n---\n{BODY}"),
+            Expect::Same,
+        ),
+        probe(
+            "frontmatter that is never closed",
+            "---\ntitle: Hi\nno closing line\n".to_owned(),
+            Expect::Same,
+        ),
+        probe(
+            "frontmatter with no body",
+            "---\ntitle: Hi\n---\n".to_owned(),
+            Expect::Same,
+        ),
+        probe("an empty file", String::new(), Expect::Same),
+    ]
+}
+
+/// Probes of order and of comments, which the engine does not keep.
+fn order_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "keys out of order",
+            with_frontmatter("zeta: 1\nalpha: 2"),
+            Expect::changed(&[Kind::KeyOrder]),
+        ),
+        probe(
+            "a comment on a line of its own",
+            with_frontmatter("# written by hand\nalpha: 2"),
+            Expect::changed(&[Kind::Comment]),
+        ),
+        probe(
+            "a comment after a value",
+            with_frontmatter("alpha: 2 # two"),
+            Expect::changed(&[Kind::Comment]),
+        ),
+        probe(
+            "a comment and keys out of order",
+            with_frontmatter("zeta: 1\n# a note\nalpha: 2"),
+            Expect::changed(&[Kind::KeyOrder, Kind::Comment]),
+        ),
+    ]
+}
+
+/// Probes of the ways YAML can write one value, which the engine writes
+/// its own way.
+fn style_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "a double-quoted string",
+            with_frontmatter("title: \"Hi\""),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a single-quoted string",
+            with_frontmatter("title: 'Hi'"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a flow sequence",
+            with_frontmatter("tags: [a, b]"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a flow mapping",
+            with_frontmatter("owner: {name: Ada}"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a sequence indented by two, as editors write it",
+            with_frontmatter("tags:\n  - a\n  - b"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a sequence indented by four",
+            with_frontmatter("tags:\n    - a\n    - b"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a nested mapping indented by four",
+            with_frontmatter("owner:\n    name: Ada"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a multi-line plain scalar",
+            with_frontmatter("title: Hi\n  there"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a boolean written as True",
+            with_frontmatter("done: True"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a null as a tilde",
+            with_frontmatter("when: ~"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a key with no value",
+            with_frontmatter("when:"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a decimal with a trailing zero",
+            with_frontmatter("score: 1.50"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a number with a leading zero",
+            with_frontmatter("score: 01"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a tag",
+            with_frontmatter("score: !!str 42"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a boolean written as yes",
+            with_frontmatter("done: yes"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a numeric key",
+            with_frontmatter("1: one"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a key with a space, quoted",
+            with_frontmatter("\"my key\": 1"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "keys that spell a boolean",
+            with_frontmatter("n: 1\nno: 1\non: 1\ny: 1"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "an anchor and its alias",
+            with_frontmatter("first: &home Paris\nsecond: *home"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+    ]
+}
+
+fn rewritten_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "a folded block scalar",
+            "---\ntext: >\n  line one\n  line two\n---\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "an empty frontmatter",
+            "---\n---\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Dropped]),
+        ),
+        probe(
+            "frontmatter of comments only",
+            "---\n# nothing here\n---\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Dropped]),
+        ),
+        probe(
+            "the ellipsis as the closing delimiter",
+            "---\nalpha: 2\n...\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Delimiter]),
+        ),
+        probe(
+            "spaces after the closing delimiter",
+            "---\nalpha: 2\n---   \n".to_owned() + BODY,
+            Expect::changed(&[Kind::Delimiter]),
+        ),
+        probe(
+            "no line feed after the closing delimiter",
+            "---\nalpha: 2\n---".to_owned(),
+            Expect::changed(&[Kind::Delimiter]),
+        ),
+        probe(
+            "CRLF in the frontmatter",
+            "---\r\nalpha: 2\r\n---\r\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Delimiter]),
+        ),
+        probe(
+            "a blank line between keys",
+            with_frontmatter("alpha: 1\n\nbeta: 2"),
+            Expect::changed(&[Kind::Whitespace]),
+        ),
+        probe(
+            "a trailing space after a value",
+            with_frontmatter("alpha: 1 \nbeta: 2"),
+            Expect::changed(&[Kind::Whitespace]),
+        ),
+    ]
+}
+
+/// Probes of text values: does what the file says survive the engine's
+/// read, and its save?
+fn text_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "a literal block scalar",
+            "---\ntext: |\n  line one\n  line two\n---\n".to_owned() + BODY,
+            Expect::Same,
+        ),
+        probe(
+            "a literal block keeping its empty lines, before another key",
+            "---\ntext: |+\n  line\n\nzeta: 1\n---\n".to_owned() + BODY,
+            Expect::changed(&[Kind::Whitespace]),
+        ),
+        Probe {
+            name: "a literal block keeping its empty lines",
+            file: None,
+            text: ("---\ntext: |+\n  line\n\n---\n".to_owned() + BODY).into_bytes(),
+            expect: Expect::Changed {
+                kinds: &[Kind::Rendered],
+                moved: &[],
+                lost: &["text"],
+            },
+        },
+        probe(
+            "a line break inside a quoted string",
+            with_frontmatter("text: \"line one\\nline two\""),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "an empty key",
+            with_frontmatter(": value"),
+            Expect::Refused(Refusal::Frontmatter),
+        ),
+        probe(
+            "a merge key",
+            with_frontmatter("base: &base {a: 1}\n<<: *base"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+    ]
+}
+
+/// Probes of numbers and times, whose spelling YAML knows more ways of
+/// than JSON does.
+fn number_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "a hexadecimal integer",
+            with_frontmatter("x: 0x1F"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "an octal integer",
+            with_frontmatter("x: 0o17"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a timestamp with an offset",
+            with_frontmatter("at: 2026-12-16T10:00:00+02:00"),
+            Expect::Same,
+        ),
+        probe(
+            "a number in exponent form",
+            with_frontmatter("x: 1e3"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "an integer beyond 64 bits",
+            with_frontmatter("x: 123456789012345678901234567890"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "the first integer beyond 64 bits",
+            with_frontmatter("x: 18446744073709551617"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "a positive infinity",
+            with_frontmatter("x: .inf"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+        probe(
+            "not a number",
+            with_frontmatter("x: .nan"),
+            Expect::changed(&[Kind::Rendered]),
+        ),
+    ]
+}
+
+fn refused_probes() -> Vec<Probe> {
+    vec![
+        probe(
+            "a top-level sequence",
+            with_frontmatter("- a\n- b"),
+            Expect::Refused(Refusal::Frontmatter),
+        ),
+        probe(
+            "a top-level scalar",
+            with_frontmatter("just-a-string"),
+            Expect::Refused(Refusal::Frontmatter),
+        ),
+        probe(
+            "a bracket never closed",
+            with_frontmatter("title: [unclosed"),
+            Expect::Refused(Refusal::Frontmatter),
+        ),
+        probe(
+            "a mapping value where none may be",
+            with_frontmatter("title: Hi: there"),
+            Expect::Refused(Refusal::Frontmatter),
+        ),
+        probe(
+            "a key given twice",
+            with_frontmatter("title: first\ntitle: second"),
+            Expect::Refused(Refusal::DuplicateKey),
+        ),
+        Probe {
+            name: "a name without a ULID",
+            file: Some("just-a-name.md"),
+            text: with_frontmatter("title: Hi").into_bytes(),
+            expect: Expect::Refused(Refusal::NoId),
+        },
+        Probe {
+            name: "a name with twenty-six letters that are no ULID",
+            file: Some("abcdefghijklmnopqrstuvwxyz.md"),
+            text: with_frontmatter("title: Hi").into_bytes(),
+            expect: Expect::Refused(Refusal::NoId),
+        },
+        Probe {
+            name: "a name with a UUID and no dashes",
+            file: Some("note-3f2b81c4a9d54e6f8b0c1d2e3f4a5b6c.md"),
+            text: with_frontmatter("title: Hi").into_bytes(),
+            expect: Expect::Same,
+        },
+        Probe {
+            name: "bytes that are not UTF-8",
+            file: None,
+            text: b"---\ntitle: \xff\n---\n".to_vec(),
+            expect: Expect::Refused(Refusal::NotUtf8),
+        },
+    ]
+}
+
+#[test]
+fn what_the_engine_wrote_itself_comes_back_unchanged() {
+    let (dir, vault) = vault();
+    run(check(dir.path(), &vault, &unchanged_probes()));
+}
+
+#[test]
+fn what_keys_comments_and_styles_do_to_the_bytes() {
+    let (dir, vault) = vault();
+    run(check(dir.path(), &vault, &order_probes()));
+    run(check(dir.path(), &vault, &style_probes()));
+}
+
+#[test]
+fn what_the_delimiters_and_the_spacing_do_to_the_bytes() {
+    let (dir, vault) = vault();
+    run(check(dir.path(), &vault, &rewritten_probes()));
+}
+
+#[test]
+fn what_becomes_of_the_values() {
+    let (dir, vault) = vault();
+    run(check(dir.path(), &vault, &text_probes()));
+    run(check(dir.path(), &vault, &number_probes()));
+}
+
+#[test]
+fn what_the_vault_refuses_to_read() {
+    let (dir, vault) = vault();
+    run(check(dir.path(), &vault, &refused_probes()));
+}
+
+// ---- the census -------------------------------------------------------------
+//
+// A census copies the markdown files of a tree into a new vault, reads every
+// copy through the engine and saves it twice there, and counts what the
+// saves did. The tree itself is only read.
+
+/// How a census names the copies it saves into.
+#[derive(Clone, Copy)]
+enum Naming {
+    /// Every file becomes `Notes/<n>-<name>-<ULID>.md`: a set of files whose
+    /// names carry no ULID, imported under the engine's convention.
+    Imported,
+    /// Every file keeps its name and its place: a vault as its owner has it.
+    AsIs,
+}
+
+/// One markdown file of a tree, as it was before anything was copied.
+struct Found {
+    /// The file's path under the tree, `/` between the directories.
+    path: String,
+    /// The file's bytes.
+    bytes: Vec<u8>,
+}
+
+/// What the walk of a tree found.
+#[derive(Default)]
+struct Walk {
+    /// The markdown files, in order of their paths.
+    files: Vec<Found>,
+    /// Directories whose name starts with a dot, not entered.
+    hidden: usize,
+    /// Links, not followed.
+    links: usize,
+    /// Entries that could not be read.
+    unreadable: usize,
+}
+
+/// Whether the engine's own listing would take `name` for a note's.
+fn is_markdown(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+/// Walks `dir`, whose files are `prefix` under the tree, into `out`.
+fn walk(dir: &Path, prefix: &str, out: &mut Walk) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        out.unreadable += 1;
+        return;
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(_) => out.unreadable += 1,
+        }
+    }
+    paths.sort();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            out.unreadable += 1;
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            out.unreadable += 1;
+            continue;
+        };
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            out.links += 1;
+        } else if kind.is_dir() {
+            if name.starts_with('.') {
+                out.hidden += 1;
+            } else {
+                walk(&path, &format!("{prefix}{name}/"), out);
+            }
+        } else if kind.is_file() && is_markdown(name) {
+            match std::fs::read(&path) {
+                Ok(bytes) => out.files.push(Found {
+                    path: format!("{prefix}{name}"),
+                    bytes,
+                }),
+                Err(_) => out.unreadable += 1,
+            }
+        }
+    }
+}
+
+/// The copy of one file inside the new vault.
+struct Copy {
+    /// The copy's path as the vault addresses it.
+    in_vault: String,
+    /// The copy on disk.
+    on_disk: PathBuf,
+}
+
+/// Copies the files into the vault at `root`, named as `naming` says.
+fn copy_into(root: &Path, files: &[Found], naming: Naming) -> Vec<Copy> {
+    let notes = root.join("Notes");
+    std::fs::create_dir_all(&notes).expect("the notes directory is made");
+    files
+        .iter()
+        .enumerate()
+        .map(|(index, found)| {
+            let (in_vault, on_disk) = match naming {
+                Naming::Imported => {
+                    let stem = std::path::Path::new(&found.path)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or("note");
+                    // Short enough that the slug can never hold a run of 26.
+                    let slug: String = stem
+                        .chars()
+                        .take(20)
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect();
+                    let name = format!("{index:03}-{slug}-{}.md", NoteId::new());
+                    let in_vault = format!("Notes/{name}");
+                    (in_vault, notes.join(name))
+                }
+                Naming::AsIs => {
+                    let on_disk = root.join(&found.path);
+                    if let Some(parent) = on_disk.parent() {
+                        std::fs::create_dir_all(parent).expect("the directory is made");
+                    }
+                    (found.path.clone(), on_disk)
+                }
+            };
+            std::fs::write(&on_disk, &found.bytes).expect("the copy is written");
+            Copy { in_vault, on_disk }
+        })
+        .collect()
+}
+
+/// One file of the tree and what the engine did to its copy.
+struct Row {
+    /// The file's path under the tree.
+    path: String,
+    /// The file's bytes before anything was saved.
+    before: Vec<u8>,
+    /// The round trip, or why there was none.
+    outcome: Result<Saved, Refusal>,
+}
+
+/// Sends every copy through the engine.
+async fn measure(vault: &Vault, files: &[Found], copies: &[Copy]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (found, copy) in files.iter().zip(copies) {
+        let outcome = match VfsPath::new(&copy.in_vault) {
+            Err(error) => Err(refusal(&error)),
+            Ok(path) => match read_and_save(vault, &path, &copy.on_disk, &found.bytes).await {
+                Err(error) => Err(refusal(&error)),
+                Ok(Err((stage, _))) => Err(Refusal::AfterRead(stage)),
+                Ok(Ok(saved)) => Ok(saved),
+            },
+        };
+        rows.push(Row {
+            path: found.path.clone(),
+            before: found.bytes.clone(),
+            outcome,
+        });
+    }
+    rows
+}
+
+/// The counts of one census.
+#[derive(Default)]
+struct Report {
+    /// The markdown files the walk found.
+    files: usize,
+    /// The copies under `Notes/`.
+    under_notes: usize,
+    /// What the engine's own list shows, when it could be read.
+    listed: Option<usize>,
+    /// Directories not entered, links not followed, entries not read.
+    hidden: usize,
+    links: usize,
+    unreadable: usize,
+    /// The files that did not come through, by reason.
+    refused: BTreeMap<Refusal, usize>,
+    /// The files whose first save wrote the same bytes.
+    unchanged: usize,
+    /// Among them, the files with no frontmatter at all.
+    plain: usize,
+    /// The files whose first save wrote other bytes.
+    changed: usize,
+    /// The changed files, by the kinds of change, as one name per set.
+    by_kinds: BTreeMap<String, usize>,
+    /// The changed files that carry each feature before the save.
+    by_feature: BTreeMap<String, usize>,
+    /// The files with a value the save changed, and with one the read lost.
+    value_saved: usize,
+    value_read: usize,
+    /// The bytes of the files that came through, before and after the save.
+    bytes_before: usize,
+    bytes_after: usize,
+    /// The files whose body is not the one they had, and whose second save
+    /// wrote other bytes than the first. Both are zero while the engine holds.
+    body_changed: usize,
+    second_differs: usize,
+}
+
+impl Report {
+    /// Counts the rows.
+    fn of(rows: &[Row], walk: &Walk, under_notes: usize, listed: Option<usize>) -> Self {
+        let mut report = Self {
+            files: rows.len(),
+            under_notes,
+            listed,
+            hidden: walk.hidden,
+            links: walk.links,
+            unreadable: walk.unreadable,
+            ..Self::default()
+        };
+        for row in rows {
+            match &row.outcome {
+                Err(reason) => *report.refused.entry(*reason).or_default() += 1,
+                Ok(saved) => report.count(row, saved),
+            }
+        }
+        report
+    }
+
+    /// Counts one file that came through.
+    fn count(&mut self, row: &Row, saved: &Saved) {
+        if saved.first == row.before {
+            self.unchanged += 1;
+            self.plain += usize::from(
+                std::str::from_utf8(&row.before).is_ok_and(|text| block(text).yaml.is_none()),
+            );
+        } else {
+            self.changed += 1;
+            let before = String::from_utf8_lossy(&row.before);
+            let after = String::from_utf8_lossy(&saved.first);
+            let difference = classify(&before, &after);
+            self.body_changed += usize::from(difference.kinds.contains(&Kind::Body));
+            *self.by_kinds.entry(difference.names()).or_default() += 1;
+            for feature in &difference.features {
+                *self
+                    .by_feature
+                    .entry(feature.name().to_owned())
+                    .or_default() += 1;
+            }
+        }
+        self.value_saved += usize::from(!saved.moved.is_empty());
+        self.value_read += usize::from(!saved.lost.is_empty());
+        self.second_differs += usize::from(saved.first != saved.second);
+        self.bytes_before += row.before.len();
+        self.bytes_after += saved.first.len();
+    }
+
+    /// The counts as one line, with no name in it.
+    fn line(&self, label: &str) -> String {
+        let refused = self
+            .refused
+            .iter()
+            .map(|(reason, n)| format!("{reason:?}: {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let kinds = counts(&self.by_kinds);
+        let features = counts(&self.by_feature);
+        format!(
+            "g12 census | {label} | files {} | under Notes/ {} | listed {} | not entered: {} hidden directories, {} links, {} unreadable | \
+             refused {{{refused}}} | unchanged {} ({} with no frontmatter) | changed {} | by kinds {{{kinds}}} | with a feature {{{features}}} | \
+             a value changed: after the save {}, at the read {} | bytes before {} and after {} | body changed {} | second save differs {}",
+            self.files,
+            self.under_notes,
+            self.listed
+                .map_or_else(|| "?".to_owned(), |n| n.to_string()),
+            self.hidden,
+            self.links,
+            self.unreadable,
+            self.unchanged,
+            self.plain,
+            self.changed,
+            self.value_saved,
+            self.value_read,
+            self.bytes_before,
+            self.bytes_after,
+            self.body_changed,
+            self.second_differs,
+        )
+    }
+}
+
+/// A map of counts as `name: n`, in the map's order.
+fn counts(map: &BTreeMap<String, usize>) -> String {
+    map.iter()
+        .map(|(name, n)| format!("{name}: {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Prints one line per file: its path, what the engine did, and the
+/// frontmatter before and after when the bytes changed.
+fn print_rows(rows: &[Row]) {
+    for row in rows {
+        let (what, detail) = match &row.outcome {
+            Err(reason) => (format!("refused: {reason:?}"), String::new()),
+            Ok(saved) => describe_saved(&row.before, saved, None),
+        };
+        println!("g12 census file | {} | {what}{detail}", row.path);
+    }
+}
+
+/// The census of the markdown files under `source`. Every file is copied
+/// into a new vault, read and saved twice there, and counted. It fails when
+/// the engine writes a body it did not read, when a second save writes other
+/// bytes than the first, or when the tree is not the same after as before.
+fn census(source: &Path, naming: Naming) -> (Report, Vec<Row>) {
+    let mut before = Walk::default();
+    walk(source, "", &mut before);
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let copies = copy_into(dir.path(), &before.files, naming);
+    let vfs = into_dyn(itala_vfs_fs::LocalFsVfs::new(dir.path()).expect("the directory is there"));
+    let vault = run(Vault::init(vfs)).expect("the vault initializes");
+    let listed = run(vault.list_notes()).ok().map(|notes| notes.len());
+    let rows = run(measure(&vault, &before.files, &copies));
+    let under_notes = copies
+        .iter()
+        .filter(|copy| copy.in_vault.starts_with("Notes/"))
+        .count();
+    let report = Report::of(&rows, &before, under_notes, listed);
+    assert_eq!(
+        report.body_changed, 0,
+        "{} of {} files came back with another body",
+        report.body_changed, report.files
+    );
+    assert_eq!(
+        report.second_differs, 0,
+        "{} of {} files were written differently by the second save",
+        report.second_differs, report.files
+    );
+    let mut after = Walk::default();
+    walk(source, "", &mut after);
+    let changed = differences(&before.files, &after.files);
+    assert_eq!(
+        changed,
+        0,
+        "{} of {} markdown files were not the same after the census",
+        changed,
+        before.files.len()
+    );
+    (report, rows)
+}
+
+/// How many markdown files of `after` are not what `before` read: one for
+/// a file that came, one for one that went, one for one with other bytes.
+fn differences(before: &[Found], after: &[Found]) -> usize {
+    let was = index(before);
+    let is = index(after);
+    let only_in = |mine: &BTreeMap<&str, &[u8]>, theirs: &BTreeMap<&str, &[u8]>| {
+        mine.keys()
+            .filter(|path| !theirs.contains_key(*path))
+            .count()
+    };
+    only_in(&was, &is)
+        + only_in(&is, &was)
+        + was
+            .iter()
+            .filter(|(path, bytes)| is.get(*path).is_some_and(|other| other != *bytes))
+            .count()
+}
+
+/// A tree's files by their paths.
+fn index(files: &[Found]) -> BTreeMap<&str, &[u8]> {
+    files
+        .iter()
+        .map(|found| (found.path.as_str(), found.bytes.as_slice()))
+        .collect()
+}
+
+/// A tree whose census is known by hand.
+fn known_tree() -> (tempfile::TempDir, NoteId) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let id = NoteId::new();
+    let files = [
+        (
+            "a.md".to_owned(),
+            "---\nzeta: 1\nalpha: 2\n---\nA body\n".to_owned(),
+        ),
+        ("b.md".to_owned(), "# plain\n".to_owned()),
+        (
+            "sub/c.md".to_owned(),
+            "---\ntitle: Hi\n---\nC body\n".to_owned(),
+        ),
+        ("d.txt".to_owned(), "not a note\n".to_owned()),
+        (
+            ".keep/e.md".to_owned(),
+            "---\ntitle: hidden\n---\n".to_owned(),
+        ),
+        (
+            format!("Notes/note-{id}.md"),
+            "---\ntitle: Hi\n---\nD body\n".to_owned(),
+        ),
+    ];
+    for (path, text) in &files {
+        let on_disk = dir.path().join(path);
+        std::fs::create_dir_all(on_disk.parent().expect("a parent"))
+            .expect("the directory is made");
+        std::fs::write(on_disk, text).expect("the file is written");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("a.md"), dir.path().join("link.md"))
+        .expect("the link is made");
+    (dir, id)
+}
+
+#[test]
+fn a_tree_is_counted_as_its_files_deserve() {
+    let (dir, _id) = known_tree();
+    let (report, rows) = census(dir.path(), Naming::Imported);
+    println!("{}", report.line("the known tree, imported"));
+    print_rows(&rows);
+    assert_eq!(report.files, 4, "{}", report.line("imported"));
+    assert_eq!(report.hidden, 1);
+    assert_eq!(report.unreadable, 0);
+    #[cfg(unix)]
+    assert_eq!(report.links, 1);
+    #[cfg(not(unix))]
+    assert_eq!(report.links, 0);
+    assert_eq!((report.under_notes, report.listed), (4, Some(4)));
+    assert!(report.refused.is_empty(), "{}", report.line("imported"));
+    assert_eq!((report.unchanged, report.plain, report.changed), (3, 1, 1));
+    assert_eq!(
+        report.by_kinds,
+        BTreeMap::from([("key order".to_owned(), 1)])
+    );
+    assert!(report.by_feature.is_empty(), "{}", report.line("imported"));
+    assert_eq!(
+        (report.value_saved, report.value_read, report.body_changed),
+        (0, 0, 0)
+    );
+    assert_eq!(report.bytes_before, report.bytes_after);
+
+    let (report, _rows) = census(dir.path(), Naming::AsIs);
+    println!("{}", report.line("the known tree, as it lies"));
+    assert_eq!(report.files, 4, "{}", report.line("as it lies"));
+    assert_eq!((report.under_notes, report.listed), (1, Some(1)));
+    assert_eq!(
+        report.refused,
+        BTreeMap::from([(Refusal::NoId, 3)]),
+        "{}",
+        report.line("as it lies")
+    );
+    assert_eq!((report.unchanged, report.changed), (1, 0));
+}
+
+#[test]
+fn a_tree_that_changed_under_the_census_is_counted() {
+    let (dir, _id) = known_tree();
+    let mut before = Walk::default();
+    walk(dir.path(), "", &mut before);
+    std::fs::write(dir.path().join("b.md"), "# changed\n").expect("the file is changed");
+    std::fs::write(dir.path().join("new.md"), "# new\n").expect("the file is added");
+    std::fs::remove_file(dir.path().join("sub/c.md")).expect("the file is removed");
+    let mut after = Walk::default();
+    walk(dir.path(), "", &mut after);
+    let changed = differences(&before.files, &after.files);
+    println!("g12 census guard | a file changed, one added, one removed | {changed} differences");
+    assert_eq!(changed, 3);
+}
+
+#[test]
+fn the_vaults_list_names_only_what_follows_the_convention() {
+    let (dir, vault) = vault();
+    let id = NoteId::new();
+    let files = [
+        (format!("Notes/has-a-ulid-{id}.md"), "---\ntitle: Hi\n---\n"),
+        ("Notes/no-ulid.md".to_owned(), "---\ntitle: Hi\n---\n"),
+        (format!("Notes/deep/{id}.MD"), "plain\n"),
+        ("Notes/beside.txt".to_owned(), "not a note\n"),
+        (format!("beside/{id}.md"), "outside Notes\n"),
+    ];
+    for (path, text) in &files {
+        let on_disk = dir.path().join(path);
+        std::fs::create_dir_all(on_disk.parent().expect("a parent"))
+            .expect("the directory is made");
+        std::fs::write(on_disk, text).expect("the file is written");
+    }
+    let listed = run(vault.list_notes()).expect("the list succeeds");
+    let paths: Vec<&str> = listed.iter().map(|note| note.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            format!("Notes/deep/{id}.MD"),
+            format!("Notes/has-a-ulid-{id}.md")
+        ]
+    );
+}
+
+#[test]
+fn a_uuid_without_dashes_is_read_as_a_ulid() {
+    let (dir, vault) = vault();
+    let name = "note-3f2b81c4a9d54e6f8b0c1d2e3f4a5b6c.md";
+    std::fs::write(dir.path().join("Notes").join(name), "---\ntitle: Hi\n---\n")
+        .expect("the file is written");
+    let path = VfsPath::new(format!("Notes/{name}")).expect("the path is well formed");
+    let note = run(vault.read_note(&path)).expect("the engine reads the file");
+    println!("g12 naming | {name} | read as {}", note.id);
+    assert_eq!(note.id.to_string(), "3F2B81C4A9D54E6F8B0C1D2E3F");
+}
+
+#[test]
+fn the_engine_fixtures_go_through_the_engine() {
+    let corpus =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../itala/crates/itala-note/tests/corpus");
+    let (report, rows) = census(&corpus, Naming::Imported);
+    print_rows(&rows);
+    println!("{}", report.line("the engine's note fixtures"));
+    assert!(
+        report.files > 0,
+        "no fixture was found under the corpus path"
+    );
+    let refused: usize = report.refused.values().sum();
+    assert_eq!(refused, 0, "{}", report.line("the engine's note fixtures"));
+}
+
+/// The owner's vault, which `ITALA_SPIKE_CENSUS_VAULT` names. The vault is
+/// read and copied; nothing is written to it, and nothing of it but the
+/// counts reaches the output.
+#[test]
+#[ignore = "ITALA_SPIKE_CENSUS_VAULT has to name the owner's vault"]
+fn the_owners_vault_as_its_owner_has_it() {
+    let source = std::env::var_os("ITALA_SPIKE_CENSUS_VAULT")
+        .map(PathBuf::from)
+        .expect("ITALA_SPIKE_CENSUS_VAULT has to name the vault");
+    assert!(
+        source.is_dir(),
+        "ITALA_SPIKE_CENSUS_VAULT does not name a directory"
+    );
+    let (report, rows) = census(&source, Naming::AsIs);
+    println!("{}", report.line("the owner's vault"));
+    assert_eq!(rows.len(), report.files);
+}
+```
+
+`evidence/g12-check.sh`, sha256
+`18267a21eeed8e749086f5604668ad1baf09e44e5b2d8fbbace2b8e899ca1fea`:
+
+```bash
+#!/usr/bin/env bash
+# Check the scratch crate with the G12 code in it and build both profiles,
+# keeping every command's output under evidence/ with its exit code.
+#
+# Usage: g12-check.sh > g12-check.txt
+#
+# The commands are run in the scratch crate, whose manifest is
+# $SPIKE/Cargo.toml, in this order: the census file with its lines (the
+# owner's vault is not among them: that test is ignored and runs on its own),
+# the two tables made from those lines, clippy (the log, then the same run as
+# JSON, counted), the formatting, the whole suite, the two builds, the count
+# of the crate's Rust, the four mutations of the census file, and a parse of
+# the scripts. `cargo test` links
+# the debug binary with the test profile, so the debug build comes after it:
+# the binaries the runs go on are the ones the builds leave, and their digests
+# are kept.
+set -u
+cd "$(dirname "$0")/.."
+ev=evidence
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test census -- --nocapture --test-threads=1'
+  cargo +1.100.0 test --manifest-path Cargo.toml --test census -- --nocapture --test-threads=1 2>&1
+  echo "exit=$?"
+} > "$ev/g12-headless.log"
+# The file prints between its test lines, so the verdict is the result line
+# and the probes and the changed files are counted wherever their lines lie.
+echo "g12-headless.log: $(tail -1 "$ev/g12-headless.log"), $(grep -E -e '^test result:' "$ev/g12-headless.log"), $(grep -c -F -e 'g12 probe |' "$ev/g12-headless.log") probes, $(grep -c -E -e '^g12 census file \|.*\| changed: ' "$ev/g12-headless.log") per-file lines with a change"
+python3 -I "$ev/g12-table.py" "$ev/g12-headless.log" > "$ev/g12-table.txt"
+echo "g12-table.txt: $(tr '\n' ';' < "$ev/g12-table.txt")"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "clippy: $(cargo +1.100.0 clippy --version)"
+  echo
+  echo '$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings'
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets -- -D warnings 2>&1
+  echo "exit=$?"
+  echo
+  # The same run as JSON, for the count: a second run, served from the cache.
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets --message-format=json > "$ev/g12-clippy.json" 2>/dev/null
+  python3 -I "$ev/g6-count.py" "$ev/g12-clippy.json" > "$ev/g12-clippy.count.txt"
+  cat "$ev/g12-clippy.count.txt"
+} > "$ev/g12-clippy.log"
+echo "g12-clippy.log: $(grep -m 1 -E -e '^exit=' "$ev/g12-clippy.log"), $(head -1 "$ev/g12-clippy.count.txt")"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check'
+  cargo +1.100.0 fmt --manifest-path Cargo.toml --check 2>&1
+  echo "exit=$?"
+} > "$ev/g12-fmt.log"
+echo "g12-fmt.log: $(tail -1 "$ev/g12-fmt.log")"
+
+bash "$ev/g9-test.sh" > "$ev/g12-test.log"
+echo "g12-test.log: $(tail -1 "$ev/g12-test.log"), $(grep -c -E -e '^test .* \.\.\. ok$' "$ev/g12-test.log") tests ok, $(grep -c -E -e '^test result: FAILED' "$ev/g12-test.log") failed result lines"
+
+build() {
+  local profile=$1
+  local flag=()
+  local shown='cargo +1.100.0 build --manifest-path "$SPIKE/Cargo.toml"'
+  if [[ $profile == release ]]; then
+    flag=(--release)
+    shown+=' --release'
+  fi
+  {
+    echo "date: $(date --iso-8601=seconds)"
+    echo
+    echo "\$ $shown"
+    cargo +1.100.0 build --manifest-path Cargo.toml ${flag[@]+"${flag[@]}"} 2>&1
+    echo "exit=$?"
+  } > "$ev/g12-build-$profile.log"
+  sha256sum "target/$profile/itala-gpui-spike" > "$ev/g12-binary-$profile.sha256"
+  echo "g12-build-$profile.log: $(tail -1 "$ev/g12-build-$profile.log"); $(cut -c1-16 "$ev/g12-binary-$profile.sha256"), $(stat -c %s "target/$profile/itala-gpui-spike") bytes"
+}
+build debug
+build release
+
+python3 -I "$ev/g9-size.py" . > "$ev/g12-size.txt"
+echo "g12-size.txt: $(head -1 "$ev/g12-size.txt")"
+
+bash "$ev/g12-mutation.sh" > "$ev/g12-mutation.txt"
+echo "g12-mutation.txt: $(tail -1 "$ev/g12-mutation.txt"), $(grep -c -E -e '^mutation [1-4]:' "$ev/g12-mutation.txt") mutations, $(grep -c -E -e '^test .* \.\.\. FAILED$' "$ev/g12-mutation.txt") tests failed over them"
+
+{
+  for script in g12-check.sh g12-mutation.sh g9-test.sh; do
+    bash -n "$ev/$script" && echo "bash -n $script: ok"
+  done
+  for script in g9-size.py g6-count.py g12-table.py; do
+    python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$ev/$script" && echo "python ast: $script: ok"
+  done
+} > "$ev/g12-parse.txt"
+echo "g12-parse.txt: $(grep -c -E -e ': ok$' "$ev/g12-parse.txt") of 6 parse"
+```
+
+`evidence/g12-mutation.sh`, sha256
+`2d0c9ab0abebbdf63574b3851fb252715cef411e7d7e80e06537be432bb3505c`:
+
+```bash
+#!/usr/bin/env bash
+# Mutate the census file four times, once per part of its machinery, and run
+# it each time, so the log shows which tests hold each part. The engine is not
+# mutated: it is not the spike's to change, and a mutation there would say
+# nothing about the census.
+#
+# Usage: g12-mutation.sh > g12-mutation.txt
+#
+# The census file is copied first and copied back after every run, whatever
+# happens, and its digest is printed before and after, so the log shows both
+# the runs and the restoration.
+set -u
+cd "$(dirname "$0")/.."
+file=tests/census.rs
+copy=$(mktemp)
+cp "$file" "$copy"
+restore() {
+  cp "$copy" "$file"
+  rm -f "$copy"
+}
+trap restore EXIT
+before=$(sha256sum "$file" | cut -d' ' -f1)
+echo "date: $(date --iso-8601=seconds)"
+echo "census file before: $before"
+
+# $1: the number; $2: the line as it is; $3: the line as mutated; $4: what
+# the mutation takes away.
+mutate() {
+  local number=$1 old=$2 new=$3 what=$4
+  python3 -I - "$file" "$old" "$new" <<'PY'
+import sys
+
+path, old, new = sys.argv[1:4]
+with open(path, encoding="utf-8") as source:
+    text = source.read()
+assert text.count(old) == 1, "the line to mutate is not there exactly once"
+with open(path, "w", encoding="utf-8") as target:
+    target.write(text.replace(old, new))
+PY
+  echo
+  echo "mutation $number: $what"
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test census'
+  cargo +1.100.0 test --manifest-path Cargo.toml --test census 2>&1 |
+    grep -E -e '^test |panicked at|^ *(left|right):|^test result|assertion'
+  echo "exit=${PIPESTATUS[0]}"
+  cp "$copy" "$file"
+}
+
+mutate 1 \
+  '        if reordered(&mine_keys, &theirs_keys) {' \
+  '        if false && reordered(&mine_keys, &theirs_keys) { // MUTATION' \
+  "in classify, a reorder under a re-rendered value is no longer named"
+
+mutate 2 \
+  '    let Some(whole) = std::str::from_utf8(text).ok().and_then(whole_frontmatter) else {' \
+  '    let Some(whole) = std::str::from_utf8(text).ok().and_then(|text| block(text).yaml.map(ToOwned::to_owned)) else { // MUTATION' \
+  "the value at the read is compared with the engine's cut of the frontmatter, not the file's"
+
+mutate 3 \
+  '        if saved.first == row.before {' \
+  '        if true { // MUTATION' \
+  "in the census, every file that came through is counted as unchanged"
+
+mutate 4 \
+  '    let was = index(before);' \
+  '    let was = index(after); // MUTATION' \
+  "the guard that counts the files the census changed always finds none"
+
+restore
+trap - EXIT
+after=$(sha256sum "$file" | cut -d' ' -f1)
+echo
+echo "census file after:  $after"
+if [[ $before == "$after" ]]; then
+  echo "census file restored"
+else
+  echo "CENSUS FILE NOT RESTORED"
+  exit 1
+fi
+```
+
+`evidence/g12-table.py`, sha256
+`3850716f7b7239e8538ef04bda6f4c2158eaeb6af4405e36b65c486b9f8057f7`:
+
+```python
+#!/usr/bin/env python3
+"""Make the G12 tables from the final run's log: one row per probe and one
+per fixture of the engine.
+
+Usage: g12-table.py g12-headless.log
+
+Writes g12-probe-table.md and g12-fixture-table.md next to the log. A row
+shows the frontmatter as the test printed it (Rust's Debug form, so a line
+break is \\n and a carriage return is \\r), with its delimiters and without
+the body: `""` is a file with no frontmatter. A refused file was never
+saved, so its row has only the refusal. Nothing is looked up: the tables
+are the log, rearranged.
+"""
+import sys
+from pathlib import Path
+
+OUTCOME = "g12 probe | "
+FILE = "g12 census file | "
+PROBE_TESTS = [
+    "what_the_engine_wrote_itself_comes_back_unchanged",
+    "what_keys_comments_and_styles_do_to_the_bytes",
+    "what_the_delimiters_and_the_spacing_do_to_the_bytes",
+    "what_becomes_of_the_values",
+    "what_the_vault_refuses_to_read",
+]
+
+
+def rows(log, key, test):
+    """The entries of one kind that `test` printed: a line with `key`, then
+    its indented lines. The tests ran one after another, so an entry belongs
+    to the test whose line came last."""
+    found = []
+    lines = Path(log).read_text(encoding="utf-8").split("\n")
+    running = None
+    for at, line in enumerate(lines):
+        if line.startswith("test ") and " ... " in line:
+            running = line[len("test "):].split(" ... ", 1)[0]
+        if key not in line or running != test:
+            continue
+        head = line[line.index(key) + len(key):]
+        name, outcome = [part.strip() for part in head.split(" | ", 1)]
+        detail = []
+        for follow in lines[at + 1:]:
+            if not follow.startswith("  "):
+                break
+            detail.append(follow.strip())
+        found.append((name, outcome, detail))
+    return found
+
+
+def pick(detail, label):
+    """The text of the first detail line that starts with `label`."""
+    return next((line[len(label):] for line in detail if line.startswith(label)), "")
+
+
+def cell(text):
+    """A code span that holds a table cell."""
+    return "`" + text.replace("|", "\\|") + "`"
+
+
+def table(entries, first_column):
+    out = [
+        f"| {first_column} | As written | After a save that edits nothing | What changed | Features seen before the save |",
+        "|---|---|---|---|---|",
+    ]
+    for name, outcome, detail in entries:
+        before = pick(detail, "before: ")
+        after = pick(detail, "after:  ")
+        features = pick(detail, "features: ")
+        # The file that came back with the same bytes is printed once.
+        same = "the same" if outcome.startswith("same bytes") else ""
+        out.append(
+            "| "
+            + " | ".join(
+                [
+                    name,
+                    cell(before) if before else "",
+                    cell(after) if after else same,
+                    outcome,
+                    features,
+                ]
+            )
+            + " |"
+        )
+    return out
+
+
+def main():
+    log = sys.argv[1]
+    root = Path(log).parent
+    probes = [entry for each in PROBE_TESTS for entry in rows(log, OUTCOME, each)]
+    fixtures = rows(log, FILE, "the_engine_fixtures_go_through_the_engine")
+    assert len(probes) == 70, f"70 probes expected, {len(probes)} found"
+    assert len(fixtures) == 14, f"14 fixtures expected, {len(fixtures)} found"
+    (root / "g12-probe-table.md").write_text(
+        "\n".join(table(probes, "Probe")) + "\n", encoding="utf-8"
+    )
+    (root / "g12-fixture-table.md").write_text(
+        "\n".join(table(fixtures, "Fixture of `crates/itala-note/tests/corpus`")) + "\n",
+        encoding="utf-8",
+    )
+    print(f"g12-probe-table.md: {len(probes)} rows")
+    print(f"g12-fixture-table.md: {len(fixtures)} rows")
+
+
+if __name__ == "__main__":
+    main()
+```
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -18399,7 +21032,9 @@ if __name__ == "__main__":
   what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)), G8
   what 4196 do ([G8.1](#g81-what-the-scratch-crate-gained)); on the
   crate's 4769 lines at G9 clippy drew nothing
-  ([G9.1](#g91-what-the-scratch-crate-gained)). A real shell uses more
+  ([G9.1](#g91-what-the-scratch-crate-gained)), and on its 6562 at G12,
+  after eleven findings were closed
+  ([G12.1](#g121-what-the-scratch-crate-gained)). A real shell uses more
   of the kit than the spike does.
 - **Another clippy.** Only clippy 0.1.100 judged the scratch crate.
   The workspace's pin, 1.93.0, cannot compile the kit.
@@ -18483,6 +21118,23 @@ if __name__ == "__main__":
 - **Not on record for G9.** The clippy logs of the runs whose
   findings were fixed are not kept
   ([G9.1](#g91-what-the-scratch-crate-gained)).
+- **The owner's vault.** G12 censused the engine's 14 fixtures and 70
+  hand-written probes. The owner's own notes were not counted: the path
+  was asked for at the gate and not given, and none was searched for. The
+  census is written and runs with one command
+  ([G12.6](#g126-the-owners-vault)), so D-4 has no count over them.
+- **A second YAML reader.** G12 compared bytes and the engine's own
+  reading. What another tool reads in a note before and after a save was
+  not measured; at `.inf`, `0x1F` and `yes` that is the open question
+  ([G12.3](#g123-the-values)).
+- **A save that edits.** G12 saved with no edit, as the chunk asks. What
+  the engine writes when the body or a key changes was not measured. The
+  save writes the whole note, so the frontmatter is expected to be
+  rewritten then too; that is a reading of `save_note`, not a measurement.
+- **What the walk did not enter.** Files behind a link, in a directory
+  whose name starts with a dot, or without `.md` as their extension are
+  counted at most and never opened
+  ([G12.7](#g127-what-the-census-is-and-is-not)).
 
 ## Sources
 
@@ -18618,3 +21270,13 @@ if __name__ == "__main__":
   ([G9.5](#g95-what-a-composition-costs)).
 - The scratch crate's logs for G9 and G11, and the outputs of the
   scripts under `$SPIKE/evidence/` that G9 and G11 name.
+- `crates/itala-note/src/note.rs`, `split.rs`, `frontmatter.rs` and
+  `naming.rs` of the workspace, for G12: `to_markdown`,
+  `split_frontmatter`, `Frontmatter::parse` and `note_id_from_path`.
+- `crates/itala-vault/src/notes.rs` and
+  `crates/itala-kernel/src/vfs_types.rs` of the workspace, for G12:
+  `read_note`, `save_note`, `list_notes` and `VfsPath::new`.
+- `crates/itala-note/tests/corpus` of the workspace, for G12: the 14
+  fixtures ([G12.5](#g125-the-engines-fixtures)).
+- The scratch crate's logs for G12, and the outputs of the scripts
+  under `$SPIKE/evidence/` that G12 names.
