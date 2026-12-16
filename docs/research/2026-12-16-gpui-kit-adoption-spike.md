@@ -27,12 +27,12 @@
 | G2 | Dependency policy | Red on a short list: 2 license ids and 5 unmaintained advisories; `bans` and `sources` pass. Exceptions proposed for D-8, none applied | [G2](#g2-dependency-policy) |
 | G3 | Linux run | Green on this machine's Wayland session: window captured through the compositor, rendered with Mesa's Intel Vulkan driver over `i915`. The kit's dock example differs from the published crate in three places | [G3](#g3-linux-run) |
 | G4 | Editor contract | Green on the kit's test platform: 18 window tests and 6 unit tests keep engine and kit text equal through typing, programmatic deltas, undo and redo. The kit's own history is the undo stack: private to the kit, on whenever the user can type. The bridge carries costs | [G4](#g4-editor-contract) |
-| G5 | Headless tests | Not run yet | |
+| G5 | Headless tests | Green: all 39 tests of the scratch crate pass on 1.100.0 in the desktop session's environment, in the harness shell, with `DISPLAY` and `WAYLAND_DISPLAY` unset, and with only `HOME`, `PATH` and `LANG` set. The suite also builds from an empty target directory in that bare environment, offline, and no test executable calls `connect` | [G5](#g5-headless-tests) |
 | G6 | Lint posture | Not run yet | |
 | G7 | Threading | Not run yet | |
 | G8 | Budgets | Not run yet | |
 | G9 | IME | Not run yet | |
-| G10 | Accessibility tree | Not run yet | |
+| G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
 | G11 | Native dialogs | Not run yet | |
 | G12 | Note round-trip | Not run yet | |
 
@@ -76,8 +76,9 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, `git status --short` was diffed against
-this snapshot and the diff was empty.
+After every command in G1 to G4, and at the end of G5 and G10,
+`git status --short` was diffed against this snapshot and the diff was
+empty.
 
 ## G1 Toolchain
 
@@ -5261,6 +5262,2661 @@ for package in "${packages[@]}"; do
 done
 ```
 
+## G5 Headless tests
+
+**Question:** does the scratch app's `#[gpui_kit::test]` suite pass in the
+login session, and what does a runner without a display need to build it
+and to pass it too?
+
+**Pass means:** the suite passes in the login session, and again with
+`DISPLAY` and `WAYLAND_DISPLAY` unset, or the exact requirement of a
+display-less runner is recorded.
+
+**Result: green in every environment tried.** All 39 tests of the scratch
+crate pass on 1.100.0 in four environments: that of the desktop session,
+that of the harness shell, one with `DISPLAY` and `WAYLAND_DISPLAY` unset,
+and one with only `HOME`, `PATH` and `LANG` set
+([G5.2](#g52-the-four-runs)). **A runner without a display needs no display
+for the build either.** The test executables also built from an empty
+target directory in the bare environment, `--locked --offline`, in 53
+seconds, and passed there ([G5.3](#g53-the-build-without-a-display)); under
+`strace` none of them calls `connect`, even with the display variables set
+([G5.4](#g54-the-sockets)). The desktop session's environment was read
+from the user manager, not from a process the compositor launched, and no
+hosted runner was tried.
+
+### G5.1 What was run
+
+The suite as SP-5 leaves it: 6 unit tests of the bridge
+(`src/editor_bridge.rs`), 18 window tests of the editor contract
+([G4](#g4-editor-contract)), 1 test of what a frame renders
+(`tests/drawn_frames.rs`) and 14 window tests of the accessibility tree
+([G10](#g10-accessibility-tree)); no doctest. The 33 window tests run on
+the kit's own test support, which the scratch crate takes as a
+dev-dependency with the feature `test-support`:
+
+```toml
+[dev-dependencies]
+# `test-support` turns on `#[gpui_kit::test]` and `gpui_kit::test`.
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+```
+
+The kit describes that support so:
+
+```text
+--- what the kit's test module is, in its own words (gpui-kit-1.0.0/src/test.rs:1) ---
+    1  //! UI integration testing for GPUI Kit components and application views.
+    2  //!
+    3  //! Render real components in a headless window, simulate clicks, keyboard input
+    4  //! and scrolling, then verify state, focus, layout and application callbacks.
+    5  //! For example, test that clicking a Checkbox changes the owner's value while
+    6  //! a disabled Checkbox rejects the same interaction.
+    7  //!
+    8  //! `#[gpui_kit::test]` runs the test and provides its GPUI context. This module
+    9  //! supplies UI interactions and snapshots; it does not inspect rendered pixels.
+   10  //!
+
+```
+
+and the feature turns it on in each crate of the kit:
+
+```text
+--- what the kit's test-support feature turns on (gpui-kit-1.0.0/Cargo.toml:100) ---
+  100  test-support = [
+  101      "gpui?/test-support",
+  102      "gpui_platform?/test-support",
+  103      "gpui-base/test-support",
+  104      "gpui-component?/test-support",
+  105      "gpui-fast?/test-support",
+  106      "gpui-fast-platform?/test-support",
+  107  ]
+```
+
+A `#[gpui_kit::test]` test gets its GPUI context from the kit, on the
+test platform G4 ran on, and draws frames in a headless window. None of
+these tests opens a window through the platform G3 ran.
+
+`evidence/g5-test.sh` runs the suite in one of three environments and logs
+the command, the environment as the test binaries see it, and the exit
+code. `harness` is the shell of the agent harness that runs this spike. It
+carries the desktop session's `DISPLAY` and `WAYLAND_DISPLAY` and, from its
+own mount, `EGL_PLATFORM` and `LD_LIBRARY_PATH`. `display-less` is the same
+shell with `DISPLAY` and `WAYLAND_DISPLAY` unset, the command the spec
+names. `desktop` is an empty environment filled with the variables of the
+login session's user manager, read with `systemctl --user
+show-environment`. The fourth environment, `bare`, came from G4's script
+`g4-test.sh`: `HOME`, `PATH` and `LANG`, and nothing else.
+
+### G5.2 The four runs
+
+Each log is one run of the whole suite. The first three were started with
+`g5-test.sh`, the fourth with `g4-test.sh`. Each log holds the date, the
+toolchain and the environment at its top, and the exit code at its end:
+
+```bash
+$ cd $SPIKE && bash evidence/g5-test.sh g5-harness harness          # exit=0
+$ cd $SPIKE && bash evidence/g5-test.sh g5-display-less display-less # exit=0
+$ cd $SPIKE && bash evidence/g5-test.sh g5-desktop desktop           # exit=0
+$ cd $SPIKE && bash evidence/g4-test.sh g5-bare                     # exit=0
+```
+
+`evidence/g5-results.sh` prints, from the four logs, the mode, the
+environment, the result line of every test executable and the exit code.
+The value of `PATH` in the bare run is left out: it is the harness shell's
+own.
+
+```text
+$ cd $SPIKE && bash evidence/g5-results.sh
+--- g5-harness.log ---
+mode: harness
+  DISPLAY=:1
+  WAYLAND_DISPLAY=wayland-1
+  XDG_SESSION_TYPE=wayland
+  XDG_RUNTIME_DIR=/run/user/1000
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+  XDG_CURRENT_DESKTOP=COSMIC
+  XDG_DATA_DIRS=/tmp/.mount_ZCode-YoSNGi/usr/share/:~/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:/var/lib/snapd/desktop:/usr/share/gnome:/usr/local/share/:/usr/share/
+  EGL_PLATFORM=wayland
+  LD_LIBRARY_PATH=/tmp/.mount_ZCode-YoSNGi/usr/lib
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 elapsed=3s
+
+--- g5-display-less.log ---
+mode: display-less
+  DISPLAY=(unset)
+  WAYLAND_DISPLAY=(unset)
+  XDG_SESSION_TYPE=wayland
+  XDG_RUNTIME_DIR=/run/user/1000
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+  XDG_CURRENT_DESKTOP=COSMIC
+  XDG_DATA_DIRS=/tmp/.mount_ZCode-YoSNGi/usr/share/:~/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:/var/lib/snapd/desktop:/usr/share/gnome:/usr/local/share/:/usr/share/
+  EGL_PLATFORM=wayland
+  LD_LIBRARY_PATH=/tmp/.mount_ZCode-YoSNGi/usr/lib
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 elapsed=0s
+
+--- g5-desktop.log ---
+mode: desktop
+  DISPLAY=:1
+  WAYLAND_DISPLAY=wayland-1
+  XDG_SESSION_TYPE=wayland
+  XDG_RUNTIME_DIR=/run/user/1000
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+  XDG_CURRENT_DESKTOP=COSMIC
+  XDG_DATA_DIRS=~/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:/var/lib/snapd/desktop
+  EGL_PLATFORM=(unset)
+  LD_LIBRARY_PATH=(unset)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 elapsed=1s
+
+--- g5-bare.log ---
+  HOME=~
+   ... (the value of PATH, log line 61) ...
+  LANG=en_US.UTF-8
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 elapsed=0s
+
+exit=0
+```
+
+Six result lines per run: the unit tests of the library, those of the
+binary (it has none), the accessibility tests, the frame test, the editor
+contract tests and the doctests (there are none). The counts are the same
+in the four runs, 6, 0, 14, 1, 18 and 0 passed, and each run exits 0. The
+two environments the gate asks about pass: the one the login session's user
+manager holds (`desktop`), and the one with `DISPLAY` and `WAYLAND_DISPLAY`
+unset (`display-less`).
+
+Three things differ between the runs and change nothing. `EGL_PLATFORM`
+and `LD_LIBRARY_PATH` are set in the harness shell and so in the
+display-less run, and unset in the other two. The session variables are
+set in three runs and absent from the bare run. And the harness run
+compiled the scratch crate, while the other three ran the binaries it had
+built: `g5-harness.log`, line 16, against `g5-display-less.log`, line 16,
+where cargo finishes in 0.19 seconds. What the build needs is
+[G5.3](#g53-the-build-without-a-display).
+
+### G5.3 The build without a display
+
+Three of the four runs used binaries built in the harness shell, so on
+their own they say nothing about the build. `evidence/g5-build.sh` builds
+the test executables from an empty target directory in the bare
+environment, with `--locked --offline` so that cargo neither rewrites the
+lock file nor reads the network, and then runs the suite there:
+
+```bash
+$ cd $SPIKE && bash evidence/g5-build.sh    # exit=0, evidence/g5-build.log
+```
+
+From `evidence/g5-build.log`, lines 1 to 6, 8 to 12, 576 to 585 and 659 to
+662:
+
+```text
+$ cd $SPIKE && bash evidence/g5-build.sh
+date: 2026-12-16T23:29:22+08:00
+environment given to cargo, the build scripts and the test binaries:
+  HOME=~
+  USER=jpt
+  LOGNAME=jpt
+   ... (the value of PATH, log line 7) ...
+  LANG=en_US.UTF-8
+  CARGO_TARGET_DIR=~/src/oss/l1br3/itala-gpui-spike/target-display-less.eUfjtw
+  CARGO_BUILD_JOBS=16
+target directory: empty, beside the scratch crate, removed at exit
+$ cargo +1.100.0 test --locked --offline --no-run    # bare environment
+   ... (the compilation of the dependency tree, log lines 13 to 575) ...
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.55s
+  Executable unittests src/lib.rs (target-display-less.eUfjtw/debug/build/itala-gpui-spike/178abfcc9025bb7e/out/itala_gpui_spike-178abfcc9025bb7e)
+  Executable unittests src/main.rs (target-display-less.eUfjtw/debug/build/itala-gpui-spike/fe8b675077b7544a/out/itala_gpui_spike-fe8b675077b7544a)
+  Executable tests/accessibility.rs (target-display-less.eUfjtw/debug/build/itala-gpui-spike/5d756a418f4a25b3/out/accessibility-5d756a418f4a25b3)
+  Executable tests/drawn_frames.rs (target-display-less.eUfjtw/debug/build/itala-gpui-spike/d0cd930fae4b9fca/out/drawn_frames-d0cd930fae4b9fca)
+  Executable tests/editor_contract.rs (target-display-less.eUfjtw/debug/build/itala-gpui-spike/cb961b3befd6414f/out/editor_contract-cb961b3befd6414f)
+exit=0 elapsed=54s
+$ cargo +1.100.0 test --locked --offline    # bare environment, nothing to rebuild
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+   ... (the test listings and the first five result lines, log lines 586 to 658) ...
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0 elapsed=0s
+exit=0
+```
+
+The build exits 0 after 53 seconds, with cargo limited to 16 jobs as in
+G1, and the suite passes in the same environment. So no build script and
+no binary of the dependency tree needs a display, and none needs a library
+from the harness's mount, since `LD_LIBRARY_PATH` is not set there. With
+the crates already in the local registry, the build needs no network.
+
+What this does not show: which system packages a fresh machine needs, since
+this machine has the desktop stack of G3 installed; a cold registry cache,
+which needs the network to fetch the crates; and any hosted runner.
+
+### G5.4 The sockets
+
+Whether a test tries to reach a display server is read from its system
+calls. `evidence/g5-sockets.sh` lists the test executables, runs each once
+under `strace -f -e trace=connect` in the harness shell, where `DISPLAY`
+and `WAYLAND_DISPLAY` are set, and reduces each trace to a count per
+address family, per socket path and per internet address:
+
+```bash
+$ cd $SPIKE && bash evidence/g5-sockets.sh    # exit=0, evidence/g5-sockets.log
+```
+
+```text
+$ cd $SPIKE && bash evidence/g5-sockets.sh
+--- itala_gpui_spike-178abfcc9025bb7e: exit 0, test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s ---
+connect calls by address family:
+unix sockets and netlink, by path or protocol:
+internet sockets, by address and port:
+connect calls that did not return 0:
+
+--- accessibility-5d756a418f4a25b3: exit 0, test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s ---
+connect calls by address family:
+unix sockets and netlink, by path or protocol:
+internet sockets, by address and port:
+connect calls that did not return 0:
+
+--- editor_contract-cb961b3befd6414f: exit 0, test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s ---
+connect calls by address family:
+unix sockets and netlink, by path or protocol:
+internet sockets, by address and port:
+connect calls that did not return 0:
+
+--- drawn_frames-d0cd930fae4b9fca: exit 0, test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s ---
+connect calls by address family:
+unix sockets and netlink, by path or protocol:
+internet sockets, by address and port:
+connect calls that did not return 0:
+
+--- itala_gpui_spike-fe8b675077b7544a: exit 0, test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s ---
+connect calls by address family:
+unix sockets and netlink, by path or protocol:
+internet sockets, by address and port:
+connect calls that did not return 0:
+
+exit=0
+```
+
+Every category is empty for all five executables: none calls `connect`, so
+none opens a connection to a display server, to a D-Bus session or to
+anywhere else. The script traces `connect` alone, so a socket put to use
+without it would not appear. `evidence/g5-sockets-check.sh` answers that
+for the accessibility executable by tracing `socket` and `openat` as well:
+
+```bash
+$ cd $SPIKE && bash evidence/g5-sockets-check.sh    # exit=0, evidence/g5-sockets-check.log
+```
+
+```text
+$ cd $SPIKE && bash evidence/g5-sockets-check.sh
+executable: accessibility-5d756a418f4a25b3
+exit of the executable under strace: 0
+lines in the trace: 42
+lines with openat: 27
+lines with socket: 0
+lines with connect: 0
+the first three openat lines, with paths under the home directory shown as ~:
+  322489 openat(AT_FDCWD, "/tmp/.mount_ZCode-YoSNGi/usr/lib/glibc-hwcaps/x86-64-v3/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+  322489 openat(AT_FDCWD, "/tmp/.mount_ZCode-YoSNGi/usr/lib/glibc-hwcaps/x86-64-v2/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+  322489 openat(AT_FDCWD, "/tmp/.mount_ZCode-YoSNGi/usr/lib/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+exit=0
+```
+
+`strace` saw the executable's 27 `openat` calls and neither a `socket` nor
+a `connect`. The first three `openat` lines are the dynamic loader's, and
+they look in the harness's library directory first. So in the harness shell
+a library of the harness could stand in for one the system lacks. The
+`desktop` and `bare` runs have no such directory and pass, so none does.
+
+### G5.5 What this means for the adoption decision
+
+This is evidence for the owner's decision, not a recommendation.
+
+1. CI can run the spike's `#[gpui_kit::test]` tests on a runner without a
+   display. They pass with no session variable at all, and they never try
+   to reach a display server.
+2. Such a runner needs what G1 asks of the build: toolchain 1.100.0, the
+   crates, and the system libraries the kit's build links on this machine,
+   which were not enumerated.
+3. These tests do not stand in for G3's run. None of them opens a window
+   on the compositor. Rendering in a real window stays with G3, and input
+   methods with G9.
+4. Not measured here: time or result on a hosted runner; a cold registry
+   cache; the kit's `driver` feature, which sits beside `test-support` in
+   the kit's manifest and was not looked at.
+
+### G5.6 Scratch sources for G5
+
+The manifest is unchanged since G4; its lines 18 to 20 are in
+[G5.1](#g51-what-was-run). `g4-test.sh`, which made the bare run, is in
+[G4.7](#g47-scratch-sources-for-g4).
+
+`$SPIKE/evidence/g5-test.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's test suite for G5 in one of three environments.
+#
+# Usage: g5-test.sh <log-name> <harness|display-less|desktop> [cargo test arguments...]
+#
+# The shell that runs this script is the agent harness's. It inherits the
+# desktop session's variables and adds LD_LIBRARY_PATH and EGL_PLATFORM of its
+# own mount.
+#
+#   harness       that environment, unchanged
+#   display-less  the same with DISPLAY and WAYLAND_DISPLAY removed, which is
+#                 the task's second verification line
+#   desktop       the environment the user manager hands to apps launched from
+#                 the desktop, read with `systemctl --user show-environment`
+#
+# The fourth environment, HOME, PATH and LANG only, is `g4-test.sh`. The
+# variables that decide whether a display is reached are printed at the top of
+# the log, as each test binary will see them.
+set -u
+name=$1
+mode=$2
+shift 2
+here=$(cd "$(dirname "$0")" && pwd)
+
+session_value() {
+  systemctl --user show-environment 2>/dev/null | grep -E "^$1=" | head -n 1 | cut -d= -f2-
+}
+
+shown=(
+  DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+  XDG_CURRENT_DESKTOP XDG_DATA_DIRS EGL_PLATFORM LD_LIBRARY_PATH
+)
+run=()
+case "$mode" in
+  harness) ;;
+  display-less) run=(env -u DISPLAY -u WAYLAND_DISPLAY) ;;
+  desktop)
+    run=(env -i
+      "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}"
+      "PATH=$(session_value PATH || true)"
+      "LANG=$(session_value LANG || true)"
+      "XDG_RUNTIME_DIR=$(session_value XDG_RUNTIME_DIR || true)"
+      "WAYLAND_DISPLAY=$(session_value WAYLAND_DISPLAY || true)"
+      "DISPLAY=$(session_value DISPLAY || true)"
+      "XDG_SESSION_TYPE=$(session_value XDG_SESSION_TYPE || true)"
+      "XDG_CURRENT_DESKTOP=$(session_value XDG_CURRENT_DESKTOP || true)"
+      "DBUS_SESSION_BUS_ADDRESS=$(session_value DBUS_SESSION_BUS_ADDRESS || true)"
+      "XDG_DATA_DIRS=$(session_value XDG_DATA_DIRS || true)")
+    ;;
+  *) echo "unknown mode: $mode" >&2; exit 2 ;;
+esac
+
+# Print the variables after the change, not before it.
+peek=("${run[@]}" env)
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "toolchain: $(rustc +1.100.0 --version)"
+  echo "cargo: $(cargo +1.100.0 --version)"
+  echo "mode: $mode"
+  echo "variables as the test binaries will see them:"
+  for variable in "${shown[@]}"; do
+    value=$("${peek[@]}" sh -c "printf '%s' \"\$$variable\"")
+    printf '  %s=%s\n' "$variable" "${value:-(unset)}"
+  done
+  echo "command: ${run[*]} cargo +1.100.0 test --manifest-path Cargo.toml $*"
+} > "$here/$name.log"
+
+start=$(date +%s)
+cd "$here/.." && "${run[@]}" cargo +1.100.0 test --manifest-path Cargo.toml "$@" >> "$here/$name.log" 2>&1
+code=$?
+echo "exit=$code elapsed=$(( $(date +%s) - start ))s" >> "$here/$name.log"
+exit "$code"
+```
+
+`$SPIKE/evidence/g5-results.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print, for each log of a G5 test run, the mode, the environment as the test
+# binaries saw it, the result line of every test executable and the exit code:
+# the four runs side by side, without the compilation progress.
+#
+# Usage: g5-results.sh > g5-results.log
+cd "$(dirname "$0")"
+for log in g5-harness.log g5-display-less.log g5-desktop.log g5-bare.log; do
+  echo "--- $log ---"
+  grep -E "^(mode:|  [A-Z_]+=|test result:|exit=)" "$log"
+  echo
+done
+```
+
+`$SPIKE/evidence/g5-build.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Build the scratch crate's test executables from an empty target directory in
+# a bare environment, with neither a display nor the network available, then
+# run them there. Shows what a runner without a display needs for the build,
+# which g5-test.sh leaves out: its other runs reuse binaries built in the
+# harness shell.
+#
+# Usage: g5-build.sh > g5-build.log
+#
+# The target directory is created beside the repository checkout and removed
+# when the script exits, so the scratch crate's own target is left alone.
+set -u
+cd "$(dirname "$0")/.."
+target=$(mktemp -d "$PWD/target-display-less.XXXXXX")
+trap 'rm -rf "${target:-}"' EXIT
+
+run=(
+  env -i
+  "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}"
+  "PATH=$PATH" "LANG=${LANG:-}"
+  "CARGO_TARGET_DIR=$target" "CARGO_BUILD_JOBS=16"
+)
+echo "date: $(date --iso-8601=seconds)"
+echo "environment given to cargo, the build scripts and the test binaries:"
+"${run[@]}" env | sed "s|$HOME|~|g; s|^|  |"
+echo "target directory: empty, beside the scratch crate, removed at exit"
+start=$(date +%s)
+echo '$ cargo +1.100.0 test --locked --offline --no-run    # bare environment'
+"${run[@]}" cargo +1.100.0 test --manifest-path Cargo.toml --locked --offline --no-run 2>&1
+code=$?
+echo "exit=$code elapsed=$(( $(date +%s) - start ))s"
+[ "$code" -eq 0 ] || exit "$code"
+start=$(date +%s)
+echo '$ cargo +1.100.0 test --locked --offline    # bare environment, nothing to rebuild'
+"${run[@]}" cargo +1.100.0 test --manifest-path Cargo.toml --locked --offline 2>&1
+code=$?
+echo "exit=$code elapsed=$(( $(date +%s) - start ))s"
+exit "$code"
+```
+
+`$SPIKE/evidence/g5-sockets.sh`:
+
+```bash
+#!/usr/bin/env bash
+# List the sockets the scratch crate's test executables connect to when they
+# run in the harness shell's environment, where DISPLAY and WAYLAND_DISPLAY
+# are set. Says whether a test tries to reach a display server.
+#
+# Usage: g5-sockets.sh > g5-sockets.log
+#
+# Each executable runs once under strace with only the connect call traced.
+# The trace is reduced to a count per address family and a count per socket
+# path or address, so two runs can be compared.
+set -u
+cd "$(dirname "$0")/.."
+traces=$(mktemp -d)
+trap 'rm -rf "$traces"' EXIT
+
+cargo +1.100.0 test --manifest-path Cargo.toml --no-run --message-format=json 2>/dev/null |
+  python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    if message.get("reason") == "compiler-artifact" and message.get("executable") and message.get("profile", {}).get("test"):
+        print(message["executable"])
+' | sort | while read -r binary; do
+    name=$(basename "$binary")
+    strace -f -e trace=connect -o "$traces/$name.connect" "$binary" > "$traces/$name.output" 2>&1
+    echo "--- $name: exit $?, $(tail -n 2 "$traces/$name.output" | head -n 1 | sed 's/^ //') ---"
+    echo "connect calls by address family:"
+    grep -o "sa_family=[A-Z0-9_]*" "$traces/$name.connect" | sort | uniq -c | sed 's/^/  /'
+    echo "unix sockets and netlink, by path or protocol:"
+    grep -o 'sun_path="[^"]*"\|pid=[0-9]*, groups=[0-9a-fx]*' "$traces/$name.connect" | sed "s|$HOME|~|" | sort | uniq -c | sed 's/^/  /'
+    echo "internet sockets, by address and port:"
+    grep -o 'sin_port=htons([0-9]*), sin_addr=inet_addr("[^"]*"\|sin6_addr=inet_pton(AF_INET6, "[^"]*"' "$traces/$name.connect" | sort | uniq -c | sed 's/^/  /'
+    echo "connect calls that did not return 0:"
+    grep "connect(" "$traces/$name.connect" | grep -v "= 0$" | sed "s|$HOME|~|" | sort | uniq -c | sed 's/^/  /'
+    echo
+done
+```
+
+`$SPIKE/evidence/g5-sockets-check.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show that the empty lists of g5-sockets.log are not an artefact of strace
+# seeing nothing: the accessibility test executable, traced for three system
+# calls, shows its openat calls and neither a socket nor a connect.
+#
+# Usage: g5-sockets-check.sh > g5-sockets-check.log
+set -u
+cd "$(dirname "$0")/.."
+trace=$(mktemp)
+trap 'rm -f "$trace"' EXIT
+
+binary=$(cargo +1.100.0 test --manifest-path Cargo.toml --test accessibility --no-run --message-format=json 2>/dev/null |
+  python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    if message.get("reason") == "compiler-artifact" and message.get("executable") and message.get("profile", {}).get("test"):
+        print(message["executable"])
+' | head -n 1)
+echo "executable: $(basename "$binary")"
+strace -f -e trace=connect,openat,socket -o "$trace" "$binary" > /dev/null 2>&1
+echo "exit of the executable under strace: $?"
+echo "lines in the trace: $(wc -l < "$trace")"
+for call in openat socket connect; do
+  echo "lines with $call: $(grep -c "$call(" "$trace")"
+done
+echo "the first three openat lines, with paths under the home directory shown as ~:"
+grep "openat(" "$trace" | head -n 3 | sed "s|$HOME|~|" | sed 's/^/  /'
+```
+
+`$SPIKE/evidence/g5-kit-facts.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the kit source lines that the G5 findings cite, each with its file
+# and line number, so the note quotes them instead of paraphrasing.
+#
+# Usage: g5-kit-facts.sh > g5-kit-facts.txt
+set -u
+registry=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -n 1)
+kit=$registry/gpui-kit-1.0.0
+
+number() {
+  awk -v start="$1" '{ printf "%5d  %s\n", start + NR - 1, $0 }'
+}
+
+show_lines() {
+  local label=$1 file=$2 first=$3 last=$4
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  sed -n "${first},${last}p" "$file" | number "$first"
+  echo
+}
+
+show_lines "what the kit's test module is, in its own words" "$kit/src/test.rs" 1 10
+show_lines "what the kit's test-support feature turns on" "$kit/Cargo.toml" 100 107
+```
+
+## G10 Accessibility tree
+
+**Question:** what do the kit `Editor`, the kit `Tree` and a status bar
+expose to assistive technology, by role, name and state, and where are the
+gaps?
+
+**Pass means:** roles, labels and states observed from a headless query,
+and the gaps listed.
+
+**Result: observed from a headless query, with seven gaps.** The workbench
+registers 30 elements on the kit's test platform, 13 of them with a role
+([G10.1](#g101-how-it-was-queried)). **The Editor exposes its whole
+text.** It is one multiline text input whose value is the note's text and
+follows typing. It has no name unless the application gives it one, which
+the workbench now does ([G10.2](#g102-the-editor)). **Tree rows carry
+their name and their selected and expanded states.** A click on a folder
+row selects it and collapses it. The tree's container has a role and no
+name, and the tree is not in the Tab order
+([G10.3](#g103-the-tree)). **The kit `StatusBar` is layout only.** It has
+no id, no role and no registration: what it exposes is decided by its
+children, and a plain string is not in the tree
+([G10.4](#g104-the-status-bar)). **Once the Editor has the focus, Tab,
+Shift-Tab and Escape leave it there**
+([G10.5](#g105-keyboard-focus)). The application can close six of the
+seven gaps, three of which are shown here
+([G10.6](#g106-the-gaps-and-who-can-close-them)). All of it was read on
+the test platform: nothing went through a platform accessibility adapter
+or a screen reader.
+
+### G10.1 How it was queried
+
+The kit ships its own headless observation, behind the `test-support`
+feature of [G5.1](#g51-what-was-run). An application registers an element
+with `.test_support()`, and the element's accessibility properties are
+then read from the element itself, with no test-only values:
+
+```text
+--- the registration trait: its document, its one method, and its blanket implementation (gpui-base-1.0.0/src/observe.rs:1) ---
+    1  //! Registers native elements without accepting a second description of their state.
+    2  use gpui::{Element, Hitbox, InteractiveElement, IntoElement, SharedString};
+    3
+    4  #[doc(hidden)]
+    5  #[cfg(feature = "test-support")]
+    6  pub type ObservedElement<E> = crate::test_support::Observed<E>;
+    7  #[doc(hidden)]
+    8  #[cfg(not(feature = "test-support"))]
+    9  pub type ObservedElement<E> = E;
+   10
+   11  /// Registers an existing element for UI queries. Its native accessibility
+   12  /// properties are read automatically; there are no test-only property setters.
+   13  ///
+   14  /// Test-only values cannot override the native control:
+   15  /// ```compile_fail
+   16  /// use gpui::{div, prelude::*};
+   17  /// use gpui_base::TestSupportExt;
+   18  /// div().id("input").test_support().test_props(|props| props.value("invented"));
+   19  /// ```
+   20  pub trait TestSupportExt:
+   21      Element<PrepaintState = Option<Hitbox>> + InteractiveElement + Sized
+   22  {
+   23      /// With `test-support`, observes the element without adding a layout node.
+   24      /// Otherwise returns the original element with its exact native type.
+   25      /// Call before `track_focus` so the actual focus binding can be observed.
+   26      /// Querying focus on a focus-capable element with a missed binding panics.
+   27      fn test_support(self) -> ObservedElement<Self> {
+   28          #[cfg(feature = "test-support")]
+   29          {
+   30              crate::test_support::Observed::new(self)
+   31          }
+   32          #[cfg(not(feature = "test-support"))]
+   33          {
+   34              self
+   35          }
+   36      }
+   37  }
+   38  impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> TestSupportExt for E {}
+```
+
+A query returns one snapshot per live registration of the window, taken
+from the last completed frame. The snapshot holds what
+`find_all_by_role` and the other queries hand out:
+
+```text
+    1  //! Opt-in headless observation built exclusively on public GPUI APIs.
+    2  //!
+    3  //! Native accessibility properties are read automatically. Applications register
+    4  //! identified GPUI elements with `.test_support()`, without supplying test-only state.
+```
+
+```text
+   20  /// Owned facts from the last paint of an observed element.
+   21  ///
+   22  /// A component-ID query may read semantics from an explicitly declared native
+   23  /// owner, while keeping the component frame's path, bounds and visibility.
+   24  #[derive(Clone)]
+   25  pub struct ElementSnapshot {
+   26      role: Option<gpui::Role>,
+   27      path: Vec<ElementId>,
+   28      checked: Option<bool>,
+   29      indeterminate: Option<bool>,
+   30      selected: Option<bool>,
+   31      expanded: Option<bool>,
+   32      value: Option<SharedString>,
+   33      numeric_value: Option<f64>,
+   34      bounds: Bounds<Pixels>,
+   35      visible: bool,
+   36      focused: Option<bool>,
+   37      focus_action: bool,
+   38      disabled: Option<bool>,
+   39      label: Option<SharedString>,
+   40      description: Option<SharedString>,
+   41      placeholder: Option<SharedString>,
+   42  }
+```
+
+```text
+  364  pub fn snapshots(window: &Window) -> Vec<ElementSnapshot> {
+  365      REGISTRY.with(|registry| {
+  366          registry
+  367              .borrow()
+  368              .get(&window_key(window))
+  369              .map(|entries| {
+  370                  entries
+  371                      .values()
+  372                      .filter_map(Weak::upgrade)
+  373                      .map(|entry| entry.facts.borrow().clone())
+  374                      .collect()
+  375              })
+  376              .unwrap_or_default()
+  377      })
+  378  }
+```
+
+The facts are filled at prepaint, from a fresh node that the element
+writes itself into. A snapshot is that one node: no parent, no children
+and no tree.
+
+```text
+  501      fn prepaint(
+  502          &mut self,
+  503          id: Option<&GlobalElementId>,
+  504          inspector: Option<&InspectorElementId>,
+  505          bounds: Bounds<Pixels>,
+  506          layout: &mut Self::RequestLayoutState,
+  507          window: &mut Window,
+  508          cx: &mut App,
+  509      ) -> Self::PrepaintState {
+  510          let global_id = id.expect("observed elements have an ID");
+  511          let role = self.inner.a11y_role();
+  512          let mut node = gpui::accesskit::Node::new(role.unwrap_or(gpui::Role::Unknown));
+  513          self.inner.write_a11y_info(&mut node);
+  514          let toggled = node.toggled();
+  515          let facts = ElementSnapshot {
+  516              role,
+  517              path: global_id.to_vec(),
+  518              checked: toggled.map(|value| value == gpui::accesskit::Toggled::True),
+  519              indeterminate: toggled.map(|value| value == gpui::accesskit::Toggled::Mixed),
+  520              selected: node.is_selected(),
+  521              expanded: node.is_expanded(),
+  522              value: node.value().map(|value| value.to_owned().into()),
+  523              numeric_value: node.numeric_value(),
+  524              bounds,
+  525              visible: false,
+  526              // Read focus here as well as in `paint`: a hidden ancestor (for
+  527              // example a close button revealed on hover) skips painting its
+  528              // children, yet the element keeps its focus binding.
+  529              focused: self
+  530                  .focus
+  531                  .as_ref()
+  532                  .map(|focus| focus.contains_focused(window, cx)),
+  533              focus_action: node.supports_action(gpui::accesskit::Action::Focus),
+  534              disabled: node.is_disabled().then_some(true),
+  535              label: node.label().map(|label| label.to_owned().into()),
+  536              description: node.description().map(|text| text.to_owned().into()),
+  537              placeholder: node.placeholder().map(|text| text.to_owned().into()),
+  538          };
+```
+
+The queries the tests use:
+
+```text
+    1  use super::{ElementSnapshot, ScopedWindow, observation};
+    2  use crate::{ElementId, Role, Window};
+    3
+    4  /// Queries native accessibility properties from the last completed frame.
+    5  /// Labels are exact accessible names, not rendered text. Only observed
+    6  /// elements are returned, including registered elements outside the visible area.
+    7  pub trait TestQueryExt {
+    8      /// Lists observed elements by bounds origin (y, then x), with path order for ties.
+    9      fn elements(&self) -> Vec<ElementSnapshot>;
+   10      /// Requires one element with this accessible label; missing or ambiguous labels panic.
+   11      fn find_by_label(&self, label: &str) -> ElementSnapshot;
+   12      /// Returns `None` when absent; ambiguous labels panic with their matching paths.
+   13      fn try_find_by_label(&self, label: &str) -> Option<ElementSnapshot>;
+   14      /// Returns every exact accessible-label match in the same order as `elements`.
+   15      fn find_all_by_label(&self, label: &str) -> Vec<ElementSnapshot>;
+   16      /// Returns every native accessibility-role match in the same order as `elements`.
+   17      fn find_all_by_role(&self, role: Role) -> Vec<ElementSnapshot>;
+```
+
+`tests/accessibility.rs` holds 14 tests. Each opens the G3 workbench, or a
+status bar alone, in a headless window through the kit's `Root`, 1200 by
+800 for the workbench and 600 by 40 for a bar, draws a frame and reads the
+last completed frame by role or by id. For that the workbench had to
+become reachable from integration tests: its module is public, `main.rs`
+takes it from the library, and the fixture text is a public constant. The
+workbench changed in two further ways for this gate. `NoteEditor` now
+calls the kit editor's `aria_label` with "Note". And it logs the dock state
+through `log` instead of `println!`, so that a test prints only what it
+queries.
+
+**RED, in two steps.** With the first test written and the workbench still
+private to the binary, the test target did not compile
+(`evidence/g10-red-mount.log`, lines 16 to 21 and 33 to 34):
+
+```text
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+error[E0432]: unresolved import `itala_gpui_spike::workbench`
+  --> tests/accessibility.rs:24:23
+   |
+24 | use itala_gpui_spike::workbench::Workbench;
+   |                       ^^^^^^^^^ could not find `workbench` in `itala_gpui_spike`
+error: could not compile `itala-gpui-spike` (test "accessibility") due to 1 previous error; 1 warning emitted
+exit=101 elapsed=0s
+```
+
+With the workbench reachable and before it named its editor, 10 tests
+ran: 5 passed and 5 failed, each failure a statement of what accessibility
+should expose. From `evidence/g10-red.log`, lines 15, 41 to 42 and 641 to
+653; the five failures are quoted where they belong, in
+[G10.2](#g102-the-editor) to [G10.5](#g105-keyboard-focus):
+
+```text
+command: env -u DISPLAY -u WAYLAND_DISPLAY cargo +1.100.0 test --manifest-path Cargo.toml --test accessibility -- --nocapture --test-threads=1
+   ... (three unused-import warnings of the test file at that time, log lines 16 to 40) ...
+running 10 tests
+test a_string_in_a_status_bar_is_exposed_as_text ... observed elements: 1
+   ... (the ten tests and their output, log lines 43 to 640) ...
+failures:
+
+failures:
+    a_string_in_a_status_bar_is_exposed_as_text
+    tab_reaches_the_tree_the_editor_and_the_status_bar_button_in_turn
+    the_editor_has_an_accessible_name
+    the_status_bar_is_exposed_as_a_named_region
+    the_tree_container_has_an_accessible_name
+
+test result: FAILED. 5 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+error: test failed, to rerun pass `--test accessibility`
+exit=101 elapsed=2s
+```
+
+**GREEN.** After the workbench named its editor, and after the tests that
+state a gap were written to pin it, all 14 pass. From
+`evidence/g10-green.log`, lines 15 to 18 and 108 to 110:
+
+```text
+command: env -u DISPLAY -u WAYLAND_DISPLAY cargo +1.100.0 test --manifest-path Cargo.toml --test accessibility -- --nocapture --test-threads=1
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.48s
+     Running tests/accessibility.rs (target/debug/build/itala-gpui-spike/5d756a418f4a25b3/out/accessibility-5d756a418f4a25b3)
+   ... (the fourteen tests and their output, log lines 19 to 107; quoted by test below) ...
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+exit=0 elapsed=2s
+```
+
+The first test lists every registered element of the workbench. A line is
+`role | label | value | selected | expanded | focused | disabled | path`,
+with the value shortened to its first line and a count of the others, and
+the path cut to its last three ids, which say which component holds the
+element (`evidence/g10-green.log`, lines 67 to 98):
+
+```text
+test the_workbench_mounts_in_a_headless_window ... observed elements: 30
+None | label None | value none | selected None | expanded None | focused none | disabled None | [Name("workbench"), Name("gpui_component::title_bar::TitleBar"), Name("title-bar")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [Name("title-bar"), Name("gpui_component::title_bar::WindowControls"), Name("window-controls-start")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [Name("title-bar"), Name("gpui_component::title_bar::WindowControls"), Name("window-controls")]
+None | label None | value none | selected None | expanded None | focused false | disabled None | [Name("dock-area"), View(EntityId(11v1)), Name("tab-panel")]
+None | label None | value none | selected None | expanded None | focused false | disabled None | [Name("workbench"), View(EntityId(3v1)), Name("dock-area")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [Name("dock-area"), Name("resize-handle-left"), Name("resize-handle-left")]
+None | label None | value none | selected None | expanded None | focused false | disabled None | [NamedInteger("resizable-panel", 0), View(EntityId(10v1)), Name("tab-panel")]
+Some(Button) | label None | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("menu")]
+Some(Button) | label Some("Collapse") | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), NamedInteger("toggle-dock", 1)]
+Some(Button) | label None | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("menu")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 0)]
+Some(TreeItem) | label Some("Inbox") | value none | selected Some(false) | expanded Some(true) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(0)]
+Some(Tree) | label None | value none | selected None | expanded None | focused false | disabled None | [Name("tree-scroll-bounce"), Name("gpui_base::tree::Tree"), Name("tree-4294967301")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [View(EntityId(11v1)), Name("tab-panel"), Name("active-panel")]
+None | label None | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::input::editor::Editor"), Name("gpui_component::input::input::Input"), NamedInteger("input", 4294967303)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [View(EntityId(10v1)), Name("tab-panel"), Name("active-panel")]
+Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused false | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 1)]
+Some(TreeItem) | label Some("Reading list.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(1)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 2)]
+Some(TreeItem) | label Some("Ideas.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(2)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 3)]
+Some(TreeItem) | label Some("Projects") | value none | selected Some(false) | expanded Some(true) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(3)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 4)]
+Some(TreeItem) | label Some("Itala.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(4)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 5)]
+Some(TreeItem) | label Some("Garden.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(5)]
+None | label None | value none | selected None | expanded None | focused none | disabled None | [CodeLocation(Location { file: "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.0.0/src/tree.rs", line: 121, column: 53 }), Name("gpui_component::list::list_item::ListItem"), NamedInteger("note", 6)]
+Some(TreeItem) | label Some("Journal") | value none | selected Some(false) | expanded Some(false) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(6)]
+Some(Button) | label Some("Toggle Left Dock") | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("toggle-left-dock")]
+ok
+```
+
+The 30 elements fall into five groups. Thirteen carry a role: the editor,
+the tree's container, its seven rows, the status bar's button and the dock
+tab bar's three buttons. Seven are registered without a role by the kit's
+`Tree` around the item it renders for each row (the path ends at line 121
+of `gpui-component` 1.0.0 `src/tree.rs`, the `context_menu` call). Six
+belong to the dock area, three to the title bar and one to the editor's
+frame, all without a role.
+
+The title bar's two `WindowControls` elements are empty here, and that is
+no gap. On Linux the kit draws the window controls only on a
+client-decorated window, which the test window is not, and each control is
+a button named by its icon's label:
+
+```text
+--- on Linux the window controls are drawn only on a client-decorated window (gpui-component-1.0.0/src/title_bar.rs:380) ---
+  380          #[cfg(target_os = "linux")]
+  381          if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+  382              return div().id(self.id).test_support();
+  383          }
+
+```
+
+```text
+--- each window control is a button named by its icon's label (gpui-component-1.0.0/src/title_bar.rs:286) ---
+  286          div()
+  287              .id(icon.id())
+  288              .test_support()
+  289              .role(Role::Button)
+  290              .aria_label(icon.label())
+  291              .flex()
+```
+
+### G10.2 The Editor
+
+The workbench's editor, read by role, at the start and after typing:
+
+```text
+test the_editor_exposes_its_text_as_the_value ... Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused false | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+test the_editor_has_the_name_the_application_gives_it ... Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused false | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+test the_editor_reports_focus_and_typed_text_in_its_value ... after shift-tab: Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused true | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+after typing: Some(MultilineTextInput) | label Some("Note") | value "Hello# G3 workbench" + 6 more lines | selected None | expanded None | focused true | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+```
+
+Role: `MultilineTextInput`. Value: the whole note, which the first of
+these tests checks against `SAMPLE_NOTE`; after `Hello` was typed with the
+caret at the start, the value begins with `Hello`. The value follows
+typing. Name: `Note`, which the workbench gives the editor with
+`Editor::aria_label` (line 263 of `src/workbench.rs`). Focus: false at the
+start, true after Shift-Tab. Selected, expanded and disabled: none is
+reported.
+
+Why, from the kit's source. An input's role follows its shape:
+
+```text
+   53  fn accessibility_role(
+   54      is_multi_line: bool,
+   55      content_type: Option<InputContentType>,
+   56      role: RoleOverride,
+   57  ) -> Option<Role> {
+   58      role.resolve(|| {
+   59          if is_multi_line {
+   60              return Role::MultilineTextInput;
+   61          }
+   62
+   63          match content_type {
+   64              None => Role::TextInput,
+```
+
+Its name is its label, else its placeholder, and the `Editor` passes both
+through:
+
+```text
+  870          // Don't use a mask-derived placeholder ("(___)___-___") as an aria_label fallback.
+  871          let placeholder_is_mask = presentation.mask_placeholder() == placeholder.as_deref();
+  872
+  873          let aria_label = match self.aria_label {
+  874              Some(label) => Some(label),
+  875              None if placeholder_is_mask => None,
+  876              None => placeholder.clone(),
+  877          };
+  878          state.set_accessibility(
+  879              gpui_base::input::InputAccessibility::new(accessibility_role)
+  880                  .with_label(aria_label)
+  881                  .with_placeholder(placeholder)
+  882                  .with_accessibility_id(self.accessibility_id)
+  883                  .with_expanded(list_expanded)
+  884                  .with_value_exposed(exposes_accessibility_value(content_type)),
+```
+
+```text
+  103      pub fn role(mut self, role: impl Into<RoleOverride>) -> Self {
+  104          self.role = role.into();
+  105          self
+  106      }
+  107
+  108      pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+  109          self.aria_label = Some(label.into());
+  110          self
+  111      }
+```
+
+Its whole text becomes the accessibility value when the input exposes it:
+
+```text
+ 6174          let expose_full_text = self.exposes_full_accessibility_text();
+ 6175          let exposed_text = self
+ 6176              .accessibility
+ 6177              .as_ref()
+ 6178              .is_some_and(|accessibility| {
+ 6179                  expose_full_text
+ 6180                      && accessibility.value_exposed
+ 6181                      && !self.masked
+ 6182                      && (window.is_a11y_active() || cfg!(feature = "test-support"))
+ 6183              })
+ 6184              .then(|| self.text.to_string());
+ 6185          let text_runs = self.accessibility_text_runs(exposed_text.as_deref(), window);
+```
+
+Line 6182 matters outside the tests. With the `test-support` feature the
+value is always written, so the tests see it; on a real platform it is
+written only while accessibility is active. The input writes these
+properties into its node, and registers itself with its focus handle:
+
+```text
+ 6205          let element = div()
+ 6206              .id(EDITOR_ELEMENT_ID)
+ 6207              .key_context(CONTEXT)
+ 6208              .when_some(self.accessibility.as_ref(), |this, accessibility| {
+ 6209                  this.when_some(accessibility.role, |this, role| this.role(role))
+ 6210                      .when_some(accessibility.label.clone(), |this, label| {
+ 6211                          this.aria_label(label)
+ 6212                      })
+ 6213                      .when_some(accessibility.placeholder.clone(), |this, placeholder| {
+ 6214                          this.aria_placeholder(placeholder)
+ 6215                      })
+ 6216                      .when_some(accessibility.accessibility_id.clone(), |this, id| {
+ 6217                          this.accessibility_id(id)
+ 6218                      })
+ 6219                      .when_some(accessibility.expanded, |this, expanded| {
+ 6220                          this.aria_expanded(expanded)
+ 6221                      })
+ 6222                      .when_some(exposed_text, |this, text| this.aria_value(text))
+ 6223                      .when_some(text_runs, |this, runs| {
+ 6224                          this.a11y_synthetic_children(move |builder| runs.push(builder))
+ 6225                      })
+```
+
+```text
+ 6385          M::register_actions(element, &entity, window)
+ 6386              .test_support()
+ 6387              .track_focus(&self.focus_handle)
+```
+
+**Gap 1: the Editor has no name unless the application gives it one.** The
+workbench's editor has neither a label nor a placeholder, so assistive
+technology would get a text input it cannot name. Before the workbench
+called `aria_label`, the RED run showed it:
+
+```text
+Some(MultilineTextInput) | label None | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused false | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+
+thread 'the_editor_has_an_accessible_name' (313729) panicked at tests/accessibility.rs:192:9:
+assertion `left == right` failed
+  left: None
+ right: Some("Note")
+FAILED
+```
+
+The application closes the gap with one call, shown by `label Some("Note")`
+in the first log of this subsection. Whether the input reports a caret or
+a selection was not queried.
+
+### G10.3 The Tree
+
+The seven rows of the workbench's tree, read by role:
+
+```text
+test tree_rows_are_exposed_with_their_names_and_states ... Some(TreeItem) | label Some("Inbox") | value none | selected Some(false) | expanded Some(true) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(0)]
+Some(TreeItem) | label Some("Reading list.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(1)]
+Some(TreeItem) | label Some("Ideas.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(2)]
+Some(TreeItem) | label Some("Projects") | value none | selected Some(false) | expanded Some(true) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(3)]
+Some(TreeItem) | label Some("Itala.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(4)]
+Some(TreeItem) | label Some("Garden.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(5)]
+Some(TreeItem) | label Some("Journal") | value none | selected Some(false) | expanded Some(false) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(6)]
+ok
+
+```
+
+Each row is a `TreeItem` named by its label. All report `selected` false at
+the start, since none is selected. The two folders that start open report
+`expanded` true, the folder that starts closed reports false, and a leaf
+reports none. The container is a `Tree` that tracks the focus and has no
+name:
+
+```text
+test the_tree_container_is_exposed_with_a_role_and_no_name ... Some(Tree) | label None | value none | selected None | expanded None | focused false | disabled None | [Name("tree-scroll-bounce"), Name("gpui_base::tree::Tree"), Name("tree-4294967301")]
+ok
+```
+
+A click on the row of the folder "Projects" selects the folder and
+collapses it in one action, and gives the tree the focus. "Projects" is
+then `selected` true and `expanded` false, its two children have left the
+list, which has five rows, and the container reports `focused` true:
+
+```text
+test clicking_a_row_selects_it_and_collapses_it_and_focuses_the_tree ... after the click:
+Some(TreeItem) | label Some("Inbox") | value none | selected Some(false) | expanded Some(true) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(0)]
+Some(TreeItem) | label Some("Reading list.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(1)]
+Some(TreeItem) | label Some("Ideas.md") | value none | selected Some(false) | expanded None | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(2)]
+Some(TreeItem) | label Some("Projects") | value none | selected Some(true) | expanded Some(false) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(3)]
+Some(TreeItem) | label Some("Journal") | value none | selected Some(false) | expanded Some(false) | focused none | disabled None | [View(EntityId(5v1)), Name("entries"), Integer(4)]
+tree after the click: Some(Tree) | label None | value none | selected None | expanded None | focused true | disabled None | [Name("tree-scroll-bounce"), Name("gpui_base::tree::Tree"), Name("tree-4294967301")]
+ok
+```
+
+Why, from the kit's source. A row registers with its role, its label and
+its states; the expanded state is written only for a folder:
+
+```text
+  519                          div()
+  520                              .id(ix)
+  521                              .test_support()
+  522                              .role(gpui::Role::TreeItem)
+  523                              .aria_label(entry.item().label.clone())
+  524                              .aria_selected(entry_state.selected)
+  525                              .when(entry.is_folder(), |this| {
+  526                                  this.aria_expanded(entry.is_expanded())
+  527                              })
+  528                              .child((render_item)(ix, entry, entry_state, window, cx))
+```
+
+The container registers with its role and its focus handle:
+
+```text
+  623              .test_support()
+  624              .role(gpui::Role::Tree)
+  625              .key_context(CONTEXT)
+  626              .track_focus(&focus_handle)
+```
+
+**Gap 2: the tree's container has no name.** The base `Tree`
+writes no label into the container, and the kit's `Tree` has no builder
+for one: `new` takes a state and an item renderer, and the other two
+builders set a context menu and the scroll bounce.
+
+```text
+   41  impl Tree {
+   42      pub fn new<R>(state: &Entity<TreeState>, render_item: R) -> Self
+   43      where
+   44          R: Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> ListItem + 'static,
+   45      {
+   46          Self {
+   47              id: ElementId::Name(format!("tree-{}", state.entity_id()).into()),
+   48              state: state.clone(),
+   49              style: StyleRefinement::default(),
+   50              render_item: Rc::new(render_item),
+   51              context_menu_builder: None,
+   52              scroll_bounce: None,
+   53          }
+   54      }
+   55
+   56      /// Add a context menu to the tree's rows, built for the row right-clicked.
+   57      ///
+   58      /// The builder gets the menu's own context, as
+   59      /// [`ContextMenuExt::context_menu`](crate::menu::ContextMenuExt::context_menu)'s
+   60      /// does, so the menu can hold submenus ([`PopupMenu::submenu`]).
+   61      pub fn context_menu<F>(mut self, f: F) -> Self
+   62      where
+   63          F: Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu
+   64              + 'static,
+   65      {
+   66          self.context_menu_builder = Some(Rc::new(f));
+   67          self
+   68      }
+   69
+   70      /// Bounce at the vertical boundaries. On by default on iOS, Android and
+   71      /// macOS, off elsewhere; reduced motion disables displacement.
+   72      pub fn scroll_bounce(mut self, enabled: bool) -> Self {
+   73          self.scroll_bounce = Some(enabled);
+   74          self
+   75      }
+   76  }
+```
+
+The RED run stated it:
+
+```text
+Some(Tree) | label None | value none | selected None | expanded None | focused false | disabled None | [Name("tree-scroll-bounce"), Name("gpui_base::tree::Tree"), Name("tree-4294967301")]
+
+thread 'the_tree_container_has_an_accessible_name' (313732) panicked at tests/accessibility.rs:234:9:
+assertion `left == right` failed
+  left: None
+ right: Some("Notes")
+FAILED
+```
+
+**Gap 7: the tree is not in the Tab order.** [G10.5](#g105-keyboard-focus)
+shows it reached from neither end. A focus handle is no tab stop until it
+is made one. The input's state makes its handle one, and the tree's state
+takes a plain one:
+
+```text
+--- a focus handle is no tab stop until it is made one (gpui-0.3.0/src/window.rs:557) ---
+  557  impl FocusHandle {
+  558      pub(crate) fn new(handles: &Arc<RwLock<FocusMap>>) -> Self {
+  559          let id = handles.write().handles.insert(FocusRef {
+  560              ref_count: AtomicUsize::new(1),
+  561              tab_index: 0,
+  562              tab_stop: false,
+  563          });
+  564
+  565          Self {
+  566              id,
+  567              tab_index: 0,
+  568              tab_stop: false,
+  569              handles: handles.clone(),
+  570          }
+  571      }
+```
+
+```text
+--- the input's state makes its focus handle a tab stop (gpui-base-1.0.0/src/input/base/state.rs:1030) ---
+ 1030      /// Build the engine. Each mode's own `new` sets its layout on top of this.
+ 1031      fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
+ 1032          let focus_handle = cx.focus_handle().tab_stop(true);
+
+```
+
+```text
+--- the tree's state takes a plain focus handle (gpui-base-1.0.0/src/tree.rs:224) ---
+  224          Self {
+  225              focus_handle: cx.focus_handle(),
+  226              entries: Vec::new(),
+
+```
+
+A click focuses the tree, as the log above shows. The workbench's
+`NoteTree` also hands out the tree's focus handle as its own (`Focusable`,
+lines 207 to 211 of `src/workbench.rs`), so a key binding of the
+application could focus it. None was built.
+
+### G10.4 The status bar
+
+Three observations. In the workbench's bar, the only registered element is
+the button the application put there:
+
+```text
+test the_status_bar_itself_is_not_exposed ... Some(Button) | label Some("Toggle Left Dock") | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("toggle-left-dock")]
+ok
+```
+
+That button is icon-only, and its name is its tooltip:
+
+```text
+test the_icon_only_button_in_the_status_bar_is_named_by_its_tooltip ... Some(Button) | label Some("Toggle Left Dock") | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("toggle-left-dock")]
+ok
+```
+
+In a bar holding a string on the left and a `Label` on the right (`BarHost`
+in the test file), one element is registered: the `Label`, with its text as
+the value.
+
+```text
+test a_string_in_a_status_bar_is_not_exposed_and_a_label_is ... observed elements: 1
+Some(Label) | label None | value "UTF-8" | selected None | expanded None | focused none | disabled None | [Name("gpui_component::status_bar::StatusBar"), Name("gpui_component::label::Label"), CodeLocation(Location { file: "tests/accessibility.rs", line: 67, column: 57 })]
+ok
+```
+
+Inside an element the host adds, with the role `Status` and the name
+"Status" (`WrappedBarHost`), the bar is found by that role:
+
+```text
+test an_element_the_application_adds_gives_the_status_bar_a_role_and_a_name ... observed elements: 2
+Some(Status) | label Some("Status") | value none | selected None | expanded None | focused none | disabled None | [Name("root"), View(EntityId(2v1)), Name("status-bar")]
+Some(Label) | label None | value "Saved" | selected None | expanded None | focused none | disabled None | [Name("gpui_component::status_bar::StatusBar"), Name("gpui_component::label::Label"), CodeLocation(Location { file: "tests/accessibility.rs", line: 81, column: 43 })]
+ok
+```
+
+Why, from the kit's source. The `StatusBar` takes any element, and its
+document suggests a plain string for a label:
+
+```text
+   10  /// A horizontal status bar, usually placed at the bottom of a window or pane.
+   11  ///
+```
+
+```text
+   16  ///
+   17  /// Each region accepts any [`IntoElement`], so a string, an [`Icon`](crate::Icon),
+   18  /// a ghost `Button`, a vertical `Separator`, a custom layout, etc. can be passed
+   19  /// directly. Use a plain string for a non-interactive label.
+```
+
+It holds a style and three lists of children:
+
+```text
+   32  #[derive(IntoElement)]
+   33  pub struct StatusBar {
+   34      style: StyleRefinement,
+   35      left: SmallVec<[AnyElement; 1]>,
+   36      right: SmallVec<[AnyElement; 1]>,
+   37      children: SmallVec<[AnyElement; 1]>,
+   38  }
+   39
+   40  impl StatusBar {
+   41      /// Create a new, empty [`StatusBar`].
+   42      pub fn new() -> Self {
+   43          Self {
+   44              style: StyleRefinement::default(),
+   45              left: SmallVec::new(),
+   46              right: SmallVec::new(),
+   47              children: SmallVec::new(),
+   48          }
+   49      }
+   50
+   51      /// Append an element to the left region. Call multiple times to add more.
+   52      pub fn left(mut self, child: impl IntoElement) -> Self {
+   53          self.left.push(child.into_any_element());
+   54          self
+   55      }
+   56
+   57      /// Append an element to the right region. Call multiple times to add more.
+   58      pub fn right(mut self, child: impl IntoElement) -> Self {
+   59          self.right.push(child.into_any_element());
+   60          self
+   61      }
+   62  }
+```
+
+and renders them into flex rows, with no id, no role and no registration:
+
+```text
+   83          let has_left = !self.left.is_empty();
+   84          let has_right = !self.right.is_empty();
+   85          // `left` and `right` are the start and end regions: mirrored in RTL.
+   86          let region = || {
+   87              h_flex()
+   88                  .flex_row_dir(cx)
+   89                  .overflow_hidden()
+   90                  .items_center()
+   91                  .gap_2()
+   92          };
+   93
+   94          h_flex()
+   95              .flex_row_dir(cx)
+   96              .items_center()
+   97              .gap_2()
+   98              .py_1()
+   99              .px_2()
+  100              .border_t_1()
+  101              .border_color(cx.theme().status_bar_border)
+  102              .bg(cx.theme().tokens.status_bar)
+  103              .text_xs()
+  104              .text_color(cx.theme().muted_foreground)
+  105              .refine_style(&self.style)
+  106              .when(has_left, |this| this.child(region().children(self.left)))
+  107              .child(
+  108                  region()
+  109                      .flex_1()
+  110                      .when(has_left && has_right, |this| this.justify_center())
+  111                      .when(has_left && !has_right, |this| this.justify_flex_end())
+  112                      .children(self.children),
+  113              )
+  114              .when(has_right, |this| this.child(region().children(self.right)))
+  115      }
+  116  }
+```
+
+A `Label` registers itself and carries its text as the value, which is
+what plain text lacks:
+
+```text
+  232          // Plain text is not in the accessibility tree, so the label carries
+  233          // it. A masked label keeps its text out of the tree.
+  234          let accessible_text = (!self.masked && !text.is_empty()).then(|| text.clone());
+  235
+  236          div()
+  237              .id(self.id)
+  238              .test_support()
+  239              .when_some(accessible_text, |this, text| {
+  240                  // A `Label` node is named by its value, not its label.
+  241                  this.role(gpui::Role::Label).aria_value(text)
+  242              })
+```
+
+A button's name is its explicit name, else its label, else its tooltip,
+which is why the icon-only button is named:
+
+```text
+  830          // The explicit name wins, then the visible label. An icon-only button
+  831          // has neither, so its tooltip becomes the name, as it does for Toggle
+  832          // and as an HTML `title` is the last-resort name; a named button keeps
+  833          // the tooltip as its description.
+  834          let tooltip = self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone());
+  835          let (accessibility_label, description) = match self
+  836              .accessibility_label
+  837              .clone()
+  838              .or_else(|| self.label.clone())
+  839          {
+  840              Some(label) => (Some(label), tooltip),
+  841              None => (tooltip, None),
+  842          };
+```
+
+AccessKit, whose roles GPUI uses, has no role for a status bar in the
+version the scratch crate locks, 0.25.2. The roles this section names,
+inside the `Role` enum, and the count of `StatusBar` in that file:
+
+```text
+--- the AccessKit roles this section names, inside the Role enum (accesskit-0.25.2/src/lib.rs:62) ---
+   67      Label,
+   76      TreeItem,
+   89      TextInput,
+   90      Button,
+  104      MultilineTextInput,
+  152      Group,
+  172      Navigation,
+  177      Region,
+  190      Status,
+  201      Toolbar,
+  203      Tree,
+  207      Window,
+(end of list)
+```
+
+```text
+--- occurrences of the name StatusBar anywhere in accesskit 0.25.2's src/lib.rs ---
+0
+(count)
+```
+
+**Gap 3: the `StatusBar` exposes nothing of itself.** The RED run stated
+it:
+
+```text
+Some(Button) | label Some("Toggle Left Dock") | value none | selected None | expanded None | focused false | disabled None | [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("toggle-left-dock")]
+
+thread 'the_status_bar_is_exposed_as_a_named_region' (313731) panicked at tests/accessibility.rs:289:9:
+no element gives the status bar a role and a name
+FAILED
+```
+
+The application closes it with an element around the bar that has a role
+and a name, as the third observation shows. Whether a screen reader
+announces what changes inside a `Status` was not observed.
+
+**Gap 4: a plain string is not in the tree.** The kit's document suggests a
+string for a non-interactive label, and assistive technology would not
+read it. The RED run stated it:
+
+```text
+running 10 tests
+test a_string_in_a_status_bar_is_exposed_as_text ... observed elements: 1
+Some(Label) | label None | value "UTF-8" | selected None | expanded None | focused none | disabled None | [Name("gpui_component::status_bar::StatusBar"), Name("gpui_component::label::Label"), CodeLocation(Location { file: "tests/accessibility.rs", line: 65, column: 57 })]
+
+thread 'a_string_in_a_status_bar_is_exposed_as_text' (313725) panicked at tests/accessibility.rs:303:9:
+nothing exposes the string
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+```
+
+The application closes it with a `Label`, as the second observation shows,
+or with an element that carries the text as its value.
+
+### G10.5 Keyboard focus
+
+Three observations, each with keys sent through the kit's test helper, which
+draws a frame around every key press.
+
+Nothing is focused when the workbench opens. The first Tab reaches the
+status bar's button, and the second the editor:
+
+```text
+test tab_reaches_the_status_bar_button_first_and_the_editor_second ... after the first tab:
+Some(Button) Some("Toggle Left Dock") in [Name("gpui_component::button::button::Button"), Name("gpui_base::button::Button"), Name("toggle-left-dock")]
+after the second tab:
+None None in [Name("workbench"), View(EntityId(3v1)), Name("dock-area")]
+None None in [NamedInteger("resizable-panel", 0), View(EntityId(10v1)), Name("tab-panel")]
+None None in [Name("gpui_component::input::editor::Editor"), Name("gpui_component::input::input::Input"), NamedInteger("input", 4294967303)]
+Some(MultilineTextInput) Some("Note") in [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+```
+
+Shift-Tab from nothing reaches the editor:
+
+```text
+test shift_tab_from_nothing_reaches_the_editor ... after shift-tab:
+None None in [Name("workbench"), View(EntityId(3v1)), Name("dock-area")]
+None None in [NamedInteger("resizable-panel", 0), View(EntityId(10v1)), Name("tab-panel")]
+None None in [Name("gpui_component::input::editor::Editor"), Name("gpui_component::input::input::Input"), NamedInteger("input", 4294967303)]
+Some(MultilineTextInput) Some("Note") in [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+```
+
+The lines that start `None None in` list ancestors of the editor, which
+report the focus together with it: a snapshot's `focused` is true for an
+element whose focus handle contains the focused one.
+
+With the editor focused, Tab indents the first line by two spaces,
+Shift-Tab takes the indent out, and Escape leaves the text as it was. The
+focus stays in the editor through all three, and neither the tree nor the
+button gets it, as the test asserts after each key:
+
+```text
+test the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus ... after tab: Some(MultilineTextInput) | label Some("Note") | value "  # G3 workbench" + 6 more lines | selected None | expanded None | focused true | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+after shift-tab: Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused true | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+after escape: Some(MultilineTextInput) | label Some("Note") | value "# G3 workbench" + 6 more lines | selected None | expanded None | focused true | disabled None | [NamedInteger("input", 4294967303), View(EntityId(7v1)), Name("input-state")]
+ok
+```
+
+Why, from the kit's source. The `Root` binds Tab and Shift-Tab in a context
+of its own, and moves the focus itself only when no binding took the key
+and nothing is focused:
+
+```text
+   42  pub(crate) fn init(cx: &mut App) {
+   43      cx.bind_keys([
+   44          KeyBinding::new("tab", Tab, Some(CONTEXT)),
+   45          KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT)),
+   46          #[cfg(target_os = "macos")]
+   47          KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
+   48          #[cfg(not(target_os = "macos"))]
+   49          KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
+   50      ]);
+   51  }
+```
+
+```text
+  205          let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
+  206              // Only a key no binding took, in this window, with nothing focused.
+  207              if event.action.is_some()
+  208                  || window.window_handle() != window_handle
+  209                  || window.focused(cx).is_some()
+  210              {
+  211                  return;
+  212              }
+  213              let bound_to = |action: &dyn Action, cx: &App| {
+  214                  cx.key_bindings()
+  215                      .borrow()
+  216                      .bindings_for_action(action)
+  217                      .any(|binding| {
+  218                          binding.match_keystrokes(std::slice::from_ref(&event.keystroke))
+  219                              == Some(false)
+  220                      })
+  221              };
+  222              if bound_to(&Tab, cx) {
+  223                  advance_focus(window, cx, Window::focus_next);
+  224              } else if bound_to(&TabPrev, cx) {
+  225                  advance_focus(window, cx, Window::focus_prev);
+  226              }
+  227          });
+```
+
+The move it makes keeps a focus trap:
+
+```text
+   12  const CONTEXT: &str = "Root";
+   13
+   14  /// Scan at most one cycle of the rendered tab order, preserving containment
+   15  /// regardless of how many controls exist behind a modal. GPUI exposes traversal
+   16  /// but not candidate enumeration. This scan is synchronous: only the final
+   17  /// focus path is published at the next draw, not the background candidates.
+   18  fn advance_focus(window: &mut Window, cx: &mut App, advance: fn(&mut Window, &mut App)) {
+   19      let Some(container) = crate::active_focus_trap(window, cx) else {
+   20          advance(window, cx);
+   21          return;
+   22      };
+   23
+   24      advance(window, cx);
+   25      // GPUI's tab order can cycle short of the whole window (a stop whose
+   26      // previous stop is itself), so the walk ends at the first repeated stop,
+   27      // not only on a return to the one it began with.
+   28      let mut visited = Vec::new();
+   29      while !container.contains_focused(window, cx) {
+   30          let focused = window.focused(cx);
+   31          if visited.contains(&focused) {
+   32              // No tab stop in the trap is reachable. Its own handle remains a
+   33              // safe focus target even when excluded from ordinary tab order.
+   34              container.focus(window, cx);
+   35              break;
+   36          }
+   37          visited.push(focused);
+   38          advance(window, cx);
+   39      }
+   40  }
+```
+
+Tab from nothing starts at the first tab stop, and Shift-Tab from nothing
+at the last:
+
+```text
+  104      pub fn next(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle> {
+  105          self.ensure_sorted();
+  106          let start = focused_id
+  107              .and_then(|id| self.by_id.get(id))
+  108              .map_or(0, |position| position + 1);
+  109          let node = self.nodes[start..]
+  110              .iter()
+  111              .chain(&self.nodes[..start])
+  112              .find(|node| node.tab_stop)?;
+  113          self.focus_handle_for_order(node)
+  114      }
+  115
+  116      pub fn prev(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle> {
+  117          self.ensure_sorted();
+  118          let end = focused_id
+  119              .and_then(|id| self.by_id.get(id).copied())
+  120              .unwrap_or(self.nodes.len());
+  121          let node = self.nodes[..end]
+  122              .iter()
+  123              .rev()
+  124              .chain(self.nodes[end..].iter().rev())
+  125              .find(|node| node.tab_stop)?;
+  126          self.focus_handle_for_order(node)
+  127      }
+```
+
+The input binds Escape, Tab and Shift-Tab in its own context, as editing
+keys:
+
+```text
+  225          KeyBinding::new("escape", Escape, Some(CONTEXT)),
+```
+
+```text
+  236          KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
+  237          KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
+```
+
+The dock's module declares two actions and binds no key to them:
+
+```text
+--- the dock's two actions, declared in the component crate (gpui-component-1.0.0/src/dock/mod.rs:61) ---
+   61  actions!(dock, [ToggleZoom, ClosePanel]);
+
+```
+
+**Gap 6: nothing takes the focus out of the Editor.** The input's three
+bindings act before the `Root`'s Tab actions can run, so while the editor
+has the focus, Tab indents instead of moving on. This gap was not foreseen
+by a RED test. The RED test expected Tab to reach the tree, the editor and
+the button in turn, and failed:
+
+```text
+thread 'tab_reaches_the_tree_the_editor_and_the_status_bar_button_in_turn' (313727) panicked at tests/accessibility.rs:341:9:
+assertion failed: tree.is_some() && editor.is_some() && button.is_some()
+FAILED
+```
+
+The experiments that followed found the order and the trap above, and
+three tests now state them. What would close the gap is a binding of the
+application's own, on a key the input does not take, that focuses another
+element. The workbench binds `shift-escape` and `ctrl-w` for the dock
+(lines 48 to 51 of `src/workbench.rs`); whether either works from inside
+the editor was not tried, and the kit's other bindings for the editor were
+not read.
+
+### G10.6 The gaps and who can close them
+
+| Gap | Observed | Cause, from the kit's source | Closed by | Shown here |
+|---|---|---|---|---|
+| 1. The Editor has no name | `label None` | An input's name is its label, else its placeholder; the workbench sets neither | The application, with `Editor::aria_label` | Yes, "Note" |
+| 2. The tree's container has no name | `Some(Tree)`, `label None` | The base `Tree` writes no label; the kit `Tree` has no builder for one | The application, with a named element around the tree as for gap 3; or the kit | No |
+| 3. The `StatusBar` exposes nothing | one element under it, the application's button | It renders a row of layout: no id, role or registration | The application, with an element around it that has a role and a name | Yes, `Status`, "Status" |
+| 4. A string in a status bar is not in the tree | one element, the `Label` | Plain text registers nothing | The application, with a `Label` or an element carrying a value | Yes, the `Label` |
+| 5. Two buttons in the dock's tab bar have no name | `Button`, `label None`, twice | `Button::new("menu")` with an icon and no label or tooltip; kept out of the Tab order by the kit | The kit's maintainers | No |
+| 6. The Editor keeps the focus against Tab, Shift-Tab and Escape | the focus stays through all three | The input binds all three in its own context | The application, with a binding that moves the focus; not built | No |
+| 7. The tree is not in the Tab order | reached from neither end | The tree's state takes a focus handle that is not made a tab stop | The application, with a binding that focuses the tree; or the kit | No |
+
+The application closes gaps 1, 3 and 4 in the workbench or in a test host.
+For gaps 2 and 7 it has a way that was not tried here, and a builder in
+the kit would serve every application. Gap 5 is the kit's own chrome. Four
+tests are written to pin gaps 2, 3, 4 and 6: they pass now and fail when a
+later kit version closes the gap.
+
+The two unnamed buttons of gap 5 are the kit's tab bar menu button, built
+twice in the workbench's two tab groups:
+
+```text
+--- the dock tab bar's menu button: an icon, no name, and no tab stop (gpui-component-1.0.0/src/dock/tab_panel.rs:424) ---
+  424                  .when(has_menu, |this| {
+  425                      this.child(
+  426                          Button::new("menu")
+  427                              .icon(IconName::Ellipsis)
+  428                              .xsmall()
+  429                              .ghost()
+  430                              .tab_stop(false)
+  431                              .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
+
+```
+
+### G10.7 What this means for the adoption decision
+
+This is evidence for the owner's decision, not a recommendation.
+
+1. The kit's widgets write real accessibility properties. The role, name,
+   value and states of the Editor, the Tree and a Button were read from
+   what the widgets themselves put into their nodes, without application
+   code except for the editor's name.
+2. G10 passes as the gate is worded, on the test platform. Whether those
+   properties reach a screen reader on Linux, macOS or Windows was not
+   observed.
+3. Inputs for the `ui-edit` design. Name every editor with `aria_label`; a
+   note's title is the obvious name, and an untitled note needs another.
+   Put `Label`s into status bars, not strings, and give a status message a
+   role: an element around it with `Role::Status` and a name, as in
+   [G10.4](#g104-the-status-bar). Name the tree with an element around it,
+   or ask the kit. Decide which key takes the focus out of the editor, and
+   bind it. Decide how the tree is reached by keyboard.
+4. The editor's value is its whole text. On a real platform the kit writes
+   it only while accessibility is active, and what that costs on a large
+   note is not measured (G8).
+5. Candidates to raise with the kit's maintainers, not asked: a builder
+   for the `Tree`'s accessible name; names for the dock tab bar's menu
+   buttons; a key that leaves the editor; a `StatusBar` with a role and a
+   name of its own; a tree that is a tab stop.
+6. Not measured here: everything behind a platform adapter; the editor's
+   caret and selection; keys other than Tab, Shift-Tab and Escape in the
+   editor; the tree's own keyboard navigation; whether `Role::Status`
+   leads to an announcement.
+
+### G10.8 Scratch sources for G10
+
+`g10-kit-facts.sh` printed the kit lines quoted in this section:
+
+```bash
+#!/usr/bin/env bash
+# Print the kit source lines that the G10 findings cite, each with its file
+# and line number, so the note quotes them instead of paraphrasing.
+#
+# Usage: g10-kit-facts.sh > g10-kit-facts.txt
+#
+# Every excerpt is a fixed range of lines of one file, or a listing of the
+# lines that match a pattern. The files are the published crates at the
+# versions the scratch app pins.
+set -u
+registry=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -n 1)
+base=$registry/gpui-base-1.0.0/src
+component=$registry/gpui-component-1.0.0/src
+kit=$registry/gpui-kit-1.0.0/src
+gpui=$registry/gpui-0.3.0/src
+accesskit=$registry/accesskit-0.25.2/src
+input=$base/input/base/state.rs
+
+number() {
+  awk -v start="$1" '{ printf "%5d  %s\n", start + NR - 1, $0 }'
+}
+
+show_lines() {
+  local label=$1 file=$2 first=$3 last=$4
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  sed -n "${first},${last}p" "$file" | number "$first"
+  echo
+}
+
+list() {
+  local label=$1 file=$2 pattern=$3 first=${4:-1} last=${5:-999999}
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  awk -v pattern="$pattern" -v first="$first" -v last="$last" \
+    'NR >= first && NR <= last && $0 ~ pattern { printf "%5d  %s\n", NR, $0 }' "$file"
+  echo "(end of list)"
+  echo
+}
+
+show_lines "the registration trait: its document, its one method, and its blanket implementation" \
+  "$base/observe.rs" 1 38
+show_lines "the test support is compiled only with its feature" "$base/lib.rs" 284 285
+show_lines "what the test support is, in its own words" "$base/test_support.rs" 1 4
+show_lines "the snapshot a query returns, and what its document says" "$base/test_support.rs" 20 42
+show_lines "snapshots returns every live registration of the window" "$base/test_support.rs" 364 378
+show_lines "a registration is built from the element's own role and the information it writes into its node" \
+  "$base/test_support.rs" 501 538
+show_lines "the query trait and its document" "$kit/test/query.rs" 1 17
+
+show_lines "an input's role: multi-line is a multiline text input, the rest by content type" \
+  "$component/input/input.rs" 53 64
+show_lines "an input's name is its label, else its placeholder" "$component/input/input.rs" 870 884
+show_lines "the Editor's builders for a role and a name" "$component/input/editor.rs" 103 111
+show_lines "when the input's whole text becomes its accessibility value" "$input" 6174 6185
+show_lines "the properties the input writes into its node" "$input" 6205 6225
+show_lines "the input registers itself and its focus handle" "$input" 6385 6387
+show_lines "the input takes Escape" "$input" 225 225
+show_lines "the input takes Tab and Shift-Tab as indentation" "$input" 236 237
+
+show_lines "a tree row: role, name, selected, and expanded when it has children" \
+  "$base/tree.rs" 519 528
+show_lines "the tree container: role and focus handle, no name" "$base/tree.rs" 623 626
+show_lines "the kit Tree's builders: a context menu and scroll bounce, no name" \
+  "$component/tree.rs" 41 76
+
+show_lines "what the StatusBar is, in its own words" "$component/status_bar.rs" 10 11
+show_lines "what its regions accept" "$component/status_bar.rs" 16 19
+show_lines "the StatusBar: a style and three lists of children" "$component/status_bar.rs" 32 62
+show_lines "the StatusBar renders a row of layout" "$component/status_bar.rs" 83 116
+
+show_lines "plain text is not in the accessibility tree, so a Label carries it" \
+  "$component/label.rs" 232 242
+show_lines "a Button's name: the explicit one, else its label, else its tooltip" \
+  "$component/button/button.rs" 830 842
+
+show_lines "the Root moves the focus itself when Tab is not taken by a binding" \
+  "$base/root.rs" 12 40
+show_lines "the Root binds Tab and Shift-Tab in its own context" "$base/root.rs" 42 51
+show_lines "the Root watches for a Tab that no binding took while nothing is focused" \
+  "$base/root.rs" 205 227
+show_lines "the dock's two actions, declared in the component crate" "$component/dock/mod.rs" 61 61
+show_lines "where Tab starts when nothing is focused, and where Shift-Tab starts" \
+  "$gpui/tab_stop.rs" 104 127
+show_lines "the element methods a host uses to give an element a role and a name" \
+  "$gpui/elements/div.rs" 1352 1363
+show_lines "the element method for a name" "$gpui/elements/div.rs" 1377 1381
+
+show_lines "a focus handle is no tab stop until it is made one" \
+  "$gpui/window.rs" 557 571
+show_lines "the tab order takes the handle's own flag" "$gpui/tab_stop.rs" 78 82
+show_lines "the input's state makes its focus handle a tab stop" "$input" 1030 1032
+show_lines "the tree's state takes a plain focus handle" "$base/tree.rs" 224 226
+show_lines "the dock tab bar's menu button: an icon, no name, and no tab stop" \
+  "$component/dock/tab_panel.rs" 424 431
+
+# The Role enum runs from its declaration to the one before the next enum.
+role_first=$(grep -n "^pub enum Role {" "$accesskit/lib.rs" | cut -d: -f1)
+role_last=$(grep -n "^pub enum Action {" "$accesskit/lib.rs" | cut -d: -f1)
+list "the AccessKit roles this section names, inside the Role enum" \
+  "$accesskit/lib.rs" \
+  '^    (Label|TreeItem|TextInput|MultilineTextInput|Button|Group|Navigation|Region|Status|Toolbar|Tree|Window),' \
+  "$role_first" "$((role_last - 1))"
+echo "--- occurrences of the name StatusBar anywhere in accesskit 0.25.2's src/lib.rs ---"
+grep -c "StatusBar" "$accesskit/lib.rs"
+echo "(count)"
+echo
+
+show_lines "on Linux the window controls are drawn only on a client-decorated window" \
+  "$component/title_bar.rs" 380 383
+show_lines "each window control is a button named by its icon's label" \
+  "$component/title_bar.rs" 286 291
+```
+
+`$SPIKE/src/lib.rs`, whole. It gained `pub mod workbench;` since
+[G4.7](#g47-scratch-sources-for-g4), its other five lines.
+
+```rust
+//! The scratch app's testable half. `main.rs` opens the workbench; this
+//! library target exists so the integration tests under `tests/` can drive
+//! the code the spike measures.
+
+pub mod editor_bridge;
+pub mod workbench;
+```
+
+`$SPIKE/src/main.rs`, lines 1 to 5. The import changed from a module
+declaration to the library's; the rest is as in
+[G3.7](#g37-scratch-sources-for-g3).
+
+```rust
+//! The scratch app's entry point. G1 opened a single label; since G3 it
+//! opens the workbench defined in `workbench.rs`.
+
+use itala_gpui_spike::workbench;
+
+```
+
+`$SPIKE/src/workbench.rs`, whole. Three places differ from G3.7: the doc
+comment and the visibility of the fixture text (lines 35 to 37); the dock
+state, logged instead of printed (lines 131 and 133); the editor, named
+(lines 260 to 264).
+
+```rust
+//! The G3 workbench: a dock area ("workspace", schema 1) with a tree in the
+//! left dock and an editor in the center.
+//!
+//! Structure and window options follow the kit's published dock example,
+//! `examples/dock/src/main.rs` at tag v1.0.0 of
+//! https://github.com/longbridge/gpui-kit. That example builds its panels
+//! through `gpui-component-story`, which is not published, so the two panels
+//! here implement the kit's panel traits the way the kit's own integration
+//! test does (`tests/integration/dock.rs`, gpui-kit 1.0.0). The example's
+//! layout persistence is left out: G3 asks only that the window open.
+
+use gpui_kit::component::{
+    IconName, Root, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    dock::{
+        BasePanel, ClosePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent,
+        ToggleZoom, panel_handle,
+    },
+    input::{Editor, EditorState},
+    list::ListItem,
+    status_bar::StatusBar,
+    tree::{Tree, TreeItem, TreeState},
+};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _,
+    Task, Window, WindowBounds, WindowKind, WindowOptions, div, px, size,
+};
+
+/// The id and version of the persisted layout schema, paired as the example's
+/// `DockAreaTab` pairs them.
+const DOCK_AREA_ID: &str = "workspace";
+const DOCK_AREA_VERSION: usize = 1;
+
+/// The fixture text the workbench opens in its editor. Public so the tests
+/// can compare it with what the editor exposes.
+pub const SAMPLE_NOTE: &str = "# G3 workbench\n\
+     \n\
+     This note is fixture text for the gpui-kit adoption spike.\n\
+     \n\
+     - The tree in the left dock is the kit Tree.\n\
+     - This pane is the kit Editor.\n\
+     - The status bar below is the kit StatusBar.\n";
+
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+
+    cx.bind_keys(vec![
+        KeyBinding::new("shift-escape", ToggleZoom, None),
+        KeyBinding::new("ctrl-w", ClosePanel, None),
+    ]);
+
+    cx.activate(true);
+}
+
+pub fn open(cx: &mut App) -> Task<()> {
+    let mut window_size = size(px(1600.0), px(1200.0));
+    // The display is logged because the compositor may give the window another
+    // size than the one asked for here.
+    if let Some(display) = cx.primary_display() {
+        let bounds = display.bounds();
+        log::info!("primary display bounds: {bounds:?}");
+        window_size.width = window_size.width.min(bounds.size.width * 0.85);
+        window_size.height = window_size.height.min(bounds.size.height * 0.85);
+    }
+    log::info!("window size asked for: {window_size:?}");
+
+    let window_bounds = Bounds::centered(None, window_size, cx);
+
+    cx.spawn(async move |cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(window_bounds)),
+            window_min_size: Some(gpui_kit::Size {
+                width: px(640.),
+                height: px(480.),
+            }),
+            // On Linux the kit's title bar draws the frame, so the window
+            // itself is transparent and client-decorated, as in the example.
+            #[cfg(target_os = "linux")]
+            window_background: gpui_kit::WindowBackgroundAppearance::Transparent,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui_kit::WindowDecorations::Client),
+            kind: WindowKind::Normal,
+            ..TitleBar::window_options()
+        };
+
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| Workbench::new(window, cx))
+                })
+            })
+            .await
+            .expect("the workbench window opens");
+        let window = window.downcast::<Root>().expect("kit window has a Root");
+
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                window.set_window_title("Itala spike: G3 workbench");
+                // Closing this window ends the app, as in the example.
+                cx.on_release(|_, cx| cx.quit()).detach();
+            })
+            .expect("failed to update window");
+    })
+}
+
+pub struct Workbench {
+    dock_area: Entity<DockArea>,
+}
+
+impl Workbench {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (dock_area, _skin) =
+            DockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_AREA_VERSION), window, cx);
+        // The area keeps its skin alive through the renderer it was built with.
+
+        let tree = cx.new(NoteTree::new);
+        let editor = cx.new(|cx| NoteEditor::new(window, cx));
+
+        let left = DockLayout::v_split()
+            .child(DockLayout::tabs().panel_view(panel_handle(tree), cx), None);
+        let center = DockLayout::tabs().panel_view(panel_handle(editor), cx);
+
+        dock_area.update(cx, |area, cx| {
+            area.set_center(center, window, cx);
+            area.set_dock(DockPlacement::Left, left, window, cx);
+            area.set_dock_size(DockPlacement::Left, px(260.), window, cx);
+        });
+
+        // The layout state the kit would persist: logged so a run leaves a
+        // record of what the area holds, besides the pixels.
+        log::info!("dock area state: {:#?}", dock_area.read(cx).dump(cx));
+
+        Self { dock_area }
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("workbench")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(TitleBar::new().child("Itala spike: G3 workbench"))
+            .child(div().flex_1().min_h_0().child(self.dock_area.clone()))
+            .child(
+                StatusBar::new().left(
+                    Button::new("toggle-left-dock")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::PanelLeft)
+                        .tooltip("Toggle Left Dock")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dock_area.update(cx, |area, cx| {
+                                area.toggle_dock(DockPlacement::Left, window, cx);
+                            });
+                        })),
+                ),
+            )
+    }
+}
+
+/// The tree in the left dock. Its items are fixtures; nothing reads a vault
+/// yet.
+struct NoteTree {
+    tree: Entity<TreeState>,
+}
+
+impl NoteTree {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let items = vec![
+            TreeItem::new("inbox", "Inbox")
+                .child(TreeItem::new("inbox/reading-list", "Reading list.md"))
+                .child(TreeItem::new("inbox/ideas", "Ideas.md"))
+                .expanded(true),
+            TreeItem::new("projects", "Projects")
+                .child(TreeItem::new("projects/itala", "Itala.md"))
+                .child(TreeItem::new("projects/garden", "Garden.md"))
+                .expanded(true),
+            TreeItem::new("journal", "Journal")
+                .child(TreeItem::new("journal/2026-12-16", "2026-12-16.md"))
+                .child(TreeItem::new("journal/2026-12-15", "2026-12-15.md")),
+        ];
+        Self {
+            tree: cx.new(|cx| TreeState::new(cx).items(items)),
+        }
+    }
+}
+
+impl BasePanel for NoteTree {
+    fn panel_name(&self) -> &'static str {
+        "Notes"
+    }
+}
+
+impl Panel for NoteTree {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        "Notes"
+    }
+}
+
+impl EventEmitter<PanelEvent> for NoteTree {}
+
+impl Focusable for NoteTree {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for NoteTree {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(Tree::new(&self.tree, |ix, entry, selected, _, _| {
+                ListItem::new(("note", ix))
+                    .child(entry.item().label.clone())
+                    .selected(selected)
+            }))
+    }
+}
+
+/// The editor in the center tab group, holding fixture text.
+struct NoteEditor {
+    state: Entity<EditorState>,
+}
+
+impl NoteEditor {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            state: cx.new(|cx| EditorState::new(window, cx).default_value(SAMPLE_NOTE)),
+        }
+    }
+}
+
+impl BasePanel for NoteEditor {
+    fn panel_name(&self) -> &'static str {
+        "Editor"
+    }
+}
+
+impl Panel for NoteEditor {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        "Editor"
+    }
+}
+
+impl EventEmitter<PanelEvent> for NoteEditor {}
+
+impl Focusable for NoteEditor {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for NoteEditor {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            // The kit editor sets no accessible name of its own; without this
+            // call assistive technology gets a text input it cannot name.
+            Editor::new(&self.state).size_full().aria_label("Note"),
+        )
+    }
+}
+```
+
+`$SPIKE/tests/accessibility.rs`, whole:
+
+```rust
+//! G10: what the kit `Editor`, the kit `Tree` and the kit `StatusBar` expose
+//! to assistive technology, read from a headless window.
+//!
+//! The kit's test support reads each registered element's own accessibility
+//! node at prepaint (`src/test_support.rs`, gpui-base 1.0.0): role, label,
+//! value, the selected and expanded states, the disabled flag. That is what
+//! the element writes into the native tree. It is neither the tree a platform
+//! adapter builds from it nor the element's synthetic children, and only
+//! elements registered with `.test_support()` are returned.
+//!
+//! Every test mounts the G3 workbench, or a status bar alone, in a headless
+//! window through the kit's `Root`, as the G4 tests do, draws a frame and
+//! queries the last completed frame by role. Tests whose name states a gap
+//! say so in their comment; they pin what the kit does at 1.0.0, so a later
+//! version that closes the gap fails them.
+//!
+//! The module imports what it uses instead of `use gpui_kit::*;`, for the
+//! reason `editor_contract.rs` gives.
+
+use gpui_kit::base::Root;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+    Window, WindowHandle, div, px, size,
+};
+use itala_gpui_spike::workbench::{SAMPLE_NOTE, Workbench};
+
+/// Opens a synchronous test window of the given size and mounts the kit's
+/// `Root` around the view the builder returns.
+fn open_window<V: Render>(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> (WindowHandle<Root>, Entity<V>) {
+    let mut content = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = build(window, cx);
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(width), px(height)), build);
+    (window, content.expect("the window ran its builder"))
+}
+
+/// The workbench in a 1200 by 800 window: tall enough for every tree row.
+fn open_workbench(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workbench>) {
+    cx.update(gpui_kit::init);
+    open_window(cx, 1200., 800., |window, cx| {
+        cx.new(|cx| Workbench::new(window, cx))
+    })
+}
+
+/// A status bar alone, as a host places it: a string on the left, a label on
+/// the right.
+struct BarHost;
+
+impl Render for BarHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(StatusBar::new().left("Saved").right(Label::new("UTF-8")))
+    }
+}
+
+/// The same bar inside the element a host writes to give it semantics.
+struct WrappedBarHost;
+
+impl Render for WrappedBarHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("status-bar")
+            .role(Role::Status)
+            .aria_label("Status")
+            .size_full()
+            .child(StatusBar::new().right(Label::new("Saved")))
+            .test_support()
+    }
+}
+
+/// A multi-line value as its first line and a count of the others.
+fn preview(value: Option<&str>) -> String {
+    match value {
+        None => "none".to_owned(),
+        Some(value) => match value.split_once('\n') {
+            None => format!("{value:?}"),
+            Some((first, _)) => {
+                let others = value.lines().count() - 1;
+                format!("{first:?} + {others} more lines")
+            }
+        },
+    }
+}
+
+/// The focus state as observed, or why it was not observed.
+fn focus(element: &ElementSnapshot) -> String {
+    match element.try_focused() {
+        Ok(Some(focused)) => focused.to_string(),
+        Ok(None) => "none".to_owned(),
+        Err(_) => "binding missed".to_owned(),
+    }
+}
+
+/// The last ids of an element's path, which tell which component holds it.
+fn tail(element: &ElementSnapshot) -> String {
+    let path = element.path();
+    let from = path.len().saturating_sub(3);
+    format!("{:?}", &path[from..])
+}
+
+/// The properties assistive technology reads from one element.
+fn line(element: &ElementSnapshot) -> String {
+    format!(
+        "{:?} | label {:?} | value {} | selected {:?} | expanded {:?} | focused {} | disabled {:?} | {}",
+        element.role(),
+        element.label(),
+        preview(element.value()),
+        element.selected(),
+        element.expanded(),
+        focus(element),
+        element.disabled(),
+        tail(element),
+    )
+}
+
+/// One line per observed element.
+fn describe(elements: &[ElementSnapshot]) -> String {
+    elements.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// One line per observed element that is only borrowed.
+fn describe_refs(elements: &[&ElementSnapshot]) -> String {
+    elements
+        .iter()
+        .map(|element| line(element))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The observed elements whose path runs through the element with this id.
+fn under<'a>(elements: &'a [ElementSnapshot], id: &str) -> Vec<&'a ElementSnapshot> {
+    let id = ElementId::Name(id.into());
+    elements
+        .iter()
+        .filter(|element| element.path().contains(&id))
+        .collect()
+}
+
+/// The observed elements that report the keyboard focus: role, label and the
+/// ids that lead to each.
+fn focused(elements: &[ElementSnapshot]) -> Vec<String> {
+    elements
+        .iter()
+        .filter(|element| element.try_focused() == Ok(Some(true)))
+        .map(|element| {
+            format!(
+                "{:?} {:?} in {}",
+                element.role(),
+                element.label(),
+                tail(element)
+            )
+        })
+        .collect()
+}
+
+/// The one element with `role`, which the workbench has exactly once.
+fn the(cx: &mut App, window: &mut Window, role: Role) -> ElementSnapshot {
+    window.render_frame(cx);
+    let found = window.find_all_by_role(role);
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one {role:?}: {}",
+        describe(&found)
+    );
+    found.into_iter().next().expect("one element")
+}
+
+#[gpui_kit::test]
+fn the_workbench_mounts_in_a_headless_window(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let elements = window.elements();
+        println!(
+            "observed elements: {}\n{}",
+            elements.len(),
+            describe(&elements)
+        );
+        assert!(!elements.is_empty());
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn the_editor_exposes_its_text_as_the_value(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let editor = the(cx, window, Role::MultilineTextInput);
+        println!("{}", line(&editor));
+        assert_eq!(editor.role(), Some(Role::MultilineTextInput));
+        assert_eq!(editor.value(), Some(SAMPLE_NOTE));
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn the_editor_has_the_name_the_application_gives_it(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        // The workbench calls the kit editor's `aria_label` with "Note".
+        let editor = the(cx, window, Role::MultilineTextInput);
+        println!("{}", line(&editor));
+        assert_eq!(editor.label(), Some("Note"));
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn the_editor_reports_focus_and_typed_text_in_its_value(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).try_focused(),
+            Ok(Some(false))
+        );
+
+        // Shift-Tab from nothing focused lands on the last tab stop, the editor.
+        window.press("shift-tab", cx);
+        let editor = the(cx, window, Role::MultilineTextInput);
+        println!("after shift-tab: {}", line(&editor));
+        assert_eq!(editor.try_focused(), Ok(Some(true)));
+
+        window.input("Hello", cx);
+        let editor = the(cx, window, Role::MultilineTextInput);
+        println!("after typing: {}", line(&editor));
+        let value = editor.value().expect("the editor still exposes its text");
+        assert!(value.contains("Hello"), "{value:?}");
+        assert_ne!(value, SAMPLE_NOTE);
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn tree_rows_are_exposed_with_their_names_and_states(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = window.find_all_by_role(Role::TreeItem);
+        println!("{}", describe(&rows));
+        let named: Vec<_> = rows
+            .iter()
+            .map(|row| (row.label(), row.selected(), row.expanded()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                (Some("Inbox"), Some(false), Some(true)),
+                (Some("Reading list.md"), Some(false), None),
+                (Some("Ideas.md"), Some(false), None),
+                (Some("Projects"), Some(false), Some(true)),
+                (Some("Itala.md"), Some(false), None),
+                (Some("Garden.md"), Some(false), None),
+                (Some("Journal"), Some(false), Some(false)),
+            ],
+        );
+    })
+    .expect("the window is open");
+}
+
+/// A gap that stays. The base `Tree` registers its container with the role
+/// alone (`src/tree.rs`, gpui-base 1.0.0, lines 623 to 626), and the kit's
+/// `Tree` has no builder for a label (`src/tree.rs`, gpui-component 1.0.0).
+#[gpui_kit::test]
+fn the_tree_container_is_exposed_with_a_role_and_no_name(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let tree = the(cx, window, Role::Tree);
+        println!("{}", line(&tree));
+        assert_eq!(tree.label(), None);
+        assert_eq!(tree.try_focused(), Ok(Some(false)));
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn clicking_a_row_selects_it_and_collapses_it_and_focuses_the_tree(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("note", 3usize), cx);
+        window.render_frame(cx);
+        let rows = window.find_all_by_role(Role::TreeItem);
+        println!("after the click:\n{}", describe(&rows));
+        let tree = the(cx, window, Role::Tree);
+        println!("tree after the click: {}", line(&tree));
+
+        let labels: Vec<_> = rows.iter().map(|row| row.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                Some("Inbox"),
+                Some("Reading list.md"),
+                Some("Ideas.md"),
+                Some("Projects"),
+                Some("Journal"),
+            ],
+        );
+        assert_eq!(rows[3].selected(), Some(true));
+        assert_eq!(rows[3].expanded(), Some(false));
+        assert_eq!(rows[0].selected(), Some(false));
+        assert_eq!(tree.try_focused(), Ok(Some(true)));
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn the_icon_only_button_in_the_status_bar_is_named_by_its_tooltip(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.find("toggle-left-dock");
+        println!("{}", line(&button));
+        assert_eq!(button.role(), Some(Role::Button));
+        assert_eq!(button.label(), Some("Toggle Left Dock"));
+    })
+    .expect("the window is open");
+}
+
+/// A gap that stays. The kit's `StatusBar` is a row of layout with no id, no
+/// role and no registration (`src/status_bar.rs`, gpui-component 1.0.0): the
+/// only observed element in the workbench's bar is the button the application
+/// put there.
+#[gpui_kit::test]
+fn the_status_bar_itself_is_not_exposed(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let elements = window.elements();
+        let bar = under(&elements, "gpui_component::status_bar::StatusBar");
+        println!("{}", describe_refs(&bar));
+        assert_eq!(bar.len(), 1);
+        assert_eq!(bar[0].role(), Some(Role::Button));
+    })
+    .expect("the window is open");
+}
+
+/// A gap that stays. A string is not a component: it registers nothing, so it
+/// is not observed. A `Label` registers with the role `Label` and its text as
+/// the value.
+#[gpui_kit::test]
+fn a_string_in_a_status_bar_is_not_exposed_and_a_label_is(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _host) = open_window(cx, 600., 40., |_, cx| cx.new(|_| BarHost));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let elements = window.elements();
+        println!(
+            "observed elements: {}\n{}",
+            elements.len(),
+            describe(&elements)
+        );
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].role(), Some(Role::Label));
+        assert_eq!(elements[0].value(), Some("UTF-8"));
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn an_element_the_application_adds_gives_the_status_bar_a_role_and_a_name(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _host) = open_window(cx, 600., 40., |_, cx| cx.new(|_| WrappedBarHost));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let elements = window.elements();
+        println!(
+            "observed elements: {}\n{}",
+            elements.len(),
+            describe(&elements)
+        );
+        let status = window.find_all_by_role(Role::Status);
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].label(), Some("Status"));
+    })
+    .expect("the window is open");
+}
+
+/// The tab order of a fresh workbench on the test platform: the first Tab
+/// reaches the status bar's button and the next the editor. The tree holds no
+/// tab stop: it is reached from neither end.
+#[gpui_kit::test]
+fn tab_reaches_the_status_bar_button_first_and_the_editor_second(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(focused(&window.elements()).is_empty());
+
+        window.press("tab", cx);
+        println!(
+            "after the first tab:\n{}",
+            focused(&window.elements()).join("\n")
+        );
+        assert_eq!(
+            window.find("toggle-left-dock").try_focused(),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).try_focused(),
+            Ok(Some(false))
+        );
+
+        window.press("tab", cx);
+        println!(
+            "after the second tab:\n{}",
+            focused(&window.elements()).join("\n")
+        );
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).try_focused(),
+            Ok(Some(true))
+        );
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+fn shift_tab_from_nothing_reaches_the_editor(cx: &mut TestAppContext) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(focused(&window.elements()).is_empty());
+
+        window.press("shift-tab", cx);
+        println!(
+            "after shift-tab:\n{}",
+            focused(&window.elements()).join("\n")
+        );
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).try_focused(),
+            Ok(Some(true))
+        );
+        assert_eq!(the(cx, window, Role::Tree).try_focused(), Ok(Some(false)));
+    })
+    .expect("the window is open");
+}
+
+/// A gap that stays. Once the editor has the focus, Tab, Shift-Tab and Escape
+/// leave it there: the kit's input binds all three to its own editing actions
+/// (`src/input/base/state.rs`, gpui-base 1.0.0, lines 225 to 237), which take
+/// the key before the Root's Tab actions (`src/root.rs`, lines 44 and 45) can
+/// move the focus on. Other keys were not tried.
+#[gpui_kit::test]
+fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let (window, _workbench) = open_workbench(cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("shift-tab", cx);
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).try_focused(),
+            Ok(Some(true))
+        );
+
+        // Tab indents the line the caret is on; Shift-Tab takes the indent out.
+        let indented = SAMPLE_NOTE.replacen("#", "  #", 1);
+        window.press("tab", cx);
+        let editor = the(cx, window, Role::MultilineTextInput);
+        println!("after tab: {}", line(&editor));
+        assert_eq!(editor.try_focused(), Ok(Some(true)));
+        assert_eq!(editor.value(), Some(indented.as_str()));
+
+        for key in ["shift-tab", "escape"] {
+            window.press(key, cx);
+            let editor = the(cx, window, Role::MultilineTextInput);
+            println!("after {key}: {}", line(&editor));
+            assert_eq!(editor.try_focused(), Ok(Some(true)), "after {key}");
+        }
+        assert_eq!(
+            the(cx, window, Role::MultilineTextInput).value(),
+            Some(SAMPLE_NOTE)
+        );
+        assert_eq!(the(cx, window, Role::Tree).try_focused(), Ok(Some(false)));
+        assert_eq!(
+            window.find("toggle-left-dock").try_focused(),
+            Ok(Some(false))
+        );
+    })
+    .expect("the window is open");
+}
+```
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -5305,6 +7961,36 @@ done
   own keystroke. What a composition looks like to the bridge is G9's.
 - **G4 on macOS and Windows.** All tests ran on Linux, with `ctrl-z` and
   `ctrl-y`. The macOS bindings were read from the source only.
+- **G5 on a hosted runner.** Every G5 run is on this machine. What a
+  hosted runner's image lacks, and how long either step takes there,
+  is not measured. The desktop session's environment was read from
+  the user manager, not from a process the compositor launched.
+- **A cold registry cache.** The build without a display ran
+  `--offline` against crates already in the local registry.
+- **System packages for the build.** Which packages a fresh machine
+  needs for the kit's build was not enumerated. This machine has the
+  desktop stack of G3 installed.
+- **Sockets in G5.** `g5-sockets.sh` traces `connect` alone, for each
+  test executable. Only the accessibility executable was traced for
+  `socket` too.
+- **G10 behind a platform adapter.** Every G10 observation was read
+  from one registered element's own node on the test platform.
+  Nothing went through the platform accessibility adapter, AT-SPI or
+  a screen reader.
+- **The composed tree in G10.** The query returns single nodes: no
+  parent and children, and none of the editor's text runs.
+- **The Editor's other states.** The caret, the selection, read-only
+  and disabled were not queried, and no key other than Tab, Shift-Tab
+  and Escape was tried in the editor.
+- **The Editor's value on a real platform.** On the test platform the
+  value is always written. On a real platform the kit writes it only
+  while accessibility is active, and what it costs on a large note is
+  G8's.
+- **The Tree by keyboard.** The tree was reached by a click only. Its
+  own keyboard navigation was not tried, and no binding that focuses
+  it was built.
+- **A named element around the Tree.** The wrapper that gives the
+  status bar a role and a name was not tried around the tree.
 
 ## Sources
 
@@ -5354,3 +8040,16 @@ done
   requirements, read for G4.5).
 - The scratch crate's test logs, the `cargo deny` output, the lock files and
   the outputs of the scripts under `$SPIKE/evidence/`, each named in G4.
+- `Cargo.toml` of `gpui-kit` 1.0.0 from the cargo registry, for G5: its
+  `features` table.
+- gpui-base 1.0.0 from the cargo registry, for G10: `src/observe.rs`,
+  `src/test_support.rs`, `src/lib.rs`, `src/tree.rs`, `src/root.rs` and
+  `src/input/base/state.rs`; `gpui-kit` 1.0.0 `src/lib.rs`, `src/test.rs`
+  and `src/test/query.rs`; `gpui-component` 1.0.0 `src/tree.rs`,
+  `src/status_bar.rs`, `src/label.rs`, `src/button/button.rs`,
+  `src/input/input.rs`, `src/input/editor.rs`, `src/dock/tab_panel.rs`
+  and `src/title_bar.rs`; `accesskit` 0.25.2 `src/lib.rs`.
+- gpui 0.3.0 from the cargo registry, for G10: `src/elements/div.rs`,
+  `src/window.rs` and `src/tab_stop.rs`.
+- The scratch crate's test logs for G5 and G10, and the outputs of the
+  scripts under `$SPIKE/evidence/` that G5 and G10 name.
