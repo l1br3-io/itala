@@ -29,7 +29,7 @@
 | G4 | Editor contract | Green on the kit's test platform: 18 window tests and 6 unit tests keep engine and kit text equal through typing, programmatic deltas, undo and redo. The kit's own history is the undo stack: private to the kit, on whenever the user can type. The bridge carries costs | [G4](#g4-editor-contract) |
 | G5 | Headless tests | Green: all 39 tests of the scratch crate pass on 1.100.0 in the desktop session's environment, in the harness shell, with `DISPLAY` and `WAYLAND_DISPLAY` unset, and with only `HOME`, `PATH` and `LANG` set. The suite also builds from an empty target directory in that bare environment, offline, and no test executable calls `connect` | [G5](#g5-headless-tests) |
 | G6 | Lint posture | Green, with no allowance to propose: under the workspace's lint tables the scratch crate drew 29 findings in 12 lints on clippy 0.1.100, every one in code whose shape the kit does not dictate. Each was closed by an ordinary edit, and the spec's command exits 0. While the library is red, that command reports the library alone | [G6](#g6-lint-posture) |
-| G7 | Threading | Not run yet | |
+| G7 | Threading | Green: a tokio runtime on a thread of its own behind one type runs `Vault::open` and `list_notes`, and the answer reaches a view on the foreground, in six headless tests and in a window on the Wayland session. Three rules for a test: allow parking before another thread wakes the scheduler, wait with `block_test` and not `block_on`, and write the test as a plain `fn`, since the kit's `async fn` form draws `clippy::future_not_send` on every test. The lock gained a second `notify`. The button was not clicked in a real window | [G7](#g7-threading) |
 | G8 | Budgets | Not run yet | |
 | G9 | IME | Not run yet | |
 | G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, and at the end of G5, G6 and G10,
+After every command in G1 to G4, and at the end of G5, G6, G7 and G10,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
@@ -7220,6 +7220,2961 @@ for file in src/lib.rs src/main.rs src/editor_bridge.rs src/workbench.rs \
 done
 ```
 
+## G7 Threading
+
+**Question:** can a tokio runtime and a shared `Vault` sit beside a GPUI
+app?
+
+**Pass means:** it compiles; a vault future completes off the UI thread and
+its result reaches the GPUI foreground.
+
+**Result: green, and the pattern is small.** A tokio runtime runs on a
+thread of its own behind one type, `Backend`. A view asks it for a future,
+starts a task on the foreground and awaits the future there; when the
+runtime has the answer, that task updates the view on the foreground
+thread. `Vault::open` and `list_notes`, called that way from two buttons,
+ran on the thread `itala-backend`, and their results reached the view in
+six headless tests and in a window on the Wayland session
+([G7.7](#g77-green), [G7.9](#g79-in-a-real-window)). The scratch crate
+compiles with the runtime and a `Vault` that crosses threads
+([G7.2](#g72-who-owns-the-runtime)); thirty runs of the six tests in a row
+passed; the spec's clippy command still exits 0 with no allowance.
+
+Three rules for a test of the pattern came out of failing tests: allow
+parking before another thread wakes the scheduler
+([G7.5](#g75-the-test-scheduler-rejects-a-wake-from-another-thread)); wait
+with `block_test`, never with `block_on`
+([G7.6](#g76-the-wait-a-test-can-use)); and write the test as a plain
+`fn`, because the kit's `async fn` test form draws `clippy::future_not_send`
+on every test ([G7.8](#g78-the-async-test-form-and-one-lint)). The view
+and the bridge drew nothing of that kind.
+
+**The button was not clicked in a real window.** Three runs opened the
+window on the desktop session. In two of them a command-line argument
+opened the vault in the button's place, because the computer-use tool this
+harness offers was unavailable in the session and no other automation was
+used ([G7.9](#g79-in-a-real-window)).
+
+### G7.1 What the scratch crate gained
+
+The spec asks for a tokio runtime and a shared `Vault`, linked by path.
+`evidence/g7-manifest-before` is the scratch manifest as G6 left it, 40
+lines; after the edit it has 49. The diff between the two:
+
+```bash
+$ cd $SPIKE/evidence && diff g7-manifest-before ../Cargo.toml > g7-manifest.diff    # exit=1: they differ
+```
+
+```diff
+16a17,23
+> # G7: the kernel, its vault and its filesystem adapter, linked by path like
+> # the engine, and tokio, which runs them on a thread beside GPUI.
+> itala-kernel = { path = "../itala/crates/itala-kernel" }
+> itala-vault = { path = "../itala/crates/itala-vault" }
+> itala-vfs-fs = { path = "../itala/crates/itala-vfs-fs" }
+> tokio = { version = "1", features = ["rt", "sync"] }
+> thiserror = "2"
+20a28,29
+> # Each test of G7 opens a vault in a directory of its own.
+> tempfile = "3"
+```
+
+tokio comes with two features: `rt`, the runtime, and `sync`, for the
+channel that stops its thread. `thiserror` gives the bridge's error its
+`Display`. `tempfile` is a development dependency: every test opens a vault
+in a directory of its own.
+
+The lock grew from 870 to 873 packages. Nothing left it and nothing was
+re-sourced: two of the three are the path dependencies and one came from
+the registry. The first test run did the locking, from
+`evidence/g7-red-1.log`:
+
+```text
+     Locking 3 packages to highest Rust 1.100.0 compatible versions
+      Adding itala-vault v0.1.0 (~/src/oss/l1br3/itala/crates/itala-vault)
+      Adding itala-vfs-fs v0.1.0 (~/src/oss/l1br3/itala/crates/itala-vfs-fs)
+      Adding notify v8.2.2
+```
+
+The scratch `Cargo.lock` has sha256 `3f1f37ff47b4e410a6df9d14be91338583c0b243fe878be7c8859c3898359926`
+before the gate, the digest G6 left it with, and
+`77cb1aede77abf0c34f4383ef3769bb75a317c64a43c0db2ae93d4154d14c8b9` after
+(`evidence/g7-lock-before.sha256`, `g7-lock-after.sha256`).
+
+tokio was in the scratch lock before this gate, through crates under the
+kit. G7 brings the first direct dependencies on it: the scratch crate's
+and those of the two engine crates it links. It brings a second `notify`
+with it. The filesystem adapter inherits the workspace's requirement,
+`notify = "8"`, and the kit's component crate asks for `9.0.0`, so the
+lock holds both. One script reads the three locks:
+
+```bash
+$ cd $SPIKE && python3 -I evidence/g7-lock.py evidence/g7-lock-before Cargo.lock ../itala/Cargo.lock > evidence/g7-lock.txt
+```
+
+```text
+scratch lock before G7: 870 packages
+  tokio: 1.54.2; depended on by 13 packages: h2 hyper hyper-rustls hyper-util itala-kernel quinn reqwest tokio-rustls tokio-stream tokio-util tower wasm-bindgen-futures zbus
+  notify: 9.0.0; depended on by 1 packages: gpui-component
+scratch lock after G7: 873 packages
+  tokio: 1.54.2; depended on by 16 packages: h2 hyper hyper-rustls hyper-util itala-gpui-spike itala-kernel itala-vault itala-vfs-fs quinn reqwest tokio-rustls tokio-stream tokio-util tower wasm-bindgen-futures zbus
+  notify: 8.2.2, 9.0.0; depended on by 2 packages: gpui-component itala-vfs-fs
+workspace lock: 379 packages
+  tokio: 1.54.1; depended on by 12 packages: itala-cli itala-graph itala-kernel itala-plugin-api itala-plugin-host itala-search itala-store-files itala-vault itala-vfs-fs itala-wasmtime tokio-stream tokio-util
+  notify: 8.2.0; depended on by 1 packages: itala-vfs-fs
+packages the scratch lock gained:
+  itala-vault 0.1.0, from path
+  itala-vfs-fs 0.1.0, from path
+  notify 8.2.2, from registry+https://github.com/rust-lang/crates.io-index
+packages the scratch lock lost:
+  none
+```
+
+`cargo deny` ran on the lock before the edit, in a copy of the scratch
+crate, and again after it, with the workspace's `deny.toml` still an
+unchanged copy (sha256
+`6afcf309387145fd32a80e749de2f7c96507c91de4c819584ad9f034909aeeba`). The
+two runs:
+
+```text
+$ cd $SPIKE && cargo +1.100.0 deny check    # deny.toml copied unchanged from the workspace
+   ... (the eight blocks and the 50 duplicate groups, log lines 2 to 6018)
+advisories FAILED, bans ok, licenses FAILED, sources ok
+exit=5
+
+$ cd <a copy of the scratch crate with the manifest and lock as they were before G7> && cargo +1.100.0 deny check
+   ... (the eight blocks and the 49 duplicate groups, log lines 2 to 5828)
+advisories FAILED, bans ok, licenses FAILED, sources ok
+exit=5
+```
+
+`evidence/g2-parse-deny.py` summarises each run; `diff` compares the two
+summaries:
+
+```bash
+$ cd $SPIKE/evidence && python3 -I g2-parse-deny.py g7-deny-check.log itala-gpui-spike > g7-deny-summary.txt
+$ cd $SPIKE/evidence && python3 -I g2-parse-deny.py g7-deny-before.log itala-gpui-spike > g7-deny-before-summary.txt
+$ cd $SPIKE/evidence && diff g7-deny-before-summary.txt g7-deny-summary.txt > g7-deny-diff.txt
+```
+
+```text
+26a27
+>   notify: 8.2.2 <- itala-vfs-fs 0.1.0; 9.0.0 <- gpui-component 1.0.0
+```
+
+The eight blocks are those of [G2.2](#g22-kit-only-tree), unchanged. One
+duplicate group more: `notify` 8.2.2 beside the kit's 9.0.0. That is the
+one item this gate adds to what D-8 has to decide
+([G7.10](#g710-what-this-means-for-the-adoption-decision)).
+
+### G7.2 Who owns the runtime
+
+**A `Backend` owns it, and views share an `Arc<Backend>`.** `src/backend.rs`
+is 172 lines, quoted whole in [G7.11](#g711-scratch-sources-for-g7). Its
+lines 60 to 76, `Backend::start`:
+
+```rust
+    pub fn start() -> Result<Self, BackendError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let handle = runtime.handle().clone();
+        let (stop, stopped) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || {
+                let _ = runtime.block_on(stopped);
+            })?;
+        Ok(Self {
+            handle,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+```
+
+The runtime is a current-thread one: one thread, named so that a log or a
+debugger shows it, running `block_on` on a future that ends when the `stop`
+sender is dropped. `Backend::start` is called once, before the first window
+and only when a vault directory is named as the first argument
+(`src/main.rs`, lines 47 to 58), and nothing else under `src/` builds a
+runtime. The app holds the `Backend` in an `Arc`, the view keeps a clone,
+and the runtime thread is given none: its closure captures the runtime and
+the receiver alone.
+
+**Dropping it stops the thread.** The `Drop` implementation, lines 145 to
+158:
+
+```rust
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // The dropped sender is the signal. The thread then drops the runtime,
+        // which waits for the blocking work tokio's file calls still hold.
+        drop(self.stop.take());
+        if self
+            .thread
+            .take()
+            .is_some_and(|thread| thread.join().is_err())
+        {
+            log::error!("the {THREAD_NAME} thread panicked");
+        }
+    }
+}
+```
+
+The comment in it rests on tokio's documentation of what dropping a runtime
+does (`evidence/g7-kit-facts.txt`, lines 257 to 270):
+
+```text
+--- what dropping a runtime waits for (tokio-1.54.2/src/runtime/runtime.rs:31) ---
+   31  ///
+   32  /// Shutting down the runtime is done by dropping the value, or calling
+   33  /// [`shutdown_background`] or [`shutdown_timeout`].
+   34  ///
+   35  /// Tasks spawned through [`Runtime::spawn`] keep running until they yield.
+   36  /// Then they are dropped. They are not *guaranteed* to run to completion, but
+   37  /// *might* do so if they do not yield until completion.
+   38  ///
+   39  /// Blocking functions spawned through [`Runtime::spawn_blocking`] keep running
+   40  /// until they return.
+   41  ///
+   42  /// The thread initiating the shutdown blocks until all spawned work has been
+   43  /// stopped. This can take an indefinite amount of time. The `Drop`
+```
+
+One example checked the first half of that: a task that never finishes
+does not keep the drop waiting (`evidence/g7-drop-example.rs`, kept as an
+example for one run and removed after):
+
+```bash
+$ cd $SPIKE && timeout 20 cargo +1.100.0 run --manifest-path "$SPIKE/Cargo.toml" --example g7_drop
+```
+
+```text
+     Running `target/debug/examples/g7_drop`
+dropped in 361.613µs; the drop joins the thread, so the thread has stopped
+exit=0
+```
+
+The second half was not exercised: a file call still running on tokio's
+blocking pool when the backend is dropped is waited for, on tokio's word.
+
+**Work crosses as a future.** `Backend::spawn`, lines 78 to 88, hands a
+future to the runtime through `Handle::spawn` and returns one that any
+thread may poll: the `JoinHandle`, awaited inside an `async` block. It is
+`Send` because the task and its output are required to be.
+`spawn_kernel`, `open_vault` and `list_notes` (lines 90 to 142) are the
+same crossing for the vault's calls, and the kernel's refusal comes back as
+a variant of `BackendError`, not as text. Two details are in the
+signatures:
+
+- `open_vault` takes the root by path and builds the filesystem adapter on
+  the runtime thread. `itala_kernel::vfs::into_dyn` turns a `LocalFsVfs`
+  into the `DynVfs` that `Vault::open` takes; the vault comes back by
+  value.
+- `list_notes` takes `Arc<Vault>`: the view keeps one `Arc` and the runtime
+  reads through the clone it is given.
+
+That a `Vault` may cross threads this way is asserted, not assumed. The
+crate's one unit test, lines 160 to 172:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::{Backend, BackendError};
+    use itala_vault::Vault;
+
+    #[test]
+    fn the_backend_the_vault_and_the_error_cross_threads() {
+        fn is_send_sync<T: Send + Sync>() {}
+        is_send_sync::<Backend>();
+        is_send_sync::<Vault>();
+        is_send_sync::<BackendError>();
+    }
+}
+```
+
+**The kit offers no runtime to run the vault on.** gpui 0.3.0, gpui-kit,
+gpui-base and gpui-component name no tokio in their manifests, and no line
+of their sources builds a runtime or spawns onto one. Of the two engine
+crates the bridge links, `itala-vfs-fs` does its file I/O through
+`tokio::fs`, so a caller of `Vault::open` has to be inside a runtime, and
+`itala-vault` names tokio in its tests alone. `evidence/g7-kit-tokio.sh`
+shows it:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-kit-tokio.sh > evidence/g7-kit-tokio.txt
+```
+
+```text
+gpui-0.3.0
+  lines naming tokio in Cargo.toml: 0
+  source files with tokio::runtime or tokio::spawn: 0
+gpui-kit-1.0.0
+  lines naming tokio in Cargo.toml: 0
+  source files with tokio::runtime or tokio::spawn: 0
+gpui-base-1.0.0
+  lines naming tokio in Cargo.toml: 0
+  source files with tokio::runtime or tokio::spawn: 0
+gpui-component-1.0.0
+  lines naming tokio in Cargo.toml: 0
+  source files with tokio::runtime or tokio::spawn: 0
+
+itala-vault
+  lines naming tokio in Cargo.toml:
+    15:tokio = { workspace = true, features = ["sync"] }
+    30:tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+  #[tokio::test] under src: 17; under tests: 10
+  tokio:: under src, by file, and where each file's test module starts:
+    src/notes.rs: tokio:: at lines 598 621 640 647 662 675 692 715 734 744 770 786 ; #[cfg(test)] at lines 584
+    src/vault.rs: tokio:: at lines 187 194 204 211 223 ; #[cfg(test)] at lines 177
+itala-vfs-fs
+  lines naming tokio in Cargo.toml:
+    14:tokio = { workspace = true, features = ["fs", "sync", "rt", "io-util"] }
+    15:tokio-stream.workspace = true
+    16:tokio-util.workspace = true
+    29:tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+  #[tokio::test] under src: 0; under tests: 8
+  tokio:: under src, by file, and where each file's test module starts:
+    src/adapter.rs: tokio:: at lines 15 65 74 76 82 102 112 114 120 123 126 134 ; #[cfg(test)] at lines none
+    src/lib.rs: tokio:: at lines 4 ; #[cfg(test)] at lines none
+
+the workspace asks: 36:notify                = "8";37:notify-debouncer-full = "0.6";
+itala-vfs-fs asks: 19:notify.workspace = true;
+gpui-component asks: 343:[dependencies.notify] 344-version = "9.0.0" 345-
+```
+
+So the app brings its own runtime.
+
+### G7.3 How a result crosses to the foreground
+
+`src/vault_window.rs` holds the view: two buttons and a status line. Its
+two actions, lines 84 to 113:
+
+```rust
+    /// What the "Open vault" button does. The runtime opens the vault, and a
+    /// task on the foreground brings the answer back.
+    fn open_vault(&mut self, cx: &mut Context<Self>) {
+        let opened = self.backend.open_vault(&self.vault_root);
+        self.listing = Listing::Pending;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await.map(Arc::new);
+            this.update(cx, |this, cx| this.vault_opened(opened, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// What the "List notes" button does: the same crossing for the listing
+    /// of the vault that is open.
+    fn list_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            self.listing = Listing::Failed("no vault is open".to_owned());
+            cx.notify();
+            return;
+        };
+        let listed = self.backend.list_notes(vault);
+        self.listing = Listing::Pending;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let listed = listed.await.map(|notes| notes.len());
+            this.update(cx, |this, cx| this.listing_arrived(listed, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+```
+
+Three things happen in each:
+
+1. The view asks the backend for a future. Nothing has run yet; the future
+   is `Send` and owns what it needs.
+2. The view records that it is waiting, `Listing::Pending`, and calls
+   `cx.notify()`, so the window says "Reading the vault..." at once.
+3. `cx.spawn` starts a task on the foreground. The task awaits the
+   runtime's future and then updates the view through the handle the
+   closure was given.
+
+That handle is weak. The kit's `Context::spawn` says so
+(`evidence/g7-kit-facts.txt`, lines 207 to 221):
+
+```text
+--- Context::spawn hands its function a weak handle to the entity (gpui-0.3.0/src/app/context.rs:220) ---
+  220      /// Spawn the future returned by the given function.
+  221      /// The function is provided a weak handle to the entity owned by this context and a context that can be held across await points.
+  222      /// The returned task must be held or detached.
+  223      #[track_caller]
+  224      #[inline(always)]
+  225      pub fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>
+  226      where
+  227          T: 'static,
+  228          AsyncFn: AsyncFnOnce(WeakEntity<T>, &mut AsyncApp) -> R + 'static,
+  229          R: 'static,
+  230      {
+  231          let this = self.weak_entity();
+  232          self.app.spawn(async move |cx| f(this, cx).await)
+  233      }
+```
+
+The task is polled on the foreground thread. Awaiting the bridge future
+there polls the tokio `JoinHandle`, which registers the task's waker with
+tokio. When the runtime thread finishes the task, tokio wakes that waker,
+and the wake queues the GPUI task on the foreground executor from the
+runtime thread. The stack in
+[G7.5](#g75-the-test-scheduler-rejects-a-wake-from-another-thread) shows
+the path: `wake_join` in tokio, `Waker::wake_by_ref`, and `schedule_local`
+in the scheduler, all on one thread. So the update runs where it should.
+
+An opened vault is listed at once (`vault_opened`, lines 115 to 125), and
+`listing_arrived` puts the outcome on the status line and logs which thread
+that is (lines 127 to 141):
+
+```rust
+    /// Puts a listing's outcome on the status line. The foreground task calls
+    /// it, so it runs on the foreground thread, and the log line says which.
+    fn listing_arrived(&mut self, outcome: Result<usize, BackendError>, cx: &mut Context<Self>) {
+        self.listing = match outcome {
+            Ok(count) => Listing::Listed(count),
+            Err(error) => Listing::Failed(error.to_string()),
+        };
+        log::info!(
+            target: "vault_window",
+            "listing {:?} reached the view on thread {:?}",
+            self.listing,
+            thread::current().name(),
+        );
+        cx.notify();
+    }
+```
+
+A view that was released while its call was in flight costs an error from
+`update`, which `detach_and_log_err` logs. The task holds no strong
+reference to the view, so the two cannot keep each other alive.
+
+The window is a second one beside the G3 workbench, opened on a task of its
+own (`vault_window::open`, lines 177 to 229). Nothing in the workbench
+reads a vault, so that window is as G3 left it.
+
+### G7.4 Red first
+
+The tests were written before the code they test, in three steps, each red
+for the reason it should be.
+
+**The bridge did not exist.** `tests/backend.rs` imported `backend` from a
+library that had no such module. From `evidence/g7-red-1.log`:
+
+```text
+error[E0432]: unresolved import `itala_gpui_spike::backend`
+  --> tests/backend.rs:14:23
+   |
+14 | use itala_gpui_spike::backend::{Backend, THREAD_NAME};
+   |                       ^^^^^^^ could not find `backend` in `itala_gpui_spike`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `itala-gpui-spike` (test "backend") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+exit=101
+```
+
+**Then the view did not.** With `backend.rs` in place, the tests named
+things the library lacked: a `Listing` in the `workbench` module, a
+`listing` method on `Workbench`, and `open_vault` and `list_notes` on
+`Backend`; and they passed a `LocalFsVfs` where the kernel wants its
+`DynVfs`. Fourteen errors of five kinds in `evidence/g7-red-2.log`: the
+first, the one about the vault's type, and the last.
+
+```text
+error[E0432]: unresolved import `itala_gpui_spike::workbench::Listing`
+  --> tests/backend.rs:26:35
+   |
+26 | use itala_gpui_spike::workbench::{Listing, Workbench};
+   |                                   ^^^^^^^ no `Listing` in `workbench`
+   ... (an unused-import warning and the error on Workbench, log lines 11 to 31)
+error[E0277]: the trait bound `LocalFsVfs: itala_kernel::vfs::DynVfs` is not satisfied
+   --> tests/backend.rs:154:37
+    |
+154 |             let vault = Vault::open(Box::new(vfs))
+    |                                     ^^^^^^^^^^^^^ the trait `itala_kernel::vfs::DynVfs` is not implemented for `LocalFsVfs`
+    |
+help: the trait `itala_kernel::vfs::DynVfs` is implemented for `itala_kernel::vfs::IntoDyn<V>`
+   --> ~/src/oss/l1br3/itala/crates/itala-kernel/src/vfs.rs:137:1
+    |
+137 | impl<V: Vfs> DynVfs for IntoDyn<V> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: required for the cast from `std::boxed::Box<LocalFsVfs>` to `std::boxed::Box<(dyn itala_kernel::vfs::DynVfs + 'static)>`
+
+   ... (the other ten errors, log lines 45 to 197)
+error[E0599]: no method named `listing` found for reference `&Workbench` in the current scope
+   --> tests/backend.rs:107:54
+    |
+107 |     workbench.read_with(cx, |workbench, _| workbench.listing().clone())
+    |                                                      ^^^^^^^ method not found in `&Workbench`
+
+Some errors have detailed explanations: E0061, E0277, E0308, E0432, E0599.
+For more information about an error, try `rustc --explain E0061`.
+warning: `itala-gpui-spike` (test "backend") generated 2 warnings
+error: could not compile `itala-gpui-spike` (test "backend") due to 14 previous errors; 2 warnings emitted
+exit=101
+```
+
+The compiler's help names the kernel's own way, `into_dyn`.
+
+**Then the buttons did nothing.** With everything compiling, two tests
+passed and four failed on what they assert (`evidence/g7-red-3.log`). One
+failed on the kernel's words: the kernel's `Error` shows the prefix
+`config error:`, which the expected text lacked:
+
+```text
+---- a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason stdout ----
+the foreground got: Kernel(Config("not an Itala vault: '.itala/vault.id' missing"))
+
+thread 'a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason' (362817) panicked at tests/backend.rs:205:5:
+assertion `left == right` failed
+  left: "config error: not an Itala vault: '.itala/vault.id' missing"
+ right: "not an Itala vault: '.itala/vault.id' missing"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+```
+
+The other three clicked `open-vault` and found the listing where it had
+been:
+
+```text
+---- a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window stdout ----
+
+thread 'a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window' (362815) panicked at tests/backend.rs:241:5:
+assertion `left == right` failed
+  left: NotAsked
+ right: Pending
+
+---- a_second_click_lists_the_vault_again stdout ----
+
+thread 'a_second_click_lists_the_vault_again' (362819) panicked at tests/backend.rs:261:5:
+assertion `left == right` failed
+  left: NotAsked
+ right: Listed(1)
+   ... (the third failure and the list of the four, log lines 55 to 68)
+test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `--test backend`
+exit=101
+```
+
+The first step was made green by writing `backend.rs` and its first test,
+which then failed for a reason of its own
+([G7.5](#g75-the-test-scheduler-rejects-a-wake-from-another-thread)). The
+second was made green by writing the view. The third took two more changes:
+taking the kernel's words for the answer, and giving the click its effect.
+No run on record shows those two alone passing, because the tests' wait was
+changed in the same stretch of work
+([G7.6](#g76-the-wait-a-test-can-use)); the first run on record with six
+passed is `evidence/g7-green-2.log`, at 01:21:37.
+
+### G7.5 The test scheduler rejects a wake from another thread
+
+The first test to use the runtime failed for a reason of its own. It
+spawned a task on the runtime, waited for it from a task on the
+foreground, and got the threads it expected, as its own output says. Then
+the scheduler failed the test. From `evidence/g7-scheduler-red.log`:
+
+```text
+running 1 test
+test a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own ... FAILED
+
+failures:
+
+---- a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own stdout ----
+ran on "itala-backend", thread ThreadId(3); the foreground resumed on ThreadId(2); the test thread is ThreadId(2)
+
+thread 'a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own' (359545) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_scheduler-0.3.0/src/test_scheduler.rs:195:17:
+Detected activity on thread Some("itala-backend") ThreadId(3), but test scheduler is running on Some("a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own") ThreadId(2). Your test is not deterministic.
+   0: gpui_scheduler::test_scheduler::assert_correct_thread
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_scheduler-0.3.0/src/test_scheduler.rs:582:21
+   1: <gpui_scheduler::test_scheduler::TestScheduler as gpui_scheduler::Scheduler>::schedule_local
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_scheduler-0.3.0/src/test_scheduler.rs:609:9
+   2: <gpui::executor::ForegroundExecutor>::new::{closure#0}
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/src/executor.rs:357:31
+   3: <gpui_scheduler::executor::LocalExecutor>::schedule::{closure#0}
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_scheduler-0.3.0/src/executor.rs:200:25
+   4: <<gpui_scheduler::executor::LocalExecutor>::schedule::{closure#0} as async_task::runnable::Schedule<gpui_scheduler::RunnableMeta>>::schedule
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/async-task-4.8.0/src/runnable.rs:108:9
+   5: async_task::raw::wake_by_ref::<<gpui_scheduler::executor::LocalExecutor>::schedule::{closure#0}, gpui_scheduler::RunnableMeta>
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/async-task-4.8.0/src/raw.rs:635:37
+   6: <core::task::wake::Waker>::wake_by_ref
+             at ~/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/task/wake.rs:464:18
+   7: <tokio::runtime::task::core::Trailer>::wake_join::{closure#0}
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.2/src/runtime/task/core.rs:582:34
+   8: <tokio::loom::std::unsafe_cell::UnsafeCell<core::option::Option<core::task::wake::Waker>>>::with::<(), <tokio::runtime::task::core::Trailer>::wake_join::{closure#0}>
+             at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.2/src/loom/std/unsafe_cell.rs:11:9
+   ... (the rest of the stack, log lines 49 to 142)
+failures:
+    a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.04s
+
+error: test failed, to rerun pass `--test backend`
+exit=101
+```
+
+The kit's test platform has a deterministic scheduler, and it checks which
+thread each `schedule_local` comes from
+(`evidence/g7-kit-facts.txt`, lines 21 to 47 and 62 to 71):
+
+```text
+--- a wake from another thread fails the test unless that flag is set (gpui_scheduler-0.3.0/src/test_scheduler.rs:565) ---
+  565  fn assert_correct_thread(expected: &Thread, state: &Arc<Mutex<SchedulerState>>) {
+  566      let current_thread = thread::current();
+  567      let mut state = state.lock();
+  568      if state.parking_allowed_once {
+  569          return;
+  570      }
+  571      if current_thread.id() == expected.id() {
+  572          return;
+  573      }
+  574
+  575      let message = format!(
+  576          "Detected activity on thread {:?} {:?}, but test scheduler is running on {:?} {:?}. Your test is not deterministic.",
+  577          current_thread.name(),
+  578          current_thread.id(),
+  579          expected.name(),
+  580          expected.id(),
+  581      );
+  582      let backtrace = Backtrace::new();
+  583      if state.finished {
+  584          panic!("{}", message);
+  585      } else {
+  586          state.non_determinism_error = Some((message, backtrace))
+  587      }
+  588  }
+  589
+
+--- a task scheduled from any thread is queued and the test thread is unparked (gpui_scheduler-0.3.0/src/test_scheduler.rs:608) ---
+  608      fn schedule_local(&self, session_id: SessionId, runnable: Runnable<RunnableMeta>) {
+  609          assert_correct_thread(&self.thread, &self.state);
+   ...
+  630          );
+  631          state.unparked = true;
+  632          drop(state);
+  633          self.thread.unpark();
+  634      }
+
+```
+
+A wake from the runtime thread is activity on the wrong thread. Until the
+test body returns the error is kept; `end_test` raises it (lines 48 to 61):
+
+```text
+--- the failure is raised once the test body has returned (gpui_scheduler-0.3.0/src/test_scheduler.rs:188) ---
+  188      pub fn end_test(&self) {
+  189          let mut state = self.state.lock();
+  190          if let Some((message, backtrace)) = &state.non_determinism_error {
+  191              if cfg!(miri) {
+  192                  // miri cannot debug print backtraces with `miri-disable-isolation` enabled
+  193                  panic!("{}", message)
+  194              } else {
+  195                  panic!("{}\n{:?}", message, backtrace)
+  196              }
+  197          }
+  198          state.finished = true;
+  199      }
+
+```
+
+The scheduler's documentation names the way out, parking (lines 1 to 9),
+and `allow_parking` sets the flag the check reads first (lines 10 to 20):
+
+```text
+--- the scheduler documents parking as the way to mix I/O into a deterministic test (gpui_scheduler-0.3.0/src/test_scheduler.rs:591) ---
+  591      /// Block until the given future completes, with an optional timeout. If the
+  592      /// future is unable to make progress at any moment before the timeout and
+  593      /// no other tasks or timers remain, we panic unless parking is allowed. If
+  594      /// parking is allowed, we block up to the timeout or indefinitely if none
+  595      /// is provided. This is to allow testing a mix of deterministic and
+  596      /// non-deterministic async behavior, such as when interacting with I/O in
+  597      /// an otherwise deterministic test.
+
+--- allowing parking sets a flag that forbidding parking does not clear (gpui_scheduler-0.3.0/src/test_scheduler.rs:213) ---
+  213      pub fn allow_parking(&self) {
+  214          let mut state = self.state.lock();
+  215          state.allow_parking = true;
+  216          state.parking_allowed_once = true;
+  217      }
+  218
+  219      pub fn forbid_parking(&self) {
+  220          self.state.lock().allow_parking = false;
+  221      }
+
+```
+
+So every test of the bridge starts with `cx.executor().allow_parking()`.
+The same test then passed (`evidence/g7-green-1.log`, lines 22 to 27):
+
+```text
+running 1 test
+test a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0
+```
+
+Two things in that code are worth knowing. The flag is set once and never
+cleared: `forbid_parking`, which the test macro's teardown calls, puts
+`allow_parking` back and leaves `parking_allowed_once` alone, so after one
+`allow_parking` the thread check stays off for the rest of that test. And
+parking has a hard deadline of 15 seconds (lines 72 to 96), whose message
+the next subsection meets.
+
+### G7.6 The wait a test can use
+
+With parking allowed, the next question is how a test waits. The kit's
+`ForegroundExecutor` has two ways to block, and they differ in one line:
+`block_on` passes its own session to the scheduler and `block_test` passes
+none (`evidence/g7-kit-facts.txt`, lines 137 to 174):
+
+```text
+--- the foreground's block_on blocks its own session (gpui_scheduler-0.3.0/src/executor.rs:123) ---
+  123      pub fn block_on<Fut: Future>(&self, future: Fut) -> Fut::Output {
+  124          use std::cell::Cell;
+  125
+  126          let output = Cell::new(None);
+  127          let future = async {
+  128              output.set(Some(future.await));
+  129          };
+  130          let mut future = std::pin::pin!(future);
+  131
+  132          self.scheduler
+  133              .block(Some(self.session_id), future.as_mut(), None);
+  134
+  135          output.take().expect("block_on future did not complete")
+
+--- block_test, the wait behind the kit's async test form, blocks no session (gpui-0.3.0/src/executor.rs:439) ---
+  439      /// Used by the test harness to run an async test in a synchronous fashion.
+  440      #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+  441      #[track_caller]
+  442      pub fn block_test<R>(&self, future: impl Future<Output = R>) -> R {
+  443          use std::cell::Cell;
+  444
+  445          let scheduler = self.inner.scheduler();
+  446
+  447          let output = Cell::new(None);
+  448          let future = async {
+  449              output.set(Some(future.await));
+  450          };
+  451          let mut future = std::pin::pin!(future);
+  452
+  453          // In async GPUI tests, we must allow foreground tasks scheduled by the test itself
+  454          // (which are associated with the test session) to make progress while we block.
+  455          // Otherwise, awaiting futures that depend on same-session foreground work can deadlock.
+  456          scheduler.block(None, future.as_mut(), None);
+  457
+  458          output.take().expect("block_test future did not complete")
+  459      }
+
+```
+
+A session that is blocked has its tasks left out of each step
+(lines 97 to 136):
+
+```text
+--- while a session is blocked, its tasks are left out of each step (gpui_scheduler-0.3.0/src/test_scheduler.rs:93) ---
+   93      fn block_until(
+   94          &self,
+   95          session_id: Option<SessionId>,
+   96          mut future: Pin<&mut dyn Future<Output = ()>>,
+   97          timeout: Option<Duration>,
+   98      ) -> bool {
+   99          if let Some(session_id) = session_id {
+  100              self.state.lock().blocked_sessions.push(session_id);
+  101          }
+   ...
+  155          if session_id.is_some() {
+  156              self.state.lock().blocked_sessions.pop();
+  157          }
+   ...
+  343          let runnable = {
+  344              let state = &mut *self.state.lock();
+  345
+  346              // Find candidate tasks:
+  347              // - For foreground tasks (with session_id), only the first task from each session
+  348              //   is a candidate (to preserve intra-session ordering)
+  349              // - For background tasks (no session_id), all are candidates
+  350              // - Tasks from blocked sessions are excluded
+  351              // - If background_only is true, skip foreground tasks entirely
+  352              let mut seen_sessions = HashSet::new();
+  353              let candidate_indices: Vec<usize> = state
+  354                  .runnables
+  355                  .iter()
+  356                  .enumerate()
+  357                  .filter(|(_, runnable)| {
+  358                      if let Some(session_id) = runnable.session_id {
+  359                          // Skip foreground tasks if background_only mode
+  360                          if background_only {
+  361                              return false;
+  362                          }
+  363                          // Exclude tasks from blocked sessions
+  364                          if state.blocked_sessions.contains(&session_id) {
+  365                              return false;
+  366                          }
+
+```
+
+So `block_on` cannot wait for anything that needs a foreground task of the
+same test: those tasks do not run while it blocks, and they are the ones
+that bring the answer. The tests show it. `evidence/g7-block-on.sh` copies
+`tests/backend.rs` into a test file of its own, with `block_test` replaced
+by `block_on` in `arrived` alone, runs that file and removes it:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-block-on.sh > evidence/g7-block-on.log
+```
+
+```text
+date: 2026-12-17T02:29:32+08:00
+
+the difference from tests/backend.rs, 2 lines:
+88c88
+<     cx.foreground_executor().block_test(future)
+---
+>     cx.foreground_executor().block_on(future)
+   ... (the command, the build and a blank line, log lines 8 to 13)
+running 6 tests
+test a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason ... ok
+test a_vault_is_opened_and_listed_on_the_runtime_thread ... ok
+test a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own ... FAILED
+test a_second_click_lists_the_vault_again ... FAILED
+test a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window ... FAILED
+test a_click_opens_the_vault_and_the_listing_reaches_the_window ... FAILED
+
+failures:
+
+---- a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own stdout ----
+
+thread 'a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own' (402475) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_scheduler-0.3.0/src/test_scheduler.rs:508:25:
+Test timed out after 15 seconds while parking. This may indicate a deadlock or missing waker.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+   ... (the other three, log lines 29 to 45)
+failures:
+    a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window
+    a_click_opens_the_vault_and_the_listing_reaches_the_window
+    a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own
+    a_second_click_lists_the_vault_again
+
+test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.02s
+
+error: test failed, to rerun pass `--test g7_block_on`
+exit=101
+```
+
+The two that wait on a bridge future alone pass. The four that wait for a
+task of the foreground run into the deadline. The same four failed the same
+way in an earlier run, `evidence/g7-sync-wait-red.log` at 01:18:40, before
+the helper took its present shape.
+
+`block_test` blocks no session: the scheduler steps the foreground's tasks
+between parks, which is why the kit's own async test form is built on it
+([G7.8](#g78-the-async-test-form-and-one-lint)). The tests use it through
+two helpers (`tests/backend.rs`, lines 84 to 107):
+
+```rust
+/// Runs the scheduler until `future` is ready and returns what it yields.
+/// While nothing is runnable the thread parks, so a wake from the runtime
+/// thread is what resumes the wait; the foreground runs its tasks between.
+fn arrived<T>(cx: &TestAppContext, future: impl Future<Output = T>) -> T {
+    cx.foreground_executor().block_test(future)
+}
+
+/// Waits, without sleeping, until the view's listing is no longer pending.
+/// The future is polled again whenever the foreground runs a task or another
+/// thread wakes it. It is a `poll_fn` and not an `async` block: a block that
+/// captures the context is not `Send`, and the workspace lints that.
+fn settled(cx: &TestAppContext, view: &Entity<VaultView>) -> Listing {
+    arrived(
+        cx,
+        poll_fn(|_| {
+            let listing = view.read_with(cx, |view, _| view.listing().clone());
+            if listing == Listing::Pending {
+                Poll::Pending
+            } else {
+                Poll::Ready(listing)
+            }
+        }),
+    )
+}
+```
+
+`arrived` is the wait. `settled` is what it waits on: a `poll_fn` that
+reads the view's listing and is ready once the listing is no longer
+pending. No test sleeps and none needs a timer.
+
+### G7.7 Green
+
+The spec names one command for the gate. `evidence/g7-test.sh` runs it:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-test.sh > evidence/g7-test.log    # exit=0
+```
+
+```text
+date: 2026-12-17T01:49:30+08:00
+
+$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"
+running 7 tests
+test backend::tests::the_backend_the_vault_and_the_error_cross_threads ... ok
+test editor_bridge::tests::an_event_without_edits_is_refused ... ok
+test editor_bridge::tests::an_offset_inside_a_multibyte_char_is_refused ... ok
+test editor_bridge::tests::edits_that_do_not_reproduce_the_kit_text_are_refused ... ok
+test editor_bridge::tests::an_insertion_after_a_multibyte_char_becomes_a_char_span ... ok
+test editor_bridge::tests::a_deleted_multibyte_char_covers_all_its_chars ... ok
+test editor_bridge::tests::two_edits_in_application_order_fold_into_one_ordered_delta ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   ... (the binary's unit tests, none of them, log lines 18 to 22) ...
+     Running tests/backend.rs (target/debug/build/itala-gpui-spike/bd4c3fed6e66aa6a/out/backend-bd4c3fed6e66aa6a)
+
+running 6 tests
+test a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own ... ok
+test a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason ... ok
+test a_vault_is_opened_and_listed_on_the_runtime_thread ... ok
+test a_click_opens_the_vault_and_the_listing_reaches_the_window ... ok
+test a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window ... ok
+test a_second_click_lists_the_vault_again ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+   ... (the tests of G4, G5 and G10, 33 in three files, and the doc-tests, log lines 56 to 91) ...
+exit=0
+```
+
+46 tests: the seven unit tests, the six of the bridge, and the 33 kit
+tests of G4, G5 and G10, which G6 also ran. The six:
+
+| Test | What it asserts |
+|---|---|
+| `a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own` | A task spawned on the backend ran on the thread named `itala-backend`, which is not the test's thread, and the foreground task that waited for it resumed on the test's thread. |
+| `a_vault_is_opened_and_listed_on_the_runtime_thread` | `Vault::open` and `list_notes`, on the backend, ran on `itala-backend` and listed three notes. The same two through `Backend::open_vault` and `list_notes` brought the three paths back to the foreground, which never left its thread. |
+| `a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason` | `BackendError::Kernel` holds the kernel's error, and both show the kernel's words: `config error: not an Itala vault: '.itala/vault.id' missing`. |
+| `a_click_opens_the_vault_and_the_listing_reaches_the_window` | The window says "No vault opened". By the time a click on `open-vault` returns it says "Reading the vault...", and "3 notes" once the answer is in. |
+| `a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window` | The same click on an empty directory ends with the kernel's reason in the window. |
+| `a_second_click_lists_the_vault_again` | After a first click lists one note, a note arrives on the disk while the window is open; a click on `list-notes` then lists two. |
+
+The last three tests read the words from a freshly drawn frame, on the
+kit's test platform. Nothing is timed. To see that a wait on another thread
+does not make the tests flaky, the six ran thirty times in a row:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-stability.sh > evidence/g7-stability.log
+```
+
+```text
+date: 2026-12-17T01:45:14+08:00
+$ for i in $(seq 1 30); do cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test backend; done
+     28 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+      2 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+runs: 30, passed: 30, failed: 0
+```
+
+Formatting is checked too:
+
+```bash
+$ cd $SPIKE && cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check
+```
+
+```text
+$ cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check
+exit=0
+```
+
+### G7.8 The async test form and one lint
+
+Clippy ran on the new code as G6 ran it, through `evidence/g6-clippy.sh`.
+The first full run, with the six tests in the kit's `async fn` form, drew
+26 findings in 9 lints. No target fails without `-D warnings`, so the exit
+code is 0; the count comes from the JSON run:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g7-clippy-async-fn.log    # exit=0
+$ cd $SPIKE/evidence && python3 -I g6-count.py g7-clippy-async-fn.json > g7-clippy-async-fn.count.txt
+```
+
+```text
+lint diagnostics: 26 distinct (error 0, warning 26)
+
+by file:
+    5  src/backend.rs
+    2  src/main.rs
+    3  src/vault_window.rs
+   16  tests/backend.rs
+
+by lint: count, the group that turns it on, its files, and the macros the diagnostics sit in:
+    7  clippy::future_not_send   turned on by: -W clippy::nursery
+            7  tests/backend.rs
+         in the expansion of: desugaring of `async` block or function
+    5  clippy::needless_pass_by_ref_mut   turned on by: -W clippy::nursery
+            5  tests/backend.rs
+    5  clippy::semicolon_if_nothing_returned   turned on by: -W clippy::pedantic
+            1  src/vault_window.rs
+            4  tests/backend.rs
+    4  clippy::double_must_use   turned on by: -W clippy::all
+            4  src/backend.rs
+    1  clippy::collapsible_if   turned on by: -W clippy::all
+            1  src/backend.rs
+    1  clippy::missing_const_for_fn   turned on by: -W clippy::nursery
+            1  src/vault_window.rs
+    1  clippy::option_if_let_else   turned on by: -W clippy::nursery
+            1  src/main.rs
+    1  clippy::single_match_else   turned on by: -W clippy::pedantic
+            1  src/main.rs
+    1  clippy::useless_let_if_seq   turned on by: -W clippy::nursery
+            1  src/vault_window.rs
+```
+
+Eight of the nine lints closed with ordinary edits:
+
+| Lint | Group | Findings | Closed by |
+|---|---|---|---|
+| `needless_pass_by_ref_mut` | nursery | 5 | Test helpers take `&TestAppContext`, the habit of [G6.7](#g67-what-this-means-for-the-adoption-decision). |
+| `semicolon_if_nothing_returned` | pedantic | 5 | The missing `;`. |
+| `double_must_use` | all | 4 | Taking a `#[must_use]` without a message off four functions of `backend.rs`: the lint says they return a type already considered `#[must_use]`. `must_use_candidate`, which is on in the table, asks for none of them. |
+| `collapsible_if` | all | 1 | `is_some_and` in the `Drop` implementation. |
+| `missing_const_for_fn` | nursery | 1 | `VaultView::new` is a `const fn`. |
+| `option_if_let_else` | nursery | 1 | The `match` on the first argument became `Option::map`. |
+| `single_match_else` | pedantic | 1 | The same `match`; its `None` arm became an `if`. |
+| `useless_let_if_seq` | nursery | 1 | `map_or` for the window's origin. |
+
+The ninth is new in this gate: `future_not_send`, in `nursery`, seven
+times, once per test and once on the helper `settled`. The first
+diagnostic, from `evidence/g7-clippy-async-fn.log`:
+
+```text
+warning: future cannot be sent between threads safely
+  --> tests/backend.rs:79:72
+   |
+79 | async fn settled(cx: &mut TestAppContext, view: &Entity<VaultView>) -> Listing {
+   |                                                                        ^^^^^^^ future returned by `settled` is not `Send`
+   |
+note: captured value is not `Send` because `&mut` references cannot be sent unless their referent is `Send`
+  --> tests/backend.rs:79:18
+   |
+79 | async fn settled(cx: &mut TestAppContext, view: &Entity<VaultView>) -> Listing {
+   |                  ^^ has type `&mut gpui_kit::TestAppContext` which is not `Send`, because `gpui_kit::TestAppContext` is not `Send`
+   = note: `std::rc::Rc<gpui::platform::test::platform::TestPlatform>` doesn't implement `std::marker::Send`
+   ... (the rest of the diagnostic: three more Rc's, one note each, and notes on what the future awaits, log lines 248 to 313)
+```
+
+The notes name the cause. The kit's test context holds `Rc`s
+(`evidence/g7-kit-facts.txt`, lines 175 to 190):
+
+```text
+--- the test context holds Rc's, so a reference to it is not Send (gpui-0.3.0/src/app/test_context.rs:35) ---
+   35  pub struct TestAppContext {
+   36      #[doc(hidden)]
+   37      pub background_executor: BackgroundExecutor,
+   38      #[doc(hidden)]
+   39      pub foreground_executor: ForegroundExecutor,
+   40      #[doc(hidden)]
+   41      pub dispatcher: TestDispatcher,
+   42      test_platform: Rc<TestPlatform>,
+   43      text_system: Arc<TextSystem>,
+   44      fn_name: Option<&'static str>,
+   45      on_quit: Rc<RefCell<Vec<Box<dyn FnOnce() + 'static>>>>,
+   46      #[doc(hidden)]
+   47      pub app: Rc<AppCell>,
+   48  }
+
+```
+
+So a reference to it is neither `Send` nor `Sync`, and an `async fn` that
+takes one captures it for as long as its future lives. The macro renames
+each test to `__name` and hands the test's future to `block_test`
+(lines 222 to 241):
+
+```text
+--- the test macro renames an async test and hands its future to block_test (gpui-macros-0.3.0/src/test.rs:102) ---
+  102      let inner_fn_attributes = mem::take(&mut inner_fn.attrs);
+  103      let inner_fn_name = format_ident!("__{}", inner_fn.sig.ident);
+  104      let outer_fn_name = mem::replace(&mut inner_fn.sig.ident, inner_fn_name.clone());
+   ...
+  186          parse_quote! {
+  187              #[test]
+  188              fn #outer_fn_name() {
+  189                  #inner_fn
+  190
+  191                  ::gpui::run_test(
+  192                      #num_iterations,
+  193                      &[#seeds],
+  194                      #max_retries,
+  195                      &mut |dispatcher, _seed| {
+  196                          let exec = std::sync::Arc::new(dispatcher.clone());
+  197                          #cx_vars
+  198                          ::gpui::ForegroundExecutor::new(exec.clone()).block_test(#inner_fn_name(#inner_fn_args));
+  199                          drop(exec);
+
+```
+
+A plain test is called as it is (lines 242 to 256), and captures nothing:
+
+```text
+--- a plain test is called as it is (gpui-macros-0.3.0/src/test.rs:279) ---
+  279          parse_quote! {
+  280              #[test]
+  281              fn #outer_fn_name() {
+  282                  #inner_fn
+  283
+  284                  ::gpui::run_test(
+  285                      #num_iterations,
+  286                      &[#seeds],
+  287                      #max_retries,
+  288                      &mut |dispatcher, _seed| {
+  289                          #cx_vars
+  290                          #inner_fn_name(#inner_fn_args);
+  291                          #cx_teardowns
+
+```
+
+**What the lint does not touch.** A probe
+(`evidence/g7-probe-2.rs`) put the shapes the view uses into the library
+next to the tests, with one control: the same shape around an `Rc`, which
+is not `Send`. `evidence/g7-probe.sh` adds it as `g7_probe` for one clippy
+run and takes it out again; its log shows the order:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-probe.sh g7-clippy-probe-2.log > evidence/g7-probe.log
+$ cd $SPIKE/evidence && python3 -I g6-count.py g7-clippy-probe-2.json > g7-clippy-probe-2.count.txt
+```
+
+```text
+src/lib.rs before: modified 2026-12-17 01:28:08.225167280 +0800
+the probe added: src/g7_probe.rs is 628030f3e064a283b22c41e964e2c1f32cd96b9e2bd1dcb9723d93a43844598c and src/lib.rs now ends in pub mod g7_probe;
+diagnostic records in g7-clippy-probe-2.json: 809
+src/lib.rs restored: modified 2026-12-17 01:28:08.225167280 +0800
+src after the run: backend.rs editor_bridge.rs lib.rs main.rs vault_window.rs workbench.rs
+```
+
+The probe:
+
+```rust
+//! Temporary: a probe for G7, linted by evidence/g7-probe.sh and removed after.
+//!
+//! The first three functions hold what the vault view holds across an await.
+//! The last one holds an `Rc`, as a reference to the kit's test context does,
+//! and is the control: the lint under study is expected to fire on it alone.
+use std::future::Future;
+use std::rc::Rc;
+
+use gpui_kit::{Entity, WeakEntity};
+
+use crate::vault_window::VaultView;
+
+const fn is_send<T: Send>() {}
+
+/// Holds an entity handle across an await.
+#[allow(dead_code)]
+pub async fn an_async_fn_holding_an_entity(view: Entity<VaultView>, wait: impl Future<Output = ()> + Send) {
+    is_send::<Entity<VaultView>>();
+    wait.await;
+    drop(view);
+}
+
+/// Holds a weak entity handle across an await.
+#[allow(dead_code)]
+pub async fn an_async_fn_holding_a_weak_entity(
+    view: WeakEntity<VaultView>,
+    wait: impl Future<Output = ()> + Send,
+) {
+    is_send::<WeakEntity<VaultView>>();
+    wait.await;
+    drop(view);
+}
+
+/// Starts a foreground task of the shape the vault view uses: an async
+/// closure that is handed the weak handle and the app, and holds the first
+/// across an await.
+#[allow(dead_code)]
+pub fn a_spawned_task(view: WeakEntity<VaultView>, wait: impl Future<Output = ()> + Send + 'static) {
+    let started = async move |this: WeakEntity<VaultView>, cx: gpui_kit::AsyncApp| {
+        wait.await;
+        drop(this);
+        drop(cx);
+        drop(view);
+    };
+    is_send::<Entity<VaultView>>();
+    drop(started);
+}
+
+/// The control: the same shape around a value that is known not to be `Send`.
+#[allow(dead_code)]
+pub async fn a_control_holding_an_rc(value: Rc<()>, wait: impl Future<Output = ()> + Send) {
+    wait.await;
+    drop(value);
+}
+```
+
+The run drew one finding, on the control alone
+(`evidence/g7-clippy-probe-2.count.txt`):
+
+```text
+lint diagnostics: 1 distinct (error 0, warning 1)
+
+by file:
+    1  src/g7_probe.rs
+
+by lint: count, the group that turns it on, its files, and the macros the diagnostics sit in:
+    1  clippy::future_not_send   turned on by: -W clippy::nursery
+            1  src/g7_probe.rs
+         in the expansion of: desugaring of `async` block or function
+
+each diagnostic, by lint:
+--- clippy::future_not_send (1) ---
+src/g7_probe.rs:51:91  future cannot be sent between threads safely   [in desugaring of `async` block or function]
+```
+
+Its diagnostic, with the one thing that is not `Send`
+(`evidence/g7-clippy-probe-2.log`):
+
+```text
+warning: future cannot be sent between threads safely
+  --> src/g7_probe.rs:51:91
+   |
+51 | pub async fn a_control_holding_an_rc(value: Rc<()>, wait: impl Future<Output = ()> + Send) {
+   |                                                                                           ^ future returned by `a_control_holding_an_rc` is not `Send`
+   |
+note: future is not `Send` as this value is used across an await
+  --> src/g7_probe.rs:52:10
+   |
+51 | pub async fn a_control_holding_an_rc(value: Rc<()>, wait: impl Future<Output = ()> + Send) {
+   |                                      ----- has type `std::rc::Rc<()>` which is not `Send`
+52 |     wait.await;
+   |          ^^^^^ await occurs here, with `value` maybe used later
+   = note: `std::rc::Rc<()>` doesn't implement `std::marker::Send`
+```
+
+Nothing on the three that hold an `Entity` or a `WeakEntity`, and nothing
+on `src/vault_window.rs`, whose tasks are spawned the same way. An entity
+handle is `Send`: it holds a weak pointer to a `RwLock` and a
+function-pointer type (`evidence/g7-kit-facts.txt`, lines 191 to 206):
+
+```text
+--- an entity handle holds a thread-safe weak pointer and a function pointer type (gpui-0.3.0/src/app/entity_map.rs:347) ---
+  347  pub struct AnyEntity {
+  348      pub(crate) entity_id: EntityId,
+  349      pub(crate) entity_type: TypeId,
+  350      entity_map: Weak<RwLock<EntityRefCounts>>,
+  351      #[cfg(any(test, gpui_leak_detection))]
+  352      handle_id: HandleId,
+  353  }
+   ...
+  515  pub struct Entity<T> {
+  516      #[deref]
+  517      #[deref_mut]
+  518      pub(crate) any_entity: AnyEntity,
+  519      pub(crate) entity_type: PhantomData<fn(T) -> T>,
+  520  }
+
+```
+
+An earlier probe run is not relied on: clippy started at 01:28:07 there
+and `src/lib.rs` was last written at 01:28:08, so whether the probe was in
+the library is not on record (`evidence/g7-clippy-probe.log`). The run
+quoted here was made by the script above, after the gate's own runs.
+
+**What does not help.** Releasing the context before the first `await`
+leaves the finding where it was, on the parameter: a reference a function
+takes is captured by its future for as long as that lives
+(`evidence/g7-clippy-release.log`, lines 40 to 51):
+
+```text
+warning: future cannot be sent between threads safely
+   --> tests/backend.rs:113:2
+    |
+113 | ) {
+    |  ^ future returned by `__a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own` is not `Send`
+    |
+note: captured value is not `Send` because `&` references cannot be sent unless their referent is `Sync`
+   --> tests/backend.rs:112:5
+    |
+112 |     cx: &TestAppContext,
+    |     ^^ has type `&gpui_kit::TestAppContext` which is not `Send`, because `gpui_kit::TestAppContext` is not `Sync`
+    = note: `std::rc::Rc<gpui::platform::test::platform::TestPlatform>` doesn't implement `std::marker::Sync`
+```
+
+**What was done.** No allowance. The six tests are plain functions that
+wait with `block_test` ([G7.6](#g76-the-wait-a-test-can-use)), which is how
+most of the kit's own tests are written. A script counts them, in the four
+kit crates and in the scratch crate:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-test-forms.sh > evidence/g7-test-forms.txt
+```
+
+```text
+crate                  tests plain fn async fn  other
+gpui-kit-1.0.0           499      462       34      3
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-kit-1.0.0/src/lib.rs:90
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-kit-1.0.0/src/lib.rs:131
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-kit-1.0.0/src/test.rs:8
+gpui-0.3.0               206      183       20      3
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/src/app/test_context.rs:32
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/src/test.rs:18
+  ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/src/test.rs:23
+gpui-base-1.0.0         1288     1288        0      0
+gpui-component-1.0.0     823      823        0      0
+the scratch crate         40       39        0      1
+  ~/src/oss/l1br3/itala-gpui-spike/tests/editor_contract.rs:11
+```
+
+Of 2810 tests in the kit, 54 are `async fn`: 34 in gpui-kit and 20 in
+gpui. None of the kit's crates is linted with the `nursery` group by its
+own table: gpui 0.3.0's names single lints (`Cargo.toml`, lines 729 to
+740). Under the workspace's table, the kit's async test form needs an
+allowance; the plain form needs none. So D-8 gets no clippy entry from G7,
+and the third rule of [G7.10](#g710-what-this-means-for-the-adoption-decision)
+is the condition.
+
+The spec's command, and the same run without `-D warnings` to see the
+whole list, on the sources as they stand:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g7-clippy-green.log -D warnings    # exit=0
+$ cd $SPIKE && bash evidence/g6-clippy.sh g7-clippy.log    # exit=0
+```
+
+```text
+date: 2026-12-17T01:43:46+08:00
+clippy: clippy 0.1.100 (0ef1bc3860 2026-11-09)
+
+$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings
+    Checking itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s
+exit=0
+date: 2026-12-17T01:43:47+08:00
+clippy: clippy 0.1.100 (0ef1bc3860 2026-11-09)
+
+$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets
+    Checking itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.63s
+exit=0
+lint diagnostics: 0 distinct (error 0, warning 0)
+```
+
+The sample grew to 2781 lines, with no function longer than 42:
+
+```bash
+$ cd $SPIKE/evidence && python3 -I g6-size.py .. > g7-size.txt
+```
+
+```text
+lines of Rust: 2781
+
+the five longest functions:
+  42  tests/backend.rs:161  fn a_vault_is_opened_and_listed_on_the_runtime_thread(cx: &TestAppContext) {
+  39  tests/accessibility.rs:477  fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus(
+  38  src/editor_bridge.rs:194  fn forward(&mut self, event: &InputEditsEvent) -> Result<(), BridgeError> {
+  37  tests/accessibility.rs:407  fn tab_reaches_the_status_bar_button_first_and_the_editor_second(cx: &mut TestAppContext)
+  36  tests/editor_contract.rs:595  fn an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded(
+
+functions: 128; over 100 lines, blanks, comments and the signature line included, so more than clippy counts: 0
+```
+
+### G7.9 In a real window
+
+The headless tests show the crossing on the kit's test platform. To see it
+in a window, the app takes a vault directory as its first argument and
+opens the G7 window on it (`src/main.rs`, quoted in G7.11); a second
+argument, the word `open`, has the window open the vault as soon as it is
+up. A small tool makes the fixture outside the tests, `tools/make-vault`:
+`Vault::init` on the directory and `create_note` for each title, in a crate
+of its own.
+
+`evidence/g7-run.sh` starts the app on the desktop session with the
+environment `g3-run.sh` builds, captures the G7 window from the compositor
+and stops the app. Three runs, each on the host session
+(`XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=COSMIC`):
+
+| Run | First argument | Second | The window showed | The line of `stderr.log` that is G7's |
+|---|---|---|---|---|
+| 1 | a vault with three notes | none | "No vault opened" | the window's bounds (line 24) |
+| 2 | a vault with three notes | `open` | "3 notes" | the listing reached the view on thread `main` (line 98) |
+| 3 | an empty directory | `open` | "The vault could not be read: config error: not an Itala vault: '.itala/vault.id' missing" | the same line, with the reason (line 98) |
+
+Run 2, from `evidence/g7-run-2-env.txt`: the head, the listing of the
+vault, and the environment the app was given. The user's lines and `PATH`
+are left out here.
+
+```text
+date: 2026-12-17T01:44:01+08:00
+host session, from the harness shell: XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=COSMIC DISPLAY=:1 WAYLAND_DISPLAY=wayland-1
+binary: ~/src/oss/l1br3/itala-gpui-spike/target/debug/itala-gpui-spike
+vault: /tmp/g7-vault.ztxjRA
+arguments after the binary: /tmp/g7-vault.ztxjRA open
+/tmp/g7-vault.ztxjRA:
+Notes
+
+/tmp/g7-vault.ztxjRA/Notes:
+first-note-01M9ZZ8E59ESSC2ZG7FW7GRPBS.md
+second-note-01M9ZZ8E5AR6PHYKBNJ9WXQEJ8.md
+third-note-01M9ZZ8E5A3W7RF4Z6AM0BR4ME.md
+   ... (the environment's first lines: HOME, the user's three and PATH, log lines 13 to 18)
+  LANG=en_US.UTF-8
+  TERM=dumb
+  XDG_RUNTIME_DIR=/run/user/1000
+  WAYLAND_DISPLAY=wayland-1
+  DISPLAY=:1
+  XDG_SESSION_TYPE=wayland
+  XDG_CURRENT_DESKTOP=COSMIC
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+  XDG_DATA_DIRS=~/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:/var/lib/snapd/desktop
+```
+
+Run 3 was given an empty directory:
+
+```text
+binary: ~/src/oss/l1br3/itala-gpui-spike/target/debug/itala-gpui-spike
+vault: /tmp/g7-not-a-vault.FBf7J9
+arguments after the binary: /tmp/g7-not-a-vault.FBf7J9 open
+/tmp/g7-not-a-vault.FBf7J9:
+```
+
+Each run also opened the workbench of G3. The lines of the three logs that
+are G7's:
+
+```text
+[INFO] [itala_gpui_spike::vault_window] vault window bounds: Bounds { origin: Point { x: 40px, y: 80px }, size: Size { 520px × 140px } }
+[INFO] [vault_window] listing Listed(3) reached the view on thread Some("main")
+[INFO] [vault_window] listing Failed("config error: not an Itala vault: '.itala/vault.id' missing") reached the view on thread Some("main")
+```
+
+The log line is written in `listing_arrived` with the name of
+`thread::current()`, on the thread that updated the view: `main`, the
+foreground. The captures were converted and stacked by
+`evidence/g7-png.sh`:
+
+```bash
+$ cd $SPIKE && bash evidence/g7-png.sh ../itala/docs/research/assets > evidence/g7-png.log
+```
+
+```text
+same bytes: g7-run-1-before.png
+same bytes: g7-run-2-open.png
+g7-run-1-before.png 520x140
+g7-run-2-open.png 520x140
+g7-run-3-open.png 520x140
+2026-12-17-g7-vault-window.png 532x456
+4d6b87ff0cf588de78bf5f715c69dea1a01d2f9affca7af93882f1b47a75dc02  g7-run-1-before.png
+9286c0aa06a7104c272f9c731c87749ea23c1f3a56b02ce1f8a62086ace4f785  g7-run-2-open.png
+59a2a537375f415e12d270ca846a876d3e3964b1bb8b52b69ad7055914872c03  g7-run-3-open.png
+f3fb2813a508034fc5701a2ef2f1715ace7b16dcc0878b10ab245721d20fcb16  2026-12-17-g7-vault-window.png
+```
+
+The picture is committed beside this note as
+`assets/2026-12-17-g7-vault-window.png` (sha256
+`f3fb2813a508034fc5701a2ef2f1715ace7b16dcc0878b10ab245721d20fcb16`),
+532 by 456 pixels: three captures of the 520 by 140 window, each with a
+six pixel border, the first run on top.
+
+![The G7 window in three runs: before any click, with three notes listed, and with the reason a directory holds no vault](assets/2026-12-17-g7-vault-window.png)
+
+**What the runs do not show.** Run 1 stopped where its picture does:
+nothing clicked the button. The computer-use tool this harness offers was
+unavailable in the session, and no other automation was tried. So runs 2
+and 3 used the `open` argument, which calls what the button calls,
+`VaultView::open_vault`, from the task that opened the window. A click in
+a real window is not verified. The click on the kit's test platform is,
+three times over ([G7.7](#g77-green)).
+
+**Which binary.** Runs 2 and 3 began at 01:44:01 and 01:44:26. They ran
+the binary on disk, whose modification time is 01:43:44, after the last
+change to any file of the crate (`src/vault_window.rs`, 01:43:39); its
+sha256 is in `evidence/g7-binary.sha256`. Run 1 began at 01:39:44, before
+`src/main.rs` (01:41:44) and `src/vault_window.rs` took their present
+shape, so it ran an earlier build. That binary was not kept.
+
+### G7.10 What this means for the adoption decision
+
+**The pattern `ui-found` can ship.** Four points, each shown above:
+
+1. One owner. The app builds the tokio runtime before its first window,
+   on a thread of its own, and holds it behind one type. Views share an
+   `Arc` to that type and never see the runtime
+   ([G7.2](#g72-who-owns-the-runtime)).
+2. Work crosses as a future. The owner hands the runtime a future and
+   returns one that any thread may poll. The kernel's refusal comes back
+   as a variant, with the kernel's own `Display`
+   ([G7.2](#g72-who-owns-the-runtime)).
+3. Results cross through a foreground task. The view asks for the future,
+   shows that it is waiting, and spawns a task that awaits the future and
+   updates the view through a weak handle
+   ([G7.3](#g73-how-a-result-crosses-to-the-foreground)).
+4. Shutdown is a drop. Dropping the last `Arc` joins the thread. A task
+   that never finishes costs nothing; a file call still running is
+   waited for ([G7.2](#g72-who-owns-the-runtime)).
+
+**Three rules for its tests.** Call `allow_parking()` before another
+thread wakes the scheduler. Wait with `block_test`, because `block_on`
+stalls the test's own foreground tasks. Write the test as a plain `fn`,
+because the `async fn` form draws `future_not_send` under the workspace's
+tables ([G7.5](#g75-the-test-scheduler-rejects-a-wake-from-another-thread),
+[G7.6](#g76-the-wait-a-test-can-use),
+[G7.8](#g78-the-async-test-form-and-one-lint)).
+
+**What it costs.**
+
+- A second `notify` in the lock, 8.2.2 beside 9.0.0, until the workspace
+  moves `itala-vfs-fs` to the version the kit's component crate asks for.
+  That is a change to an engine crate, and the owner's call
+  ([G7.1](#g71-what-the-scratch-crate-gained)).
+- One thread for as long as the app runs, plus whatever tokio's blocking
+  pool uses for `tokio::fs`. Neither was measured.
+- One line per test. The check that `allow_parking` turns off is the kit's
+  guard against a non-deterministic test, and it stays off for that test
+  ([G7.5](#g75-the-test-scheduler-rejects-a-wake-from-another-thread)).
+
+**What is open.**
+
+- Dropping the future that `Backend::spawn` returns does not stop the
+  task, as its documentation says. A view that goes away leaves its call
+  running to the end. Nothing was tried that would stop it.
+- Quitting with a call in flight was not exercised. On tokio's word the
+  app would wait there for a file call that is still running; how long is
+  not measured.
+- Only a current-thread runtime ran the vault's calls. A multi-thread one
+  would take the same two, `Handle::spawn` and the `JoinHandle`. That is a
+  reading of the API, not a run.
+- Two calls crossed, `Vault::open` and `list_notes`. A stream, or a
+  watcher on `notify`, has not.
+
+### G7.11 Scratch sources for G7
+
+The files G7 added or changed, whole, as they stand after the gate. They
+are frozen in `evidence/g7-after/` and equal to the files in the scratch
+crate.
+
+`src/backend.rs`, 172 lines:
+
+```rust
+//! G7: a tokio runtime beside GPUI, and the way a result gets from the one to
+//! the other. This is the pattern `ui-found` will ship.
+//!
+//! GPUI polls the futures it is given on the foreground thread (`App::spawn`,
+//! gpui 0.3.0), and the kit takes no part in tokio. So the runtime lives on a
+//! thread of its own: [`Backend::start`] builds it before the first window,
+//! and [`Backend::spawn`] hands it a future and returns one that any thread
+//! may poll, the foreground included. [`Backend::spawn_kernel`] does the same
+//! for a kernel call, and [`Backend::open_vault`] and [`Backend::list_notes`]
+//! are the two the scratch app makes.
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use itala_kernel::vfs::into_dyn;
+use itala_vault::{NoteMetadata, Vault};
+use tokio::sync::oneshot;
+
+/// The name of the thread the runtime runs on, as a debugger or a log shows
+/// it.
+pub const THREAD_NAME: &str = "itala-backend";
+
+/// Why a [`Backend`] call failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackendError {
+    /// The runtime could not be built, or its thread could not start.
+    #[error("the backend runtime could not start: {0}")]
+    Start(#[from] std::io::Error),
+    /// The runtime stopped before the task finished, or the task panicked.
+    #[error("the backend task did not finish: {0}")]
+    NotFinished(#[from] tokio::task::JoinError),
+    /// The kernel refused the call: the directory is not an Itala vault, or a
+    /// file could not be read.
+    #[error(transparent)]
+    Kernel(#[from] itala_kernel::Error),
+}
+
+/// A tokio runtime on a thread of its own, with a handle to give work to.
+///
+/// GPUI never sees the runtime. It gets the futures that [`Backend::spawn`]
+/// returns and may poll them on the foreground. Dropping a `Backend` stops
+/// its thread; the tasks still queued there are dropped with it.
+pub struct Backend {
+    handle: tokio::runtime::Handle,
+    /// The thread waits for this to be dropped, so a `Backend` that is
+    /// dropped without a word still stops it.
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Backend {
+    /// Starts the runtime on a thread of its own. No vault is open yet.
+    ///
+    /// # Errors
+    ///
+    /// When the runtime cannot be built, or its thread cannot start.
+    pub fn start() -> Result<Self, BackendError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let handle = runtime.handle().clone();
+        let (stop, stopped) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || {
+                let _ = runtime.block_on(stopped);
+            })?;
+        Ok(Self {
+            handle,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// Runs `task` on the runtime and returns a future for its result.
+    ///
+    /// The returned future may be polled on any thread, GPUI's foreground
+    /// included. Dropping it does not stop the task.
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        task: impl Future<Output = T> + Send + 'static,
+    ) -> impl Future<Output = Result<T, BackendError>> + Send + 'static {
+        let joined = self.handle.spawn(task);
+        async move { joined.await.map_err(BackendError::NotFinished) }
+    }
+
+    /// Runs one kernel call on the runtime: a future that resolves to what
+    /// the kernel answers. Its refusal comes back as [`BackendError::Kernel`],
+    /// not as a reason wrapped in another error.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::Kernel`] when the kernel refuses the call, and
+    /// [`BackendError::NotFinished`] when the task does not finish.
+    pub fn spawn_kernel<T: Send + 'static>(
+        &self,
+        call: impl Future<Output = itala_kernel::Result<T>> + Send + 'static,
+    ) -> impl Future<Output = Result<T, BackendError>> + Send + 'static {
+        let joined = self.handle.spawn(call);
+        async move {
+            match joined.await {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(BackendError::Kernel(error)),
+                Err(error) => Err(BackendError::NotFinished(error)),
+            }
+        }
+    }
+
+    /// Opens the vault whose root is `root`, on the runtime, and returns a
+    /// future for it.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::Kernel`] when the directory is not an Itala vault, or
+    /// when the kernel cannot read it.
+    pub fn open_vault(
+        &self,
+        root: impl AsRef<Path>,
+    ) -> impl Future<Output = Result<Vault, BackendError>> + Send + 'static {
+        let root = root.as_ref().to_path_buf();
+        self.spawn_kernel(async move {
+            let vfs = itala_vfs_fs::LocalFsVfs::new(root)?;
+            Vault::open(into_dyn(vfs)).await
+        })
+    }
+
+    /// Lists the notes of `vault` on the runtime and returns a future for
+    /// them. The vault is shared: the caller keeps its own `Arc`, and the
+    /// runtime reads through the clone it is given.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::Kernel`] when the kernel cannot list the notes.
+    pub fn list_notes(
+        &self,
+        vault: Arc<Vault>,
+    ) -> impl Future<Output = Result<Vec<NoteMetadata>, BackendError>> + Send + 'static {
+        self.spawn_kernel(async move { vault.list_notes().await })
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // The dropped sender is the signal. The thread then drops the runtime,
+        // which waits for the blocking work tokio's file calls still hold.
+        drop(self.stop.take());
+        if self
+            .thread
+            .take()
+            .is_some_and(|thread| thread.join().is_err())
+        {
+            log::error!("the {THREAD_NAME} thread panicked");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Backend, BackendError};
+    use itala_vault::Vault;
+
+    #[test]
+    fn the_backend_the_vault_and_the_error_cross_threads() {
+        fn is_send_sync<T: Send + Sync>() {}
+        is_send_sync::<Backend>();
+        is_send_sync::<Vault>();
+        is_send_sync::<BackendError>();
+    }
+}
+```
+
+`src/vault_window.rs`, 229 lines:
+
+```rust
+//! G7: a window with two buttons and one line of text, the first view whose
+//! data comes from the tokio runtime that `backend.rs` keeps.
+//!
+//! The view holds the runtime and, once it is open, the vault. Both are shared
+//! with the runtime thread through an `Arc`. A click starts the work: the view
+//! asks the runtime for a future, marks the listing as pending and starts a
+//! task on the foreground. The task waits for the future, and when the runtime
+//! has the answer it updates the view from the foreground thread. Nothing
+//! else in the scratch app reads a vault, so the G3 workbench is unchanged.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+
+use gpui_kit::base::Root;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Task, TaskExt as _, Window, WindowBounds,
+    WindowOptions, div, point, px, size,
+};
+use itala_vault::Vault;
+
+use crate::backend::{Backend, BackendError};
+
+/// What the status line of the window says about the vault: the state of the
+/// last call the view made to the runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// No vault was opened from this window.
+    NotAsked,
+    /// The runtime is reading the vault; nothing has come back yet.
+    Pending,
+    /// The vault is open and holds this many notes.
+    Listed(usize),
+    /// The runtime refused, and this is its reason.
+    Failed(String),
+}
+
+impl Listing {
+    /// The words the status line shows for this state.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::NotAsked => "No vault opened".to_owned(),
+            Self::Pending => "Reading the vault...".to_owned(),
+            Self::Listed(count) => format!("{count} notes"),
+            Self::Failed(reason) => format!("The vault could not be read: {reason}"),
+        }
+    }
+}
+
+/// The root view of the G7 window.
+pub struct VaultView {
+    backend: Arc<Backend>,
+    vault_root: PathBuf,
+    /// The open vault, shared with the runtime thread for as long as the view
+    /// lives.
+    vault: Option<Arc<Vault>>,
+    listing: Listing,
+}
+
+impl VaultView {
+    /// Builds the view on the vault at `vault_root`. Nothing is read until a
+    /// button is clicked.
+    #[must_use]
+    pub const fn new(backend: Arc<Backend>, vault_root: PathBuf) -> Self {
+        Self {
+            backend,
+            vault_root,
+            vault: None,
+            listing: Listing::NotAsked,
+        }
+    }
+
+    /// The state of the last call to the runtime.
+    #[must_use]
+    pub const fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    /// What the "Open vault" button does. The runtime opens the vault, and a
+    /// task on the foreground brings the answer back.
+    fn open_vault(&mut self, cx: &mut Context<Self>) {
+        let opened = self.backend.open_vault(&self.vault_root);
+        self.listing = Listing::Pending;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await.map(Arc::new);
+            this.update(cx, |this, cx| this.vault_opened(opened, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// What the "List notes" button does: the same crossing for the listing
+    /// of the vault that is open.
+    fn list_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            self.listing = Listing::Failed("no vault is open".to_owned());
+            cx.notify();
+            return;
+        };
+        let listed = self.backend.list_notes(vault);
+        self.listing = Listing::Pending;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let listed = listed.await.map(|notes| notes.len());
+            this.update(cx, |this, cx| this.listing_arrived(listed, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Keeps an opened vault and lists it, or shows why it could not be
+    /// opened.
+    fn vault_opened(&mut self, opened: Result<Arc<Vault>, BackendError>, cx: &mut Context<Self>) {
+        match opened {
+            Ok(vault) => {
+                self.vault = Some(vault);
+                self.list_notes(cx);
+            }
+            Err(error) => self.listing_arrived(Err(error), cx),
+        }
+    }
+
+    /// Puts a listing's outcome on the status line. The foreground task calls
+    /// it, so it runs on the foreground thread, and the log line says which.
+    fn listing_arrived(&mut self, outcome: Result<usize, BackendError>, cx: &mut Context<Self>) {
+        self.listing = match outcome {
+            Ok(count) => Listing::Listed(count),
+            Err(error) => Listing::Failed(error.to_string()),
+        };
+        log::info!(
+            target: "vault_window",
+            "listing {:?} reached the view on thread {:?}",
+            self.listing,
+            thread::current().name(),
+        );
+        cx.notify();
+    }
+}
+
+impl Render for VaultView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("vault-view")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("open-vault")
+                            .ghost()
+                            .small()
+                            .label("Open vault")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_vault(cx))),
+                    )
+                    .child(
+                        Button::new("list-notes")
+                            .ghost()
+                            .small()
+                            .label("List notes")
+                            .on_click(cx.listener(|this, _, _, cx| this.list_notes(cx))),
+                    ),
+            )
+            .child(Label::new(self.listing.text()).id("listing"))
+    }
+}
+
+/// Opens the G7 window on the vault at `vault_root`.
+///
+/// The window sits near the top left corner of the primary display. Closing
+/// it does not end the app: the workbench window does. With `open_at_start`,
+/// the view is asked to open the vault as soon as the window is up, which is
+/// what its button asks.
+///
+/// # Panics
+///
+/// When the window cannot be opened, when it does not hold the kit's `Root`,
+/// or when its title cannot be set.
+pub fn open(
+    cx: &mut App,
+    backend: Arc<Backend>,
+    vault_root: PathBuf,
+    open_at_start: bool,
+) -> Task<()> {
+    // Placed at a corner, where a run can find it beside the centered workbench.
+    let origin = cx
+        .primary_display()
+        .map_or(point(px(40.), px(80.)), |display| {
+            display.bounds().origin + point(px(40.), px(80.))
+        });
+    let bounds = Bounds::new(origin, size(px(520.), px(140.)));
+    log::info!("vault window bounds: {bounds:?}");
+
+    cx.spawn(async move |cx| {
+        let view = cx.update(|cx| cx.new(|_| VaultView::new(backend, vault_root)));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        // The window's root holds the view; this handle stays for the asking.
+        let root_view = view.clone();
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| Root::new(root_view, window, cx))
+                })
+            })
+            .await
+            .expect("the vault window opens");
+        let window = window.downcast::<Root>().expect("kit window has a Root");
+        window
+            .update(cx, |_, window, _| {
+                window.set_window_title("Itala spike: G7 vault");
+            })
+            .expect("failed to set the title");
+        if open_at_start {
+            view.update(cx, VaultView::open_vault);
+        }
+    })
+}
+```
+
+`tests/backend.rs`, 285 lines:
+
+```rust
+//! G7: a tokio runtime and a shared `Vault` beside GPUI.
+//!
+//! GPUI has an executor of its own and the kit takes no part in tokio, so the
+//! scratch crate keeps a runtime on a thread of its own (`src/backend.rs`).
+//! The kit's test scheduler is deterministic by default and fails a test that
+//! another thread wakes, so each test here first allows parking.
+//!
+//! The tests are synchronous. A test waits with `ForegroundExecutor::block_test`,
+//! which runs the scheduler until the future it is given is ready and parks
+//! the thread in between, so a wake from the runtime thread brings the test
+//! back. `block_on` cannot stand in: it leaves the tasks of its own session
+//! out while it blocks, and they are the ones that must finish. The kit's
+//! other test form, `async fn`, parks like `block_test`, but its future
+//! captures the test context, which holds `Rc`s and is not `Sync`, so
+//! `clippy::future_not_send` in the workspace's table fires on every such
+//! test. No test sleeps.
+//!
+//! Every vault is a temporary directory, written through the kernel on a
+//! runtime of the fixture's own.
+
+use std::future::{Future, poll_fn};
+use std::path::Path;
+use std::sync::Arc;
+use std::task::Poll;
+use std::thread;
+
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px, size};
+use itala_gpui_spike::backend::{Backend, BackendError, THREAD_NAME};
+use itala_gpui_spike::vault_window::{Listing, VaultView};
+use itala_kernel::vfs::into_dyn;
+use itala_vault::Vault;
+
+/// Writes a note with the title into the vault at `root`, on a runtime of
+/// its own, so that the fixture and the app under test never share one.
+fn write_note(root: &Path, title: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime for the fixture");
+    runtime.block_on(async {
+        let vfs = itala_vfs_fs::LocalFsVfs::new(root).expect("the directory is there");
+        let vault = Vault::init(into_dyn(vfs))
+            .await
+            .expect("the vault initializes");
+        vault
+            .create_note(title, "The body of the note.")
+            .await
+            .expect("the note is written");
+    });
+}
+
+/// A vault with one note per title, in a directory that lives as long as the
+/// test does.
+fn vault_with_notes(titles: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    for title in titles {
+        write_note(dir.path(), title);
+    }
+    dir
+}
+
+/// Opens the vault view on the vault at `root`, in a 520 by 140 window.
+fn open_vault_view(
+    cx: &mut TestAppContext,
+    root: &Path,
+) -> (WindowHandle<Root>, Entity<VaultView>, Arc<Backend>) {
+    cx.update(gpui_kit::init);
+    let backend = Arc::new(Backend::start().expect("a runtime starts"));
+    let mut content = None;
+    let window = cx.open_window(size(px(520.), px(140.)), |window, cx| {
+        let view = cx.new(|_| VaultView::new(Arc::clone(&backend), root.to_path_buf()));
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (
+        window,
+        content.expect("the window ran its builder"),
+        backend,
+    )
+}
+
+/// Runs the scheduler until `future` is ready and returns what it yields.
+/// While nothing is runnable the thread parks, so a wake from the runtime
+/// thread is what resumes the wait; the foreground runs its tasks between.
+fn arrived<T>(cx: &TestAppContext, future: impl Future<Output = T>) -> T {
+    cx.foreground_executor().block_test(future)
+}
+
+/// Waits, without sleeping, until the view's listing is no longer pending.
+/// The future is polled again whenever the foreground runs a task or another
+/// thread wakes it. It is a `poll_fn` and not an `async` block: a block that
+/// captures the context is not `Send`, and the workspace lints that.
+fn settled(cx: &TestAppContext, view: &Entity<VaultView>) -> Listing {
+    arrived(
+        cx,
+        poll_fn(|_| {
+            let listing = view.read_with(cx, |view, _| view.listing().clone());
+            if listing == Listing::Pending {
+                Poll::Pending
+            } else {
+                Poll::Ready(listing)
+            }
+        }),
+    )
+}
+
+/// What the status line says about the vault, from a freshly drawn frame.
+fn listing_text(window: WindowHandle<Root>, cx: &mut TestAppContext) -> String {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find("listing")
+            .value()
+            .expect("the listing has text")
+            .to_owned()
+    })
+    .expect("the window is open")
+}
+
+fn listing_of(view: &Entity<VaultView>, cx: &TestAppContext) -> Listing {
+    view.read_with(cx, |view, _| view.listing().clone())
+}
+
+#[gpui_kit::test]
+fn a_future_on_the_runtime_runs_on_its_thread_and_the_foreground_resumes_on_its_own(
+    cx: &TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let backend = Backend::start().expect("a runtime starts");
+    let on_runtime = backend.spawn(async move {
+        let current = thread::current();
+        (
+            current
+                .name()
+                .expect("the runtime names its thread")
+                .to_owned(),
+            current.id(),
+        )
+    });
+    let foreground = thread::current().id();
+
+    // A task on the foreground waits for the runtime and reports where it
+    // woke.
+    let resumed = cx.spawn(|_cx: gpui_kit::AsyncApp| async move {
+        let (ran_on, ran_on_id) = on_runtime.await.expect("the task finished");
+        (ran_on, ran_on_id, thread::current().id())
+    });
+    let (ran_on, ran_on_id, resumed_on) = arrived(cx, resumed);
+    println!(
+        "ran on {ran_on:?}, thread {ran_on_id:?}; the foreground resumed on {resumed_on:?}; \
+         the test thread is {foreground:?}"
+    );
+    assert_eq!(ran_on, THREAD_NAME);
+    assert_ne!(ran_on_id, foreground);
+    assert_eq!(resumed_on, foreground);
+}
+
+#[gpui_kit::test]
+fn a_vault_is_opened_and_listed_on_the_runtime_thread(cx: &TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = vault_with_notes(&["First note", "Second note", "Third note"]);
+    let backend = Backend::start().expect("a runtime starts");
+    let foreground = thread::current().id();
+
+    // The kernel's two calls, with the thread they ran on.
+    let root = dir.path().to_path_buf();
+    let (ran_on, listed) = arrived(
+        cx,
+        backend.spawn(async move {
+            let vfs = itala_vfs_fs::LocalFsVfs::new(root).expect("the directory is there");
+            let vault = Vault::open(into_dyn(vfs)).await.expect("the vault opens");
+            let listed = vault
+                .list_notes()
+                .await
+                .expect("the notes are listed")
+                .len();
+            (
+                thread::current()
+                    .name()
+                    .expect("the runtime names its thread")
+                    .to_owned(),
+                listed,
+            )
+        }),
+    )
+    .expect("the task finished");
+    assert_eq!(ran_on, THREAD_NAME);
+    assert_eq!(listed, 3);
+
+    // The same two calls through the bridge the vault view uses.
+    let vault = Arc::new(arrived(cx, backend.open_vault(dir.path())).expect("the vault opens"));
+    let notes = arrived(cx, backend.list_notes(Arc::clone(&vault))).expect("the notes are listed");
+    let paths: Vec<&str> = notes.iter().map(|note| note.path.as_str()).collect();
+    println!("the foreground got {} notes: {paths:?}", notes.len());
+    assert_eq!(notes.len(), 3);
+    assert!(paths[0].starts_with("Notes/first-note-"), "{paths:?}");
+    assert!(paths[1].starts_with("Notes/second-note-"), "{paths:?}");
+    assert!(paths[2].starts_with("Notes/third-note-"), "{paths:?}");
+    assert_eq!(thread::current().id(), foreground);
+}
+
+#[gpui_kit::test]
+fn a_directory_that_is_not_a_vault_comes_back_as_the_kernel_s_reason(cx: &TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let backend = Backend::start().expect("a runtime starts");
+
+    let error =
+        arrived(cx, backend.open_vault(dir.path())).expect_err("the directory holds no vault");
+    println!("the foreground got: {error:?}");
+    let BackendError::Kernel(inner) = &error else {
+        panic!("another error came back: {error}");
+    };
+    assert_eq!(
+        inner.to_string(),
+        "config error: not an Itala vault: '.itala/vault.id' missing"
+    );
+    assert_eq!(error.to_string(), inner.to_string());
+}
+
+#[gpui_kit::test]
+fn a_click_opens_the_vault_and_the_listing_reaches_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = vault_with_notes(&["First note", "Second note", "Third note"]);
+    let (window, view, _backend) = open_vault_view(cx, dir.path());
+    assert_eq!(listing_of(&view, cx), Listing::NotAsked);
+    assert_eq!(listing_text(window, cx), "No vault opened");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("open-vault", cx);
+    })
+    .expect("the window is open");
+    assert_eq!(listing_of(&view, cx), Listing::Pending);
+    assert_eq!(listing_text(window, cx), "Reading the vault...");
+
+    assert_eq!(settled(cx, &view), Listing::Listed(3));
+    assert_eq!(listing_text(window, cx), "3 notes");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_directory_that_is_not_a_vault_puts_the_reason_in_the_window(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (window, view, _backend) = open_vault_view(cx, dir.path());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("open-vault", cx);
+    })
+    .expect("the window is open");
+    assert_eq!(listing_of(&view, cx), Listing::Pending);
+
+    // The kernel's own words for a directory that holds no vault.
+    let reason = "config error: not an Itala vault: '.itala/vault.id' missing";
+    assert_eq!(settled(cx, &view), Listing::Failed(reason.to_owned()));
+    assert_eq!(
+        listing_text(window, cx),
+        format!("The vault could not be read: {reason}")
+    );
+}
+
+#[gpui_kit::test]
+fn a_second_click_lists_the_vault_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = vault_with_notes(&["First note"]);
+    let (window, view, _backend) = open_vault_view(cx, dir.path());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("open-vault", cx);
+    })
+    .expect("the window is open");
+    assert_eq!(settled(cx, &view), Listing::Listed(1));
+
+    // A note arrives on the disk while the window is open.
+    write_note(dir.path(), "Second note");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("list-notes", cx);
+    })
+    .expect("the window is open");
+    assert_eq!(listing_of(&view, cx), Listing::Pending);
+    assert_eq!(settled(cx, &view), Listing::Listed(2));
+    assert_eq!(listing_text(window, cx), "2 notes");
+}
+```
+
+`src/main.rs`, 70 lines:
+
+```rust
+//! The scratch app's entry point. G1 opened a single label; since G3 it
+//! opens the workbench defined in `workbench.rs`. Since G7 a vault directory
+//! may be named as the first argument: the app then starts a tokio runtime
+//! and opens a second window, `vault_window.rs`, which lists that vault. A
+//! second argument, the word `open`, has that window open the vault as soon
+//! as it is up.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use itala_gpui_spike::backend::Backend;
+use itala_gpui_spike::{vault_window, workbench};
+
+/// Prints `log` records of level Info and above to stderr, each with its
+/// level, so a run leaves the kit's own startup and error messages in its
+/// log. GPUI's platform and renderer layers log through `log`, and nothing
+/// else installs a logger in the scratch app.
+struct StderrLogger;
+
+static LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{}] [{}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn main() {
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+
+    // `Assets` bundles the icons components draw; without them they render blank.
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    // The runtime is built before the first window and outlives them all.
+    let mut arguments = std::env::args_os().skip(1);
+    let backend = arguments.next().map(|root| {
+        let backend = match Backend::start() {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => {
+                eprintln!("the runtime could not start: {error}");
+                std::process::exit(1);
+            }
+        };
+        (backend, PathBuf::from(root))
+    });
+    if backend.is_none() {
+        eprintln!("no vault directory was named: the vault window stays closed");
+    }
+    let open_at_start = arguments.next().is_some_and(|word| word == "open");
+    app.run(move |cx| {
+        workbench::init(cx);
+        workbench::open(cx).detach();
+        if let Some((backend, root)) = &backend {
+            vault_window::open(cx, Arc::clone(backend), root.clone(), open_at_start).detach();
+        }
+    });
+}
+```
+
+`src/lib.rs`, 8 lines:
+
+```rust
+//! The scratch app's testable half. `main.rs` opens the workbench; this
+//! library target exists so the integration tests under `tests/` can drive
+//! the code the spike measures.
+
+pub mod backend;
+pub mod editor_bridge;
+pub mod vault_window;
+pub mod workbench;
+```
+
+`$SPIKE/Cargo.toml`, whole. Lines 17 to 23 and 28 to 29 are G7's
+([G7.1](#g71-what-the-scratch-crate-gained)); the rest is as
+[G6.8](#g68-scratch-sources-for-g6) quotes it.
+
+```toml
+[package]
+name = "itala-gpui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Same expression as [workspace.package] in the Itala workspace, so the
+# scratch crate is judged the way a real workspace member would be.
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+# Already in the kit's lock: this only lets the app read what GPUI logs.
+log = "=0.4.35"
+# The engine whose contract G4 measures, linked by path so the scratch app
+# drives the real `DocHandle`. The workspace's own build files stay untouched.
+itala-note = { path = "../itala/crates/itala-note" }
+# G7: the kernel, its vault and its filesystem adapter, linked by path like
+# the engine, and tokio, which runs them on a thread beside GPUI.
+itala-kernel = { path = "../itala/crates/itala-kernel" }
+itala-vault = { path = "../itala/crates/itala-vault" }
+itala-vfs-fs = { path = "../itala/crates/itala-vfs-fs" }
+tokio = { version = "1", features = ["rt", "sync"] }
+thiserror = "2"
+
+[dev-dependencies]
+# `test-support` turns on `#[gpui_kit::test]` and `gpui_kit::test`.
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+# Each test of G7 opens a vault in a directory of its own.
+tempfile = "3"
+
+# Own workspace root: the spike is deliberately outside the Itala workspace.
+[workspace]
+
+# The Itala workspace's lint tables, copied by evidence/g6-lints.sh from
+# [workspace.lints] in the workspace's Cargo.toml. Only the table headers
+# differ: a member crate inherits them, and the scratch crate, which is
+# not a member, carries its own.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "warn"
+await_holding_lock = "deny"
+```
+
+`evidence/g7-drop-example.rs`, the example of [G7.2](#g72-who-owns-the-runtime):
+
+```rust
+//! Temporary: checks that dropping a `Backend` stops its thread while one of
+//! its tasks never finishes. Removed after the run.
+use std::future::pending;
+use std::time::Instant;
+
+use itala_gpui_spike::backend::Backend;
+
+fn main() {
+    let backend = Backend::start().expect("a runtime starts");
+    let never = backend.spawn(pending::<()>());
+    let started = Instant::now();
+    drop(backend);
+    println!(
+        "dropped in {:?}; the drop joins the thread, so the thread has stopped",
+        started.elapsed()
+    );
+    drop(never);
+}
+```
+
+`evidence/g7-block-on.sh`, the run of [G7.6](#g76-the-wait-a-test-can-use):
+
+```bash
+#!/usr/bin/env bash
+# Run the six tests of G7 with the wait changed to block_on, the other way
+# the kit's ForegroundExecutor blocks. The tests are copied from
+# tests/backend.rs into a test file of their own, with `block_test` replaced
+# by `block_on` in `arrived` alone; the copy is removed after the run and no
+# other file is touched. A test that waits for a task of the foreground is
+# expected to run into the scheduler's deadline of 15 seconds.
+#
+# Usage: g7-block-on.sh > g7-block-on.log
+set -u
+cd "$(dirname "$0")/.."
+name=g7_block_on
+
+sed 's/cx\.foreground_executor()\.block_test(future)/cx.foreground_executor().block_on(future)/' \
+  tests/backend.rs > "tests/$name.rs"
+if cmp -s "tests/$name.rs" tests/backend.rs; then
+  echo "the copy is the same file: the substitution found nothing"
+  exit 2
+fi
+changed=$(diff tests/backend.rs "tests/$name.rs" | grep -c -e '^[<>]')
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo "the difference from tests/backend.rs, $changed lines:"
+  diff tests/backend.rs "tests/$name.rs"
+  echo
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test g7_block_on'
+  timeout 120 cargo +1.100.0 test --manifest-path "$PWD/Cargo.toml" --test "$name" 2>&1
+  echo "exit=$?"
+}
+
+rm "tests/$name.rs"
+```
+
+`evidence/g7-probe.sh`, the probe of [G7.8](#g78-the-async-test-form-and-one-lint):
+
+```bash
+#!/usr/bin/env bash
+# Lint, next to the tests of G7, a probe of the shapes the vault view uses
+# (evidence/g7-probe-2.rs): an async function that holds an entity handle, or a
+# weak one, across an await, an async closure handed the weak handle and the
+# app, and one control that holds an Rc, which the lint under study should
+# fire on. The probe goes into the library as `g7_probe` for the run and is
+# taken out again. `src/lib.rs` gets its bytes back from the frozen copy of
+# G7 and the modification time it had, so that the binary G7.9 ran stays the
+# newest build of the sources on record. The order below is the proof that
+# the probe was in the library while clippy ran.
+#
+# Usage: g7-probe.sh <log name> > g7-probe.log
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
+lib=src/lib.rs
+frozen=evidence/g7-after/src-lib.rs
+
+cmp -s "$lib" "$frozen" || { echo "src/lib.rs is not the frozen copy"; exit 2; }
+mtime=$(stat -c '%y' "$lib")
+echo "src/lib.rs before: modified $mtime"
+
+cp evidence/g7-probe-2.rs src/g7_probe.rs
+echo 'pub mod g7_probe;' >> "$lib"
+echo "the probe added: src/g7_probe.rs is $(sha256sum src/g7_probe.rs | cut -d' ' -f1) and src/lib.rs now ends in $(tail -n 1 "$lib")"
+
+bash evidence/g6-clippy.sh "$1"
+
+rm src/g7_probe.rs
+cp "$frozen" "$lib"
+touch -d "$mtime" "$lib"
+cmp "$lib" "$frozen" && echo "src/lib.rs restored: modified $(stat -c '%y' "$lib")"
+echo "src after the run: $(ls src | tr '\n' ' ')"
+```
+
+`evidence/g7-kit-tokio.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show where tokio is named, in the four kit crates at their pinned versions
+# and in the two engine crates G7 links by path: the manifest, the sources,
+# the tests. Then the two requirements on notify that put two of its versions
+# into the scratch lock.
+#
+# Usage: g7-kit-tokio.sh > g7-kit-tokio.txt
+set -u
+registry=~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f
+itala=$(cd "$(dirname "$0")/../../itala" && pwd)
+
+for crate in gpui-0.3.0 gpui-kit-1.0.0 gpui-base-1.0.0 gpui-component-1.0.0; do
+  dir=$registry/$crate
+  echo "$crate"
+  echo "  lines naming tokio in Cargo.toml: $(grep -c -i tokio "$dir/Cargo.toml")"
+  echo "  source files with tokio::runtime or tokio::spawn: $(grep -rl -F -e 'tokio::runtime' -e 'tokio::spawn' "$dir" --include='*.rs' | wc -l)"
+done
+echo
+for crate in itala-vault itala-vfs-fs; do
+  dir=$itala/crates/$crate
+  echo "$crate"
+  echo "  lines naming tokio in Cargo.toml:"
+  grep -n -i tokio "$dir/Cargo.toml" | sed 's/^/    /'
+  echo "  #[tokio::test] under src: $(grep -rc -F -e '#[tokio::test]' "$dir/src" | awk -F: '{ total += $2 } END { print total + 0 }'); under tests: $(grep -rc -F -e '#[tokio::test]' "$dir/tests" | awk -F: '{ total += $2 } END { print total + 0 }')"
+  echo "  tokio:: under src, by file, and where each file's test module starts:"
+  for file in $(grep -rl -F -e 'tokio::' "$dir/src" --include='*.rs' | sort); do
+    tests=$(grep -n -F -e '#[cfg(test)]' "$file" | cut -d: -f1 | tr '\n' ' ')
+    at=$(grep -n -F -e 'tokio::' "$file" | cut -d: -f1 | tr '\n' ' ')
+    echo "    ${file#"$dir"/}: tokio:: at lines $at; #[cfg(test)] at lines ${tests:-none}"
+  done
+done
+echo
+echo "the workspace asks: $(grep -n -E -e '^notify(-debouncer-full)? *= *"' "$itala/Cargo.toml" | tr '\n' ';')"
+echo "itala-vfs-fs asks: $(grep -n -E -e '^notify' "$itala/crates/itala-vfs-fs/Cargo.toml" | tr '\n' ';')"
+echo "gpui-component asks: $(grep -n -A2 -E -e '^\[dependencies.notify\]' "$registry/gpui-component-1.0.0/Cargo.toml" | tr '\n' ' ')"
+```
+
+`evidence/g7-kit-facts.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the lines of the kit, at the pinned versions, that G7's findings rest
+# on, each range with a heading that names its file and first line.
+#
+# Usage: g7-kit-facts.sh > g7-kit-facts.txt
+set -u
+registry=~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f
+scheduler=gpui_scheduler-0.3.0/src/test_scheduler.rs
+local_executor=gpui_scheduler-0.3.0/src/executor.rs
+executor=gpui-0.3.0/src/executor.rs
+context=gpui-0.3.0/src/app/test_context.rs
+entities=gpui-0.3.0/src/app/entity_map.rs
+
+show() {
+  # show <file> <first> <last>
+  sed -n "$2,$3p" "$registry/$1" | awk -v first="$2" '{ printf " %4d  %s\n", first + NR - 1, $0 }'
+}
+
+echo "--- the scheduler documents parking as the way to mix I/O into a deterministic test ($scheduler:591) ---"
+show "$scheduler" 591 597
+echo
+echo "--- allowing parking sets a flag that forbidding parking does not clear ($scheduler:213) ---"
+show "$scheduler" 213 221
+echo
+echo "--- a wake from another thread fails the test unless that flag is set ($scheduler:565) ---"
+show "$scheduler" 565 589
+echo
+echo "--- the failure is raised once the test body has returned ($scheduler:188) ---"
+show "$scheduler" 188 199
+echo
+echo "--- a task scheduled from any thread is queued and the test thread is unparked ($scheduler:608) ---"
+show "$scheduler" 608 609
+echo "   ..."
+show "$scheduler" 630 634
+echo
+echo "--- parking waits in slices, up to a hard deadline ($scheduler:490) ---"
+show "$scheduler" 490 512
+echo
+echo "--- while a session is blocked, its tasks are left out of each step ($scheduler:93) ---"
+show "$scheduler" 93 101
+echo "   ..."
+show "$scheduler" 155 157
+echo "   ..."
+show "$scheduler" 343 366
+echo
+echo "--- the foreground's block_on blocks its own session ($local_executor:123) ---"
+show "$local_executor" 123 135
+echo
+echo "--- block_test, the wait behind the kit's async test form, blocks no session ($executor:439) ---"
+show "$executor" 439 459
+echo
+echo "--- the test context holds Rc's, so a reference to it is not Send ($context:35) ---"
+show "$context" 35 48
+echo
+echo "--- an entity handle holds a thread-safe weak pointer and a function pointer type ($entities:347) ---"
+show "$entities" 347 353
+echo "   ..."
+show "$entities" 515 520
+echo
+app_context=gpui-0.3.0/src/app/context.rs
+test_macro=gpui-macros-0.3.0/src/test.rs
+tokio_runtime=tokio-1.54.2/src/runtime/runtime.rs
+
+echo "--- Context::spawn hands its function a weak handle to the entity ($app_context:220) ---"
+show "$app_context" 220 233
+
+echo "--- the test macro renames an async test and hands its future to block_test ($test_macro:102) ---"
+show "$test_macro" 102 104
+echo "   ..."
+show "$test_macro" 186 199
+echo
+echo "--- a plain test is called as it is ($test_macro:279) ---"
+show "$test_macro" 279 291
+echo
+echo "--- what dropping a runtime waits for ($tokio_runtime:31) ---"
+show "$tokio_runtime" 31 43
+```
+
+`evidence/g7-test-forms.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Count tests by the form the kit's test macro is given, in the four kit
+# crates at their pinned versions and in the scratch crate: an `async fn`,
+# whose future the macro hands to `block_test`, or a plain `fn`, which the
+# macro calls. A test is one `#[gpui_kit::test]` or `#[gpui::test]` line,
+# with or without arguments; its form is read from the first `fn` line
+# within the twelve lines after the attribute. A line with no such `fn` is
+# listed after the table as other.
+#
+# Usage: g7-test-forms.sh > g7-test-forms.txt
+set -u
+registry=~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f
+
+count() {
+  # count <label> <directories...>
+  label=$1
+  shift
+  grep -rn -F -e "#[gpui_kit::test" -e "#[gpui::test" --include="*.rs" "$@" 2>/dev/null \
+    | awk -F: -v label="$label" '
+      { lines[$1] = lines[$1] " " $2 }
+      END {
+        for (file in lines) {
+          n = split(lines[file], at, " ")
+          for (i = 1; i <= n; i++) {
+            cmd = "sed -n \"" (at[i] + 1) "," (at[i] + 12) "p\" \"" file "\""
+            form = "other"
+            while ((cmd | getline line) > 0) {
+              if (line ~ /^[ \t]*(pub(\(crate\))?[ \t]+)?async[ \t]+fn[ \t]/) { form = "async fn"; break }
+              if (line ~ /^[ \t]*(pub(\(crate\))?[ \t]+)?fn[ \t]/) { form = "plain fn"; break }
+            }
+            close(cmd)
+            total++
+            forms[form]++
+            if (form == "other") others = others "  " file ":" at[i] "\n"
+          }
+        }
+        printf "%-22s %5d %8d %8d %6d\n", label, total, forms["plain fn"], forms["async fn"], forms["other"]
+        printf "%s", others
+      }'
+}
+
+printf "%-22s %5s %8s %8s %6s\n" "crate" "tests" "plain fn" "async fn" "other"
+for crate in gpui-kit-1.0.0 gpui-0.3.0 gpui-base-1.0.0 gpui-component-1.0.0; do
+  count "$crate" "$registry/$crate/tests" "$registry/$crate/src" "$registry/$crate/examples"
+done
+here=$(cd "$(dirname "$0")/.." && pwd)
+count "the scratch crate" "$here/tests" "$here/src"
+```
+
+`evidence/g7-lock.py`:
+
+```python
+"""Count the packages of three lock files and list who depends on tokio and
+notify in each: the scratch lock as G6 left it, the scratch lock after G7,
+and the Itala workspace's lock.
+
+Usage: g7-lock.py <lock before> <lock after> <workspace lock> > g7-lock.txt
+"""
+import re
+import sys
+
+
+def load(path):
+    """Map each package name to its versions, each with the names of the
+    packages it depends on."""
+    text = open(path, encoding="utf-8").read()
+    blocks = re.findall(
+        r'^\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"(.*?)(?=^\[\[package\]\]|\Z)',
+        text,
+        re.M | re.S,
+    )
+    packages = {}
+    for name, version, body in blocks:
+        if "dependencies = [" in body:
+            listed = body.split("dependencies = [", 1)[1].split("]", 1)[0]
+            # A line is `"tokio",`, or `"tokio 1.29.0 (registry+...)",` once
+            # the lock holds two versions of the crate.
+            deps = [d.strip().strip('",').split(" ")[0] for d in listed.splitlines() if d.strip()]
+        else:
+            deps = []
+        packages.setdefault(name, {})[version] = deps
+    return packages
+
+
+def origins(path):
+    """Every package of a lock as (name, version, source). A package that is a
+    path dependency has no source line."""
+    text = open(path, encoding="utf-8").read()
+    blocks = re.findall(
+        r'^\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"(.*?)(?=^\[\[package\]\]|\Z)',
+        text,
+        re.M | re.S,
+    )
+    found = set()
+    for name, version, body in blocks:
+        source = re.search(r'^source = "(.+)"$', body, re.M)
+        found.add((name, version, source.group(1) if source else "path"))
+    return found
+
+
+total = 0
+for label, path in zip(("scratch lock before G7", "scratch lock after G7", "workspace lock"), sys.argv[1:4]):
+    packages = load(path)
+    count = sum(len(versions) for versions in packages.values())
+    total += count
+    print(f"{label}: {count} packages")
+    for crate in ("tokio", "notify"):
+        versions = ", ".join(sorted(packages.get(crate, {})))
+        users = sorted(
+            name
+            for name, versions_ in packages.items()
+            if any(crate in deps for deps in versions_.values())
+        )
+        print(f"  {crate}: {versions or 'absent'}; depended on by {len(users)} packages: {' '.join(users)}")
+
+# What came into the scratch lock with G7, and from where.
+before, after = origins(sys.argv[1]), origins(sys.argv[2])
+for label, difference in (("gained", after - before), ("lost", before - after)):
+    print(f"packages the scratch lock {label}:")
+    for name, version, source in sorted(difference):
+        print(f"  {name} {version}, from {source}")
+    if not difference:
+        print("  none")
+```
+
+`evidence/g7-test.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's tests with the G7 code in it: the runtime, the
+# bridge and the vault window, and the six tests that drive them.
+#
+# Usage: g7-test.sh > g7-test.log
+set -u
+cd "$(dirname "$0")/.."
+echo "date: $(date --iso-8601=seconds)"
+echo
+echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"'
+cargo +1.100.0 test --manifest-path Cargo.toml 2>&1
+echo "exit=$?"
+```
+
+`evidence/g7-stability.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run the G7 bridge tests thirty times, to show that a wait on another
+# thread does not make them flaky. No run's output is kept beyond its result
+# line.
+#
+# Usage: g7-stability.sh > g7-stability.log
+set -u
+cd "$(dirname "$0")/.."
+echo "date: $(date --iso-8601=seconds)"
+echo '$ for i in $(seq 1 30); do cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test backend; done'
+passed=0
+failed=0
+scratch=$(mktemp -d)
+for _ in $(seq 1 30); do
+  if cargo +1.100.0 test --manifest-path Cargo.toml --test backend > "$scratch/run.log" 2>&1; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+  fi
+  grep '^test result' "$scratch/run.log" >> "$scratch/results.txt"
+done
+sort "$scratch/results.txt" | uniq -c
+rm -r "$scratch"
+echo "runs: 30, passed: $passed, failed: $failed"
+```
+
+`evidence/g7-png.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Convert the captures of the G7 window to PNG and stack three into one
+# picture, each 520 by 140 with a six pixel border, the first run on top.
+# `convert -strip` leaves no timestamp in a file, so a conversion gives the
+# same bytes each time: the two conversions are compared with the PNGs that
+# are already there. The third run's PPM was removed after its conversion,
+# so its PNG is listed and not rebuilt.
+#
+# Usage: g7-png.sh <output directory> > g7-png.log
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+name=2026-12-17-g7-vault-window.png
+scratch=$(mktemp -d)
+
+for run in 1-before 2-open; do
+  convert -strip "$here/g7-run-$run.ppm" "$scratch/g7-run-$run.png"
+  if cmp -s "$scratch/g7-run-$run.png" "$here/g7-run-$run.png"; then
+    echo "same bytes: g7-run-$run.png"
+  else
+    echo "DIFFERENT: g7-run-$run.png"
+  fi
+done
+
+convert "$here/g7-run-1-before.png" "$here/g7-run-2-open.png" "$here/g7-run-3-open.png" \
+  -strip -bordercolor '#c8c8c8' -border 6 -append "$1/$name"
+rm -r "$scratch"
+
+identify -format '%f %wx%h\n' "$here/g7-run-1-before.png" "$here/g7-run-2-open.png" \
+  "$here/g7-run-3-open.png" "$1/$name"
+sha256sum "$here/g7-run-1-before.png" "$here/g7-run-2-open.png" \
+  "$here/g7-run-3-open.png" "$1/$name" | sed "s|$here/||; s|$1/||"
+```
+
+`evidence/g7-run.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Start the scratch app on the desktop session with a vault as its argument,
+# capture the G7 window from the compositor, and stop the app again.
+#
+# Usage: g7-run.sh start <binary> <run-name> <vault directory> [seconds] [open]
+#        g7-run.sh shot <run-name> <label>
+#        g7-run.sh stop <run-name>
+#
+# The app gets the desktop session's environment, built as g3-run.sh builds
+# it: the shell that runs this script is the agent harness's, which exports a
+# different one. The app is killed after the given seconds (240 by default)
+# whether or not stop is called. The sixth argument, the word `open`, is
+# passed on to the app: its vault window then opens the vault as soon as it
+# is up, where a run cannot click.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+title="Itala spike: G7 vault"
+
+session_env() {
+  systemctl --user show-environment 2>/dev/null | grep -E "^$1=" | head -n 1 | cut -d= -f2-
+}
+from_session() {
+  value=$(session_env "$1")
+  printf '%s' "${value:-${2:-}}"
+}
+
+shot() {
+  timeout 25s "$here/../tools/wayland-shot/target/debug/wayland-shot" "$title" "$here/$1-$2.ppm" 2>&1 | grep -v "^  shm format\|^  dma"
+  echo "wayland-shot exit: ${PIPESTATUS[0]}"
+}
+
+case "${1:-}" in
+  start)
+    binary=$2
+    name=$3
+    vault=$4
+    seconds=${5:-240}
+    extra=()
+    if [ "${6:-}" = open ]; then
+      extra=(open)
+    fi
+    run_env=(
+      "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "SHELL=${SHELL:-}"
+      "PATH=$(from_session PATH /usr/local/bin:/usr/bin:/bin)"
+      "LANG=$(from_session LANG C.UTF-8)" "TERM=dumb"
+      "XDG_RUNTIME_DIR=$(from_session XDG_RUNTIME_DIR /run/user/$(id -u))"
+      "WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+      "DISPLAY=$(from_session DISPLAY)"
+      "XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE)"
+      "XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP)"
+      "DBUS_SESSION_BUS_ADDRESS=$(from_session DBUS_SESSION_BUS_ADDRESS)"
+      "XDG_DATA_DIRS=$(from_session XDG_DATA_DIRS /usr/local/share:/usr/share)"
+    )
+    {
+      echo "date: $(date --iso-8601=seconds)"
+      echo "host session, from the harness shell: XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-} XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-} DISPLAY=${DISPLAY:-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+      echo "binary: $binary"
+      echo "vault: $vault"
+      echo "arguments after the binary: $vault ${extra[*]:-}"
+      ls -R "$vault"
+      echo "environment given to the app:"
+      printf '  %s\n' "${run_env[@]}"
+    } > "$here/$name-env.txt"
+    env -i "${run_env[@]}" \
+      timeout -s KILL "$seconds" "$binary" "$vault" ${extra[@]+"${extra[@]}"} > "$here/$name-stdout.log" 2> "$here/$name-stderr.log" &
+    echo $! > "$here/$name-pid.txt"
+    sleep 6
+    echo "app: pid $(cat "$here/$name-pid.txt"), up for at most $seconds seconds"
+    shot "$name" before
+    ;;
+  shot)
+    shot "$2" "$3"
+    ;;
+  stop)
+    pid=$(cat "$here/$2-pid.txt")
+    kill "$pid" 2>/dev/null
+    sleep 1
+    echo "stopped: pid $pid"
+    ;;
+  *)
+    echo "usage: g7-run.sh start <binary> <run-name> <vault directory> [seconds] [open] | shot <run-name> <label> | stop <run-name>" >&2
+    exit 2
+    ;;
+esac
+```
+
+`tools/make-vault/Cargo.toml`:
+
+```toml
+[package]
+name = "make-vault"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Linked by path, as the scratch app links them; tokio at the version the
+# scratch crate's lock already resolved, so this builds offline.
+itala-kernel = { path = "../../../itala/crates/itala-kernel" }
+itala-vault = { path = "../../../itala/crates/itala-vault" }
+itala-vfs-fs = { path = "../../../itala/crates/itala-vfs-fs" }
+tokio = { version = "=1.54.2", features = ["rt"] }
+
+# Own workspace root: the tool is evidence plumbing, not part of the spike crate.
+[workspace]
+```
+
+`tools/make-vault/src/main.rs`:
+
+```rust
+//! Makes an Itala vault in the directory named, with one note per title
+//! after it: the fixture of the G7 tests, as a command.
+//!
+//! Usage: make-vault <directory> <note title>...
+
+use itala_kernel::vfs::into_dyn;
+use itala_vault::Vault;
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let Some(root) = args.next() else {
+        eprintln!("usage: make-vault <directory> <note title>...");
+        std::process::exit(2);
+    };
+    let titles: Vec<String> = args
+        .map(|title| title.to_string_lossy().into_owned())
+        .collect();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let vfs = itala_vfs_fs::LocalFsVfs::new(&root).expect("the directory is there");
+        let vault = Vault::init(into_dyn(vfs))
+            .await
+            .expect("the vault initializes");
+        for title in &titles {
+            vault
+                .create_note(title, "The body of the note.")
+                .await
+                .expect("the note is written");
+        }
+        let listed = vault.list_notes().await.expect("the notes are listed");
+        println!("{} notes in {}", listed.len(), root.to_string_lossy());
+        for note in listed {
+            println!("  {}", note.path.as_str());
+        }
+    });
+}
+```
+
 ## G10 Accessibility tree
 
 **Question:** what do the kit `Editor`, the kit `Tree` and a status bar
@@ -9361,11 +12316,23 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
 - **Lints that need more code than the sample has.** No function of
   the sample is over 39 lines, so `too_many_lines` did not fire,
   and nothing was tried that would make it.
-- **Kit code outside the sample.** G6 lists what 2042 lines drew.
-  G7 to G9 add code and are linted at their gates; a real shell
-  uses more of the kit than the spike does.
+- **Kit code outside the sample.** G6 lists what 2042 lines drew and G7
+  what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)). G8 and
+  G9 add code and are linted at their gates; a real shell uses more of
+  the kit than the spike does.
 - **Another clippy.** Only clippy 0.1.100 judged the scratch crate.
   The workspace's pin, 1.93.0, cannot compile the kit.
+- **A click in the G7 window.** A command-line argument stood in for
+  the button ([G7.9](#g79-in-a-real-window)).
+- **The bridge at its edges.** Dropping a `Backend` with a file call
+  in flight, quitting the app with a call in flight, stopping a call,
+  a multi-thread runtime, and a stream or a watcher across the
+  bridge were not tried
+  ([G7.10](#g710-what-this-means-for-the-adoption-decision)).
+- **What the bridge costs.** Its thread, tokio's blocking pool and
+  the time a call takes were not measured.
+- **G7 on macOS and Windows.** The three runs were on the Wayland
+  session of this host.
 
 ## Sources
 
@@ -9437,3 +12404,22 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   `missing_const_for_fn`.
 - The scratch crate's clippy logs and test log for G6, and the outputs
   of the scripts under `$SPIKE/evidence/` that G6 names.
+- gpui_scheduler 0.3.0 from the cargo registry, for G7:
+  `src/test_scheduler.rs` and `src/executor.rs`.
+- gpui 0.3.0 from the cargo registry, for G7: `src/executor.rs`,
+  `src/app/test_context.rs`, `src/app/entity_map.rs`,
+  `src/app/context.rs`, and the lint table of its `Cargo.toml`.
+- gpui-macros 0.3.0 from the cargo registry, for G7: `src/test.rs`.
+- The `tests`, `src` and `examples` of gpui 0.3.0, gpui-kit 1.0.0,
+  gpui-base 1.0.0 and gpui-component 1.0.0, counted for G7 by
+  `evidence/g7-test-forms.sh`; and the `Cargo.toml` of
+  gpui-component 1.0.0, for its requirement on `notify`.
+- tokio 1.54.2 from the cargo registry, for G7:
+  `src/runtime/runtime.rs` and `src/runtime/task/core.rs`.
+- The engine crates of the workspace, for G7, read and linked by
+  path: `itala-kernel` (`src/error.rs`, `src/vfs.rs`), `itala-vault`
+  (`src/vault.rs`, `src/notes.rs`), `itala-vfs-fs` (`src/lib.rs`,
+  `src/adapter.rs`), and the `Cargo.toml` of the last two and of
+  the workspace.
+- The scratch crate's logs for G7, and the outputs of the scripts
+  under `$SPIKE/evidence/` that G7 names; `tools/make-vault`.
