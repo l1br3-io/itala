@@ -25,7 +25,7 @@
 |---|---|---|---|
 | G1 | Toolchain | Red as specified. Kit minimum measured: 1.100.0 | [G1](#g1-toolchain) |
 | G2 | Dependency policy | Red on a short list: 2 license ids and 5 unmaintained advisories; `bans` and `sources` pass. Exceptions proposed for D-8, none applied | [G2](#g2-dependency-policy) |
-| G3 | Linux run | Not run yet | |
+| G3 | Linux run | Green on this machine's Wayland session: window captured through the compositor, rendered with Mesa's Intel Vulkan driver over `i915`. The kit's dock example differs from the published crate in three places | [G3](#g3-linux-run) |
 | G4 | Editor contract | Not run yet | |
 | G5 | Headless tests | Not run yet | |
 | G6 | Lint posture | Not run yet | |
@@ -43,6 +43,7 @@
 | OS | Pop!_OS 24.04 LTS, kernel `7.2.15-76070215-generic`, x86_64 |
 | Session | Wayland (`XDG_SESSION_TYPE=wayland`, `WAYLAND_DISPLAY=wayland-1`), with XWayland on `DISPLAY=:1` |
 | GPU | Intel Raptor Lake-S UHD Graphics and NVIDIA AD106M [GeForce RTX 4070 Max-Q / Mobile] |
+| Graphics drivers | Kernel `i915` for the Intel GPU and `nvidia` 595.104.02 (open kernel module) for the NVIDIA GPU. User space: Mesa 26.1.6 (`mesa-vulkan-drivers`, `libgl1-mesa-dri`, `libgbm1`), libwayland-client 1.26.0, libvulkan 1.3.280. Compositor `cosmic-comp` |
 | Vulkan ICDs installed | `intel_icd.json`, `nvidia_icd.json`, `nouveau_icd.json`, `radeon_icd.json`, `lvp_icd.json` and others in `/usr/share/vulkan/icd.d/` |
 | CPU and RAM | 32 logical CPUs, 62 GB |
 | Compilers | gcc and g++ 13.3.0, clang 18.1.3, cmake 3.28.3 |
@@ -75,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 and G2, `git status --short` was diffed against
+After every command in G1 to G3, `git status --short` was diffed against
 this snapshot and the diff was empty.
 
 ## G1 Toolchain
@@ -827,6 +828,1474 @@ With the copy, the kit-only tree passes all four checks, and the union
 keeps exactly the 5 errors of the workspace lock. The duplicate warnings
 stay at 43 and 57.
 
+## G3 Linux run
+
+**Question:** does a window with a Dock, a Tree and an Editor open on the
+dev session?
+
+**Pass means:** such a window is observed on screen, the session type and
+the graphics driver are recorded, and the scratch app builds from a clean
+target directory on the toolchain G1 settled on, 1.100.0.
+
+**Result: green on this machine's Wayland session.** The scratch app opens
+a window that the compositor lists under the title "Itala spike: G3
+workbench". A capture of that window, taken from the compositor, shows the
+kit's title bar, a left dock tab "Notes" with the kit Tree, a center tab
+"Editor" with the kit Editor, and the kit StatusBar. The app is a Wayland
+client and renders with Mesa's Intel Vulkan driver over the `i915` kernel
+driver. The clean build on 1.100.0 exits 0 with no warning. The run also
+showed that the kit contacts the session bus and the accessibility status
+service at startup, and that its own dock example differs from the
+published crate in three places
+([G3.5](#g35-what-the-run-showed-beyond-the-gate)).
+
+### G3.1 What was built
+
+SP-3 grew the G1 scratch app from one label into the slice's shape, in a
+new `$SPIKE/src/workbench.rs`:
+
+- a `DockArea` with the id `"workspace"` and schema version 1;
+- a left dock, 260 px wide, holding one tab group with a Tree panel;
+- a center tab group holding an Editor panel;
+- the kit `TitleBar` on top and the kit `StatusBar` at the bottom, with a
+  button that toggles the left dock.
+
+The structure follows the kit's published dock example,
+`examples/dock/src/main.rs` at tag v1.0.0 of
+<https://github.com/longbridge/gpui-kit>, and the panel pattern of the
+kit's own integration test `tests/integration/dock.rs` (gpui-kit 1.0.0).
+The example builds its panels through `gpui-component-story`, which is not
+published, so the two panels implement the kit's `Panel` traits directly,
+as the integration test does. Three parts of the example are left out on
+purpose: layout persistence, the right and bottom docks, and its extra
+actions.
+
+The scratch manifest gained one dependency, `log = "=0.4.35"`, which was
+already in the kit's lock. `Cargo.lock` still resolves 804 packages. The
+G1.5 listing predates the `license` line of SP-2 and this one; the current
+manifest and both sources are in
+[G3.7](#g37-scratch-sources-for-g3).
+
+`main.rs` gained a `log` logger that prints records of level Info and
+above to stderr. GPUI's platform and renderer layers report through `log`,
+and nothing else in the scratch app installs a logger. The lines quoted in
+G3.3 come from it.
+
+The build, from an empty target directory, on 1.100.0:
+
+```text
+$ cd $SPIKE && cargo +1.100.0 build -j 16 --target-dir $SPIKE/target/g3-clean-1.100.0
+... (compilation progress, log lines 1 to 516) ...
+   Compiling gpui_platform v0.3.0
+   Compiling gpui-kit v1.0.0
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 56.23s
+
+real	0m56.268s
+user	8m58.802s
+sys	1m1.186s
+exit=0
+```
+
+### G3.2 How it was run
+
+The chunk's manual step, `cargo run`, was replaced by running the binary
+from that build under a script, so that the environment and a trace of the
+process are on record.
+
+The shell that ran the script belongs to the agent harness, and it differs
+from a desktop launch: it exports `LD_LIBRARY_PATH` into the harness's own
+mount, an `XDG_DATA_DIRS` that starts there, `EGL_PLATFORM=wayland`, and a
+`PATH` that lists the harness's directories. A first run in that
+environment, whose log was discarded, showed the Vulkan loader probing
+driver libraries inside the harness mount. Every run quoted below goes
+through `$SPIKE/evidence/g3-run.sh`. The script reads each variable from
+the desktop session's environment, the one `systemctl --user
+show-environment` hands to launched apps, starts the app with `env -i`
+under `strace` for 40 seconds, and captures the window meanwhile. It
+prints every variable it passes:
+
+```text
+$ cd $SPIKE && ./evidence/g3-run.sh $SPIKE/target/g3-clean-1.100.0/debug/itala-gpui-spike g3-run 40 capture
+date: 2026-12-16T20:17:13+08:00
+host session, from the harness shell: XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=COSMIC DISPLAY=:1 WAYLAND_DISPLAY=wayland-1
+binary: ~/src/oss/l1br3/itala-gpui-spike/target/g3-clean-1.100.0/debug/itala-gpui-spike
+environment given to the app:
+  HOME=~
+  USER=jpt
+  LOGNAME=jpt
+  SHELL=/bin/bash
+  PATH=~/.local/bin:~/.cargo/bin:~/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:~/.local/share/JetBrains/Toolbox/scripts:~/.local/share/JetBrains/Toolbox/scripts
+  LANG=en_US.UTF-8
+  TERM=dumb
+  XDG_RUNTIME_DIR=/run/user/1000
+  WAYLAND_DISPLAY=wayland-1
+  DISPLAY=:1
+  XDG_SESSION_TYPE=wayland
+  XDG_CURRENT_DESKTOP=COSMIC
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+  XDG_DATA_DIRS=~/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:/var/lib/snapd/desktop
+```
+
+### G3.3 Session and graphics driver
+
+Host facts, read by the commands named in the file:
+
+```text
+$ cat $SPIKE/evidence/g3-host-facts.txt
+## $ uname -r
+7.2.15-76070215-generic
+## $ lspci -nnk (display controllers)
+00:02.0 VGA compatible controller [0300]: Intel Corporation Raptor Lake-S UHD Graphics [8086:a788] (rev 04)
+	DeviceName: VGA compatible controller
+	Subsystem: CLEVO/KAPOK Computer Raptor Lake-S UHD Graphics [1558:66a6]
+	Kernel driver in use: i915
+	Kernel modules: i915, xe
+--
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106M [GeForce RTX 4070 Max-Q / Mobile] [10de:2860] (rev a1)
+	Subsystem: CLEVO/KAPOK Computer AD106M [GeForce RTX 4070 Max-Q / Mobile] [1558:66a6]
+	Kernel driver in use: nvidia
+	Kernel modules: nvidiafb, nouveau, nova_core, nvidia_drm, nvidia
+## $ head -2 /proc/driver/nvidia/version
+NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.104.02  Release Build  (dvs-builder@U22-I3-H06-02-6)  Thu Sep 17 17:31:15 UTC 2026
+GCC version:  gcc version 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1)
+## $ dpkg-query -W (display stack packages)
+cosmic-comp 0.1~1796301118~24.04~2127b8b
+libgbm1:amd64 26.1.6-1pop0~1787580452~24.04~a5619ea
+libgbm1:i386 26.1.6-1pop0~1787580452~24.04~a5619ea
+libgl1-mesa-dri:amd64 26.1.6-1pop0~1787580452~24.04~a5619ea
+libvulkan1:amd64 1.3.280.0-1pop1~1722439676~24.04~a41a7d6
+libwayland-bin 1.26.0-1pop1~1793805592~24.04~1e06939
+libwayland-client0:amd64 1.26.0-1pop1~1793805592~24.04~1e06939
+libwayland-client0:i386 1.26.0-1pop1~1793805592~24.04~1e06939
+mesa-vulkan-drivers:amd64 26.1.6-1pop0~1787580452~24.04~a5619ea
+nvidia-driver-595-open 595.104.02-1pop1~1794602632~24.04~a67073e
+nvidia-utils-595 595.104.02-1pop1~1794602632~24.04~a67073e
+xwayland 2:24.1.13-1pop1~1786712690~24.04~40c27b9
+## $ loginctl show-session 3
+Id=3
+Remote=no
+Desktop=COSMIC
+Type=wayland
+Class=user
+State=active
+## $ xdpyinfo (XWayland screen)
+  dimensions:    1920x1200 pixels (508x317 millimeters)
+```
+
+The app's own log names the graphics path. Left out of `g3-run-stderr.log`
+below: 25 lines of `zbus` handshake output, one repeated `zbus::proxy`
+line, and 5 lines `[INFO] [tracing::span] read_command;` that appear only
+beside them (log lines 1 to 4, 6 to 13, 15 to 19, 22, 34 to 39 and 41 to
+47). The level in brackets is the record's own.
+
+```text
+$ cat $SPIKE/evidence/g3-run-stderr.log    # excerpts
+[INFO] [gpui_platform_linux::linux::platform] Compositor GPU hint: vendor=0x8086, device=0xa788 (from dev 226:128)
+...
+[WARN] [gpui::text_system] failed to load font Font { family: "gpui-kit-font-that-is-not-installed", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+...
+[INFO] [gpui_platform_linux::linux::platform] activate is not implemented on Linux, ignoring the call
+[INFO] [itala_gpui_spike::workbench] window size asked for: Size { 1600px × 1200px }
+...
+[INFO] [zbus::proxy] {}; task_name="org.freedesktop.portal.Settings proxy caching"
+[WARN] [gpui::text_system] failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+[INFO] [gpui_component::theme::system_font] UI font ".SystemUIFont" resolves to "Ubuntu", naming it on the theme.
+[INFO] [gpui_renderer_wgpu::wgpu_context] Found 4 GPU adapter(s):
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0xa788, backend=Vulkan, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - NVIDIA GeForce RTX 4070 Laptop GPU (vendor=0x10de, device=0x2860, backend=Vulkan, type=DiscreteGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Mesa Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0x0000, backend=Gl, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - llvmpipe (LLVM 20.1.2, 256 bits) (vendor=0x10005, device=0x0000, backend=Vulkan, type=Cpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Testing adapter: Intel(R) Graphics (RPL-S) (Vulkan)...
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU (passed configuration test): Intel(R) Graphics (RPL-S) (Vulkan)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU adapter: "Intel(R) Graphics (RPL-S)" (Vulkan)
+...
+[INFO] [zbus::proxy] {}; task_name="org.a11y.Status proxy caching"
+```
+
+What the log and the trace establish:
+
+- **Session.** `loginctl` reports `Type=wayland` and `Desktop=COSMIC` for
+  the active local session, which matches `XDG_SESSION_TYPE=wayland` in the
+  environment above.
+- **Windowing backend.** The trace shows four connections to
+  `/run/user/1000/wayland-1` and one to the X11 socket. `xwininfo` lists no
+  X11 client named itala on the XWayland display, and the compositor's
+  foreign toplevel list holds exactly one toplevel with the app's title
+  (G3.4). The window is a Wayland toplevel. `libX11` and `libxcb` are
+  mapped all the same: the kit's `x11` feature loads the X11 client
+  library into a process that draws no X11 window, and which code makes
+  the one X11 connection was not traced.
+- **Graphics driver.** The platform layer asks the compositor which GPU it
+  renders on and logs `vendor=0x8086, device=0xa788`, the Intel GPU, from
+  device 226:128, which is `/dev/dri/renderD128`. The renderer then sorts
+  the four adapters it finds so that this GPU comes first
+  (`sort_adapters` in `gpui_renderer_wgpu-0.3.0/src/wgpu_context.rs`),
+  tests the first one by configuring the surface, and selects it: Intel(R)
+  Graphics (RPL-S) on Vulkan. That is Mesa's `libvulkan_intel.so`, the
+  driver `intel_icd.json` names, from mesa-vulkan-drivers 26.1.6, over the
+  `i915` kernel driver. The NVIDIA adapter, driver 595.104.02, is
+  enumerated second and not used. The same sort honours the
+  `GPUI_DEVICE_ID` environment variable ahead of the compositor hint; it
+  was not exercised.
+- **Device nodes.** Both render nodes and the NVIDIA device nodes are
+  opened during startup, which is consistent with the enumeration of
+  adapters and was not traced further.
+
+The trace holds only `connect` and `openat` calls, so this is all it can
+say:
+
+```text
+$ bash $SPIKE/evidence/g3-strace-summary.sh $SPIKE/evidence g3-run
+$ grep -oE 'sun_path=@?"[^"]+"' g3-run-strace.log | sort | uniq -c
+      1 sun_path="/run/dbus/system_bus_socket"
+      3 sun_path="/run/user/1000/bus"
+      4 sun_path="/run/user/1000/wayland-1"
+      1 sun_path=@"/tmp/.X11-unix/X1"
+      2 sun_path="/var/run/dbus/system_bus_socket"
+
+$ grep -oE '"/dev/(dri|nvidia)[^"]*"' g3-run-strace.log | sort | uniq -c
+     31 "/dev/dri"
+      7 "/dev/dri/renderD128"
+      6 "/dev/dri/renderD129"
+      8 "/dev/nvidia0"
+      6 "/dev/nvidiactl"
+      1 "/dev/nvidia-modeset"
+
+$ grep -oE '"/usr/share/vulkan/icd\.d/[^"]+"' g3-run-strace.log | sort | uniq -c
+      4 "/usr/share/vulkan/icd.d/asahi_icd.json"
+      4 "/usr/share/vulkan/icd.d/freedreno_icd.json"
+      4 "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
+      4 "/usr/share/vulkan/icd.d/intel_hasvk_icd.json"
+      4 "/usr/share/vulkan/icd.d/intel_icd.json"
+      4 "/usr/share/vulkan/icd.d/lvp_icd.json"
+      4 "/usr/share/vulkan/icd.d/nouveau_icd.json"
+      4 "/usr/share/vulkan/icd.d/nvidia_icd.json"
+      4 "/usr/share/vulkan/icd.d/radeon_icd.json"
+      4 "/usr/share/vulkan/icd.d/virtio_icd.json"
+
+$ grep -oE '"[^"]*libvulkan_[a-z0-9_]+\.so"' g3-run-strace.log | sort | uniq -c
+      1 "/lib/x86_64-linux-gnu/libvulkan_asahi.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_freedreno.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_gfxstream.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_intel_hasvk.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_intel.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_lvp.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_nouveau.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_radeon.so"
+      1 "/lib/x86_64-linux-gnu/libvulkan_virtio.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_asahi.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_gfxstream.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_intel_hasvk.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so"
+      2 "/usr/lib/x86_64-linux-gnu/libvulkan_virtio.so"
+
+$ grep -c '/tmp/\.mount_' g3-run-strace.log    # paths inside the agent harness's mount
+0
+
+$ wc -l g3-run-strace.log
+3717 g3-run-strace.log
+```
+
+Libraries mapped in the running process, read from `/proc/<pid>/maps` by
+the run script 7 seconds after the launch (`g3-run-driver.log`, lines 21
+to 38):
+
+```text
+      5 libdrm.so.2.134.0
+      5 libgallium-26.1.6-1pop0~1787580452~24.04~a5619ea.so
+      5 libgbm.so.1.0.0
+      7 libGLX_nvidia.so.595.104.02
+      8 libnvidia-glcore.so.595.104.02
+      5 libvulkan_asahi.so
+      5 libvulkan_freedreno.so
+      5 libvulkan_gfxstream.so
+      5 libvulkan_intel.so
+      5 libvulkan_lvp.so
+      5 libvulkan_nouveau.so
+      5 libvulkan_radeon.so
+      5 libvulkan.so.1.3.280
+      5 libvulkan_virtio.so
+      5 libwayland-client.so.0.26.0
+      5 libwayland-server.so.0.26.0
+      5 libX11.so.6.4.0
+      5 libxcb.so.1.1.0
+```
+
+The compositor's registry, read with `$SPIKE/evidence/g3-wayland-globals.py`,
+a read-only client that binds nothing. The list is input for later gates:
+it has `zwp_text_input_manager_v3`, which an application uses for text
+input and G9 depends on, `zwp_input_method_manager_v2` for input methods,
+`xdg_wm_dialog_v1`, and the capture protocols used in G3.4. It has no
+`wlr-screencopy`. G3 binds none of these.
+
+```text
+$ cd $SPIKE && python3 -I evidence/g3-wayland-globals.py
+54 cosmic_a11y_manager_v1 version 2
+3 cosmic_corner_radius_manager_v1 version 2
+55 cosmic_session_lock_layer_manager_v1 version 1
+38 ext_background_effect_manager_v1 version 1
+41 ext_data_control_manager_v1 version 1
+16 ext_foreign_toplevel_image_capture_source_manager_v1 version 1
+50 ext_foreign_toplevel_list_v1 version 1
+39 ext_idle_notifier_v1 version 2
+17 ext_image_copy_capture_manager_v1 version 1
+15 ext_output_image_capture_source_manager_v1 version 1
+23 ext_session_lock_manager_v1 version 1
+52 ext_workspace_manager_v1 version 1
+21 org_kde_kwin_server_decoration_manager version 1
+1 wl_compositor version 5
+4 wl_data_device_manager version 3
+60 wl_drm version 2
+36 wl_fixes version 1
+62 wl_output version 4
+63 wl_seat version 9
+18 wl_shm version 2
+2 wl_subcompositor version 1
+34 wp_alpha_modifier_v1 version 1
+19 wp_cursor_shape_manager_v1 version 2
+57 wp_drm_lease_device_v1 version 1
+58 wp_drm_lease_device_v1 version 1
+5 wp_fractional_scale_manager_v1 version 1
+61 wp_linux_drm_syncobj_manager_v1 version 1
+27 wp_pointer_warp_v1 version 1
+12 wp_presentation version 2
+30 wp_security_context_manager_v1 version 1
+35 wp_single_pixel_buffer_manager_v1 version 1
+20 wp_viewporter version 1
+46 xdg_activation_v1 version 1
+44 xdg_wm_base version 7
+45 xdg_wm_dialog_v1 version 1
+37 zcosmic_keyboard_layout_manager_v1 version 1
+9 zcosmic_output_manager_v1 version 3
+11 zcosmic_overlap_notify_v1 version 1
+49 zcosmic_toplevel_info_v1 version 3
+51 zcosmic_toplevel_manager_v1 version 4
+14 zcosmic_workspace_image_capture_source_manager_v1 version 1
+53 zcosmic_workspace_manager_v2 version 2
+42 zwlr_data_control_manager_v1 version 2
+43 zwlr_layer_shell_v1 version 5
+8 zwlr_output_manager_v1 version 4
+10 zwlr_output_power_manager_v1 version 1
+40 zwp_idle_inhibit_manager_v1 version 1
+31 zwp_input_method_manager_v2 version 1
+6 zwp_keyboard_shortcuts_inhibit_manager_v1 version 1
+59 zwp_linux_dmabuf_v1 version 6
+26 zwp_pointer_constraints_v1 version 1
+28 zwp_pointer_gestures_v1 version 3
+13 zwp_primary_selection_device_manager_v1 version 1
+56 zwp_relative_pointer_manager_v1 version 1
+29 zwp_tablet_manager_v2 version 1
+32 zwp_text_input_manager_v3 version 1
+33 zwp_virtual_keyboard_manager_v1 version 1
+22 zxdg_decoration_manager_v1 version 2
+47 zxdg_exporter_v2 version 1
+48 zxdg_importer_v2 version 1
+7 zxdg_output_manager_v1 version 3
+```
+
+### G3.4 What the compositor shows for the window
+
+No tool for capturing a Wayland window is installed here (`grim` is
+absent). The compositor advertises `ext-image-copy-capture-v1` with
+foreign-toplevel sources (registry names 16, 17 and 50 above), so a small
+client was written for the spike: `$SPIKE/tools/wayland-shot`, on
+`wayland-client 0.31.15` and `wayland-protocols 0.32.13`, the versions
+already in the scratch lock. It finds the toplevel by app id or title,
+asks the compositor for one frame into a shared-memory buffer, and writes
+it as a PPM. It prints how many toplevels exist and how many match, never
+another window's title, and records only the one window named on its
+command line.
+
+The run script calls it 7 seconds after the launch, then `xwininfo` on the
+XWayland display (`g3-run-driver.log`, lines 39 to 99):
+
+```text
+--- Wayland capture of the toplevel ---
+toplevels listed: 10, matching "Itala spike: G3 workbench": 1
+constraints: size 1600x1168, 4 shm formats, 48 dmabuf formats
+  shm format Abgr8888
+  shm format Xbgr8888
+  shm format Abgr2101010
+  shm format Xbgr2101010
+... (the 48 dma-buf formats, each with its modifiers, log lines 46 to 93) ...
+wrote ~/src/oss/l1br3/itala-gpui-spike/evidence/g3-run-wayland-shot.ppm: 1600x1168, Abgr8888
+wayland-shot exit: 0
+--- X11 clients named itala (XWayland view) ---
+none
+./evidence/g3-run.sh: line 77: 277518 Killed                  env -i "${run_env[@]}" strace -f -e trace=connect,openat -o "$here/$name-strace.log" timeout -s KILL "$seconds" "$binary" > "$here/$name-stdout.log" 2> "$here/$name-stderr.log"
+strace exit: 137
+```
+
+The PPM was converted with `convert -strip` and viewed. The picture is
+committed beside this note as
+`assets/2026-12-16-g3-workbench-window.png` (sha256
+`b50821fe778945fcf46c49281f4b1cb0cac9676e191b2a89ede27d9bf46efa44`),
+1600x1168 pixels:
+
+![The G3 workbench window, captured from the compositor](assets/2026-12-16-g3-workbench-window.png)
+
+It shows:
+
+- the kit `TitleBar` reading "Itala spike: G3 workbench", with the
+  minimize, maximize and close buttons at its right end;
+- below it, the left dock: the tab "Notes" with a menu button, and the
+  Tree with **Inbox** (Reading list.md, Ideas.md), **Projects** (Itala.md,
+  Garden.md) and **Journal**, the items defined in `workbench.rs`;
+- the center tab group: the tab "Editor" with a menu button, and the
+  Editor with line numbers 1 to 8 and the fixture note, line 1 reading
+  `# G3 workbench`;
+- at the bottom the `StatusBar`, with the dock toggle button at its left
+  end.
+
+All 1,868,800 pixels of the capture have equal red, green and blue values
+(244 distinct gray levels), so the picture would look the same with the
+byte order of the capture reversed. The order was taken from the protocol
+text: `abgr8888` is "[31:0] A:B:G:R 8:8:8:8 little endian"
+(`wayland.xml` of `wayland-client 0.31.15`), so the bytes are R, G, B, A.
+
+This is the compositor's copy of the toplevel. It shows what the window
+held, not what the monitor showed: whether the window was on top, focused
+or torn was not measured.
+
+The layout the kit would persist, printed by the scratch app
+(`g3-run-stdout.log`):
+
+```text
+DockAreaState {
+    version: Some(
+        1,
+    ),
+    center: PanelState {
+        panel_name: "StackPanel",
+        children: [
+            PanelState {
+                panel_name: "TabPanel",
+                children: [
+                    PanelState {
+                        panel_name: "Editor",
+                        children: [],
+                        info: Panel(
+                            Null,
+                        ),
+                    },
+                ],
+                info: Tabs {
+                    active_index: 0,
+                },
+            },
+        ],
+        info: Stack {
+            sizes: [
+                100px,
+            ],
+            axis: 0,
+        },
+    },
+    left_dock: Some(
+        DockState {
+            panel: PanelState {
+                panel_name: "TabPanel",
+                children: [
+                    PanelState {
+                        panel_name: "Notes",
+                        children: [],
+                        info: Panel(
+                            Null,
+                        ),
+                    },
+                ],
+                info: Tabs {
+                    active_index: 0,
+                },
+            },
+            placement: Left,
+            size: 260px,
+            open: true,
+        },
+    ),
+    right_dock: None,
+    bottom_dock: None,
+}
+```
+
+For the gate: `left_dock` holds a tab group with the panel `Notes` (the
+Tree), `open: true` and 260 px wide; `center` holds a tab group with the
+panel `Editor`; `version` is `Some(1)`.
+
+### G3.5 What the run showed beyond the gate
+
+1. **The example's window sizing does nothing on Wayland.** The example
+   clamps the window to 85% of `cx.primary_display()`. On the Wayland
+   backend `primary_display` is `None`
+   (`gpui_platform_linux-0.3.0/src/linux/wayland/client.rs`); the X11
+   backend builds the display from its screen. The log shows the result:
+   `window size asked for: Size { 1600px × 1200px }` on a 1920x1200
+   display. The compositor delivered a 1600x1168 buffer; the 32 px are not
+   accounted for (a panel reserving the top of the screen would fit, but
+   that is a guess). A shell that sizes its window against the display has
+   to use `cx.displays()`, which lists the outputs on Wayland.
+2. **One line of the example does not compile against the published
+   crate.** The example reads `display.bounds.size`; in gpui-kit 1.0.0
+   from crates.io `bounds` is a method of the `PlatformDisplay` trait, so
+   the call has to be `display.bounds().size`. With point 1 and the
+   example's unpublished `gpui-component-story` dependency, this example
+   matches the kit's repository and differs from the release on crates.io
+   in three places. For a fact about the kit, the crate source is the
+   reference.
+3. **Startup dependencies on the session.** The app connects to the
+   session bus and to the system bus, and caches D-Bus proxies named
+   `org.freedesktop.portal.Settings` and `org.a11y.Status`. By their
+   names, one is the desktop portal's settings and the other the
+   accessibility status service. What the kit does without a session bus
+   was not tested; G10 measures the accessibility side.
+4. **Linux gaps in the platform layer.** `cx.activate(true)` logs "activate
+   is not implemented on Linux, ignoring the call".
+5. **Fonts.** The kit probes a family named
+   "gpui-kit-font-that-is-not-installed" at startup and logs the failure
+   at Warn. Its UI font, `.SystemUIFont`, is not installed either, which
+   is also logged at Warn; the kit resolves it to "Ubuntu" on this
+   machine and says so on the theme.
+6. **Two logging facades, and noisy Info output.** The platform and
+   renderer layers report through `log`, and so does `zbus` for the kit's
+   D-Bus connections: 25 lines of handshake detail and 3 proxy lines in
+   this run, all at Info. An app that installs a `log` logger at Info
+   sees them unless it filters by target. The kit's component layers
+   report mostly through `tracing`, so seeing everything takes both a
+   logger and a subscriber.
+7. **Window chrome.** As in the example, the window is opened with
+   `WindowBackgroundAppearance::Transparent` and
+   `WindowDecorations::Client`, and the kit draws its own title bar with
+   the window buttons. The compositor also advertises
+   `zxdg_decoration_manager_v1`, unused here.
+8. **Scale.** The buffer is 1600 px wide for a 1600 px logical request, so
+   this window ran at scale 1. Other scale factors were not exercised.
+9. **Screenshots by script are possible here.** The toplevel source
+   offered four shared-memory formats (`Abgr8888`, `Xbgr8888`,
+   `Abgr2101010`, `Xbgr2101010`) and 48 dma-buf formats. Later gates can
+   capture windows the same way.
+10. **The `Editor` element's module is hidden from rustdoc.**
+    `gpui-component-1.0.0/src/input/mod.rs` has `#[doc(hidden)] mod editor;`
+    followed by `pub use editor::Editor;`. The type is public all the same
+    and is used here as `gpui_kit::component::input::Editor`.
+
+### G3.6 What this means for the adoption decision
+
+This is evidence for the owner's decision, not a recommendation.
+
+1. The three components the shell slice is built from open together in
+   one window on Wayland, rendered through Vulkan on the integrated GPU.
+2. The shell inherits from the kit a contact with the session bus at
+   startup and a query of the accessibility status service. What that
+   means without a desktop session is for G5 and G10.
+3. On Wayland the shell must size and place its own window.
+4. The kit's published examples are a starting point, not a contract; the
+   crate source at the pinned version is.
+5. Not measured: X11 sessions, scale factors other than 1, several
+   monitors, the discrete GPU as renderer, and any interaction with the
+   window.
+
+### G3.7 Scratch sources for G3
+
+`$SPIKE/Cargo.toml`:
+
+```toml
+[package]
+name = "itala-gpui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Same expression as [workspace.package] in the Itala workspace, so the
+# scratch crate is judged the way a real workspace member would be.
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+# Already in the kit's lock: this only lets the app read what GPUI logs.
+log = "=0.4.35"
+
+# Own workspace root: the spike is deliberately outside the Itala workspace.
+[workspace]
+```
+
+`$SPIKE/src/main.rs`:
+
+```rust
+//! The scratch app's entry point. G1 opened a single label; since G3 it
+//! opens the workbench defined in `workbench.rs`.
+
+mod workbench;
+
+/// Prints `log` records of level Info and above to stderr, each with its
+/// level, so a run leaves the kit's own startup and error messages in its
+/// log. GPUI's platform and renderer layers log through `log`, and nothing
+/// else installs a logger in the scratch app.
+struct StderrLogger;
+
+static LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{}] [{}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn main() {
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+
+    // `Assets` bundles the icons components draw; without them they render blank.
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.run(move |cx| {
+        workbench::init(cx);
+        workbench::open(cx).detach();
+    });
+}
+```
+
+`$SPIKE/src/workbench.rs`:
+
+```rust
+//! The G3 workbench: a dock area ("workspace", schema 1) with a tree in the
+//! left dock and an editor in the center.
+//!
+//! Structure and window options follow the kit's published dock example,
+//! `examples/dock/src/main.rs` at tag v1.0.0 of
+//! https://github.com/longbridge/gpui-kit. That example builds its panels
+//! through `gpui-component-story`, which is not published, so the two panels
+//! here implement the kit's panel traits the way the kit's own integration
+//! test does (`tests/integration/dock.rs`, gpui-kit 1.0.0). The example's
+//! layout persistence is left out: G3 asks only that the window open.
+
+use gpui_kit::component::{
+    IconName, Root, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    dock::{
+        BasePanel, ClosePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent,
+        ToggleZoom, panel_handle,
+    },
+    input::{Editor, EditorState},
+    list::ListItem,
+    status_bar::StatusBar,
+    tree::{Tree, TreeItem, TreeState},
+};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _,
+    Task, Window, WindowBounds, WindowKind, WindowOptions, div, px, size,
+};
+
+/// The id and version of the persisted layout schema, paired as the example's
+/// `DockAreaTab` pairs them.
+const DOCK_AREA_ID: &str = "workspace";
+const DOCK_AREA_VERSION: usize = 1;
+
+const SAMPLE_NOTE: &str = "# G3 workbench\n\
+     \n\
+     This note is fixture text for the gpui-kit adoption spike.\n\
+     \n\
+     - The tree in the left dock is the kit Tree.\n\
+     - This pane is the kit Editor.\n\
+     - The status bar below is the kit StatusBar.\n";
+
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+
+    cx.bind_keys(vec![
+        KeyBinding::new("shift-escape", ToggleZoom, None),
+        KeyBinding::new("ctrl-w", ClosePanel, None),
+    ]);
+
+    cx.activate(true);
+}
+
+pub fn open(cx: &mut App) -> Task<()> {
+    let mut window_size = size(px(1600.0), px(1200.0));
+    // The display is logged because the compositor may give the window another
+    // size than the one asked for here.
+    if let Some(display) = cx.primary_display() {
+        let bounds = display.bounds();
+        log::info!("primary display bounds: {bounds:?}");
+        window_size.width = window_size.width.min(bounds.size.width * 0.85);
+        window_size.height = window_size.height.min(bounds.size.height * 0.85);
+    }
+    log::info!("window size asked for: {window_size:?}");
+
+    let window_bounds = Bounds::centered(None, window_size, cx);
+
+    cx.spawn(async move |cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(window_bounds)),
+            window_min_size: Some(gpui_kit::Size {
+                width: px(640.),
+                height: px(480.),
+            }),
+            // On Linux the kit's title bar draws the frame, so the window
+            // itself is transparent and client-decorated, as in the example.
+            #[cfg(target_os = "linux")]
+            window_background: gpui_kit::WindowBackgroundAppearance::Transparent,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui_kit::WindowDecorations::Client),
+            kind: WindowKind::Normal,
+            ..TitleBar::window_options()
+        };
+
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| Workbench::new(window, cx))
+                })
+            })
+            .await
+            .expect("the workbench window opens");
+        let window = window.downcast::<Root>().expect("kit window has a Root");
+
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                window.set_window_title("Itala spike: G3 workbench");
+                // Closing this window ends the app, as in the example.
+                cx.on_release(|_, cx| cx.quit()).detach();
+            })
+            .expect("failed to update window");
+    })
+}
+
+pub struct Workbench {
+    dock_area: Entity<DockArea>,
+}
+
+impl Workbench {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (dock_area, _skin) =
+            DockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_AREA_VERSION), window, cx);
+        // The area keeps its skin alive through the renderer it was built with.
+
+        let tree = cx.new(NoteTree::new);
+        let editor = cx.new(|cx| NoteEditor::new(window, cx));
+
+        let left = DockLayout::v_split()
+            .child(DockLayout::tabs().panel_view(panel_handle(tree), cx), None);
+        let center = DockLayout::tabs().panel_view(panel_handle(editor), cx);
+
+        dock_area.update(cx, |area, cx| {
+            area.set_center(center, window, cx);
+            area.set_dock(DockPlacement::Left, left, window, cx);
+            area.set_dock_size(DockPlacement::Left, px(260.), window, cx);
+        });
+
+        // The layout state the kit would persist: printed so a run leaves a
+        // record of what the area holds, besides the pixels.
+        println!("{}", format!("{:#?}", dock_area.read(cx).dump(cx)));
+
+        Self { dock_area }
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("workbench")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(TitleBar::new().child("Itala spike: G3 workbench"))
+            .child(div().flex_1().min_h_0().child(self.dock_area.clone()))
+            .child(
+                StatusBar::new().left(
+                    Button::new("toggle-left-dock")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::PanelLeft)
+                        .tooltip("Toggle Left Dock")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dock_area.update(cx, |area, cx| {
+                                area.toggle_dock(DockPlacement::Left, window, cx);
+                            });
+                        })),
+                ),
+            )
+    }
+}
+
+/// The tree in the left dock. Its items are fixtures; nothing reads a vault
+/// yet.
+struct NoteTree {
+    tree: Entity<TreeState>,
+}
+
+impl NoteTree {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let items = vec![
+            TreeItem::new("inbox", "Inbox")
+                .child(TreeItem::new("inbox/reading-list", "Reading list.md"))
+                .child(TreeItem::new("inbox/ideas", "Ideas.md"))
+                .expanded(true),
+            TreeItem::new("projects", "Projects")
+                .child(TreeItem::new("projects/itala", "Itala.md"))
+                .child(TreeItem::new("projects/garden", "Garden.md"))
+                .expanded(true),
+            TreeItem::new("journal", "Journal")
+                .child(TreeItem::new("journal/2026-12-16", "2026-12-16.md"))
+                .child(TreeItem::new("journal/2026-12-15", "2026-12-15.md")),
+        ];
+        Self {
+            tree: cx.new(|cx| TreeState::new(cx).items(items)),
+        }
+    }
+}
+
+impl BasePanel for NoteTree {
+    fn panel_name(&self) -> &'static str {
+        "Notes"
+    }
+}
+
+impl Panel for NoteTree {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        "Notes"
+    }
+}
+
+impl EventEmitter<PanelEvent> for NoteTree {}
+
+impl Focusable for NoteTree {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for NoteTree {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(Tree::new(&self.tree, |ix, entry, selected, _, _| {
+                ListItem::new(("note", ix))
+                    .child(entry.item().label.clone())
+                    .selected(selected)
+            }))
+    }
+}
+
+/// The editor in the center tab group, holding fixture text.
+struct NoteEditor {
+    state: Entity<EditorState>,
+}
+
+impl NoteEditor {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            state: cx.new(|cx| EditorState::new(window, cx).default_value(SAMPLE_NOTE)),
+        }
+    }
+}
+
+impl BasePanel for NoteEditor {
+    fn panel_name(&self) -> &'static str {
+        "Editor"
+    }
+}
+
+impl Panel for NoteEditor {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        "Editor"
+    }
+}
+
+impl EventEmitter<PanelEvent> for NoteEditor {}
+
+impl Focusable for NoteEditor {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for NoteEditor {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(Editor::new(&self.state).size_full())
+    }
+}
+```
+
+`$SPIKE/evidence/g3-run.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Launch a spike binary on the desktop session for a few seconds under strace,
+# then capture one of its toplevel windows while it is up.
+#
+# Usage: g3-run.sh <binary> <run-name> [seconds] [capture|nocapture] [window title]
+#
+# The app gets an explicit environment. The shell that runs this script is the
+# agent harness's, which exports LD_LIBRARY_PATH, XDG_DATA_DIRS and
+# EGL_PLATFORM of its own and lists its own mount in PATH. Every variable is
+# instead read from the desktop session's environment, the one the user
+# manager hands to launched apps, and falls back to a plain default. Every
+# variable the app receives is printed.
+set -u
+binary=$1
+name=$2
+seconds=${3:-15}
+mode=${4:-capture}
+title=${5:-Itala spike: G3 workbench}
+here=$(cd "$(dirname "$0")" && pwd)
+
+session_env() {
+  systemctl --user show-environment 2>/dev/null | grep -E "^$1=" | head -n 1 | cut -d= -f2-
+}
+from_session() {
+  value=$(session_env "$1")
+  printf '%s' "${value:-${2:-}}"
+}
+
+run_env=(
+  "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "SHELL=${SHELL:-}"
+  "PATH=$(from_session PATH /usr/local/bin:/usr/bin:/bin)"
+  "LANG=$(from_session LANG C.UTF-8)" "TERM=dumb"
+  "XDG_RUNTIME_DIR=$(from_session XDG_RUNTIME_DIR /run/user/$(id -u))"
+  "WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+  "DISPLAY=$(from_session DISPLAY)"
+  "XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE)"
+  "XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP)"
+  "DBUS_SESSION_BUS_ADDRESS=$(from_session DBUS_SESSION_BUS_ADDRESS)"
+  "XDG_DATA_DIRS=$(from_session XDG_DATA_DIRS /usr/local/share:/usr/share)"
+)
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "host session, from the harness shell: XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-} XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-} DISPLAY=${DISPLAY:-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+  echo "binary: $binary"
+  echo "environment given to the app:"
+  printf '  %s\n' "${run_env[@]}"
+} | tee "$here/$name-env.txt"
+
+# The app is killed after the given seconds; strace exits once its tracee has.
+env -i "${run_env[@]}" \
+  strace -f -e trace=connect,openat -o "$here/$name-strace.log" \
+  timeout -s KILL "$seconds" "$binary" > "$here/$name-stdout.log" 2> "$here/$name-stderr.log" &
+launcher=$!
+sleep 7
+
+# The binary name is 17 characters, past what pgrep matches without -f.
+pid=$(pgrep -n -f "$binary")
+echo "app pid: ${pid:-none}"
+if [ -n "${pid:-}" ]; then
+  echo "--- libraries mapped that name a display server or a GPU stack ---"
+  grep -oE 'libwayland-[a-z]+\.so\.[0-9.]+|libX11\.so\.[0-9.]+|libxcb\.so\.[0-9.]+|libvulkan\.so\.[0-9.]+|libvulkan_[a-z]+\.so|libGLX_nvidia\.so\.[0-9.]+|libnvidia-glcore\.so\.[0-9.]+|libgallium[^ ]*|libgbm\.so\.[0-9.]+|libdrm\.so\.[0-9.]+' "/proc/$pid/maps" | sort | uniq -c
+fi
+
+if [ "$mode" = nocapture ]; then
+  wait "$launcher"
+  echo "strace exit: $?"
+  exit 0
+fi
+
+echo "--- Wayland capture of the toplevel ---"
+timeout 25s "$here/../tools/wayland-shot/target/debug/wayland-shot" "$title" "$here/$name-wayland-shot.ppm"
+echo "wayland-shot exit: $?"
+echo "--- X11 clients named itala (XWayland view) ---"
+xwininfo -root -tree 2>/dev/null | grep -i 'itala' || echo "none"
+
+wait "$launcher"
+echo "strace exit: $?"
+```
+
+`$SPIKE/evidence/g3-strace-summary.sh`:
+
+```bash
+#!/usr/bin/env bash
+# G3: count the sockets and device nodes in one run's strace log.
+#
+# Usage: g3-strace-summary.sh <evidence-dir> <run-name>
+#
+# The run script traces only the connect and openat calls, so this is the
+# whole of what the trace can say about the display server and the GPU.
+set -u
+cd "$1" || exit 1
+log="$2-strace.log"
+
+# An abstract socket name is written with @ in place of its leading NUL byte.
+echo "\$ grep -oE 'sun_path=@?\"[^\"]+\"' $log | sort | uniq -c"
+grep -oE 'sun_path=@?"[^"]+"' "$log" | sort | uniq -c
+echo
+echo "\$ grep -oE '\"/dev/(dri|nvidia)[^\"]*\"' $log | sort | uniq -c"
+grep -oE '"/dev/(dri|nvidia)[^"]*"' "$log" | sort | uniq -c
+echo
+echo "\$ grep -oE '\"/usr/share/vulkan/icd\.d/[^\"]+\"' $log | sort | uniq -c"
+grep -oE '"/usr/share/vulkan/icd\.d/[^"]+"' "$log" | sort | uniq -c
+echo
+echo "\$ grep -oE '\"[^\"]*libvulkan_[a-z0-9_]+\.so\"' $log | sort | uniq -c"
+grep -oE '"[^"]*libvulkan_[a-z0-9_]+\.so"' "$log" | sort | uniq -c
+echo
+echo "\$ grep -c '/tmp/\.mount_' $log    # paths inside the agent harness's mount"
+grep -c '/tmp/\.mount_' "$log"
+echo
+echo "\$ wc -l $log"
+wc -l "$log"
+```
+
+`$SPIKE/evidence/g3-wayland-globals.py`:
+
+```python
+"""List the globals the running Wayland compositor advertises.
+
+Read-only: connects, binds nothing, rounds the registry once and exits.
+ctypes is used against libwayland-client directly; `wl_proxy_get_registry`
+is an inline function in the C header, so the registry request goes through
+`wl_proxy_marshal_flags` with the library's own exported
+`wl_registry_interface`. The listener's second slot (global_remove) is left
+null because nothing is bound and the script exits after one roundtrip.
+"""
+import ctypes
+
+wayland = ctypes.CDLL("libwayland-client.so.0")
+wayland.wl_display_connect.argtypes = [ctypes.c_char_p]
+wayland.wl_display_connect.restype = ctypes.c_void_p
+wayland.wl_proxy_marshal_flags.restype = ctypes.c_void_p
+wayland.wl_proxy_marshal_flags.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+]
+wayland.wl_proxy_add_listener.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_void_p,
+]
+wayland.wl_display_roundtrip.argtypes = [ctypes.c_void_p]
+wayland.wl_display_roundtrip.restype = ctypes.c_int
+wayland.wl_display_disconnect.argtypes = [ctypes.c_void_p]
+wayland.wl_proxy_get_version.argtypes = [ctypes.c_void_p]
+wayland.wl_proxy_get_version.restype = ctypes.c_uint32
+
+globals_seen = []
+
+# void (*global)(void *data, wl_registry *, uint32_t name, const char *interface, uint32_t version)
+GLOBAL = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32
+)
+
+
+def on_global(_data, _registry, name, interface, version):
+    globals_seen.append((name, interface.decode(), version))
+
+
+# libwayland keeps the array's address, not a copy, so both it and the
+# callback must outlive the dispatch.
+on_global_cb = GLOBAL(on_global)
+listener = (ctypes.c_void_p * 2)(ctypes.cast(on_global_cb, ctypes.c_void_p), None)
+
+display = wayland.wl_display_connect(None)
+assert display, "wl_display_connect failed"
+# Mirrors the inline wl_proxy_get_registry in wayland-client-core.h:
+# opcode WL_DISPLAY_GET_REGISTRY is 1, the version is the display's, no flags.
+registry = wayland.wl_proxy_marshal_flags(
+    display,
+    1,
+    # in_dll places the value at the symbol, so its address is the interface.
+    ctypes.addressof(ctypes.c_void_p.in_dll(wayland, "wl_registry_interface")),
+    wayland.wl_proxy_get_version(display),
+    0,
+)
+wayland.wl_proxy_add_listener(registry, listener, None)
+assert wayland.wl_display_roundtrip(display) >= 0, "roundtrip failed"
+wayland.wl_display_disconnect(display)
+for name, interface, version in sorted(globals_seen, key=lambda g: g[1]):
+    print(name, interface, "version", version)
+```
+
+`$SPIKE/tools/wayland-shot/Cargo.toml`:
+
+```toml
+[package]
+name = "wayland-shot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The versions the scratch app's lock already resolved, so this builds offline.
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+
+# Own workspace root: the tool is evidence plumbing, not part of the spike crate.
+[workspace]
+```
+
+`$SPIKE/tools/wayland-shot/src/main.rs`:
+
+```rust
+//! Capture one toplevel window through ext-image-copy-capture-v1 and write a PPM.
+//!
+//! This session's compositor offers no wlr-screencopy. It offers the
+//! ext-image-copy-capture protocol with a foreign-toplevel source, which also
+//! keeps the capture to the one window named on the command line, so nothing
+//! else on the desktop is recorded.
+//!
+//! Usage: wayland-shot <app id, or a title substring> <output.ppm>
+
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::os::fd::AsFd as _;
+use std::os::unix::io::OwnedFd;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool},
+};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+    ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+};
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+    ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::{
+    ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
+    ext_image_copy_capture_manager_v1::{self as copy_manager, ExtImageCopyCaptureManagerV1},
+    ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Toplevel {
+    handle: ExtForeignToplevelHandleV1,
+    app_id: Option<String>,
+    title: Option<String>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct State {
+    toplevels: Vec<Toplevel>,
+    shm_formats: Vec<wl_shm::Format>,
+    dmabuf_formats: Vec<(u32, Vec<u64>)>,
+    size: Option<(i32, i32)>,
+    constraints_done: bool,
+    stopped: bool,
+    transform: u32,
+    ready: bool,
+    failed: bool,
+}
+
+/// The registry only matters for `registry_queue_init`, which manages it.
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore ExtImageCaptureSourceV1);
+wayland_client::delegate_noop!(State: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
+wayland_client::delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
+wayland_client::delegate_noop!(State: ignore wl_shm::WlShm);
+wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        event: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
+            state.toplevels.push(Toplevel {
+                handle: toplevel,
+                app_id: None,
+                title: None,
+                closed: false,
+            });
+        }
+    } // A `toplevel` event creates the handle object as it arrives.
+    wayland_client::event_created_child!(State, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(entry) = state.toplevels.iter_mut().find(|t| handle == &t.handle) else {
+            return;
+        };
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::AppId { app_id } => entry.app_id = Some(app_id),
+            ext_foreign_toplevel_handle_v1::Event::Title { title } => entry.title = Some(title),
+            ext_foreign_toplevel_handle_v1::Event::Closed => entry.closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
+                state.size = Some((width as i32, height as i32));
+            }
+            ext_image_copy_capture_session_v1::Event::ShmFormat { format } => {
+                if let WEnum::Value(format) = format {
+                    state.shm_formats.push(format);
+                }
+            }
+            ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
+                state.dmabuf_formats.push((
+                    format,
+                    modifiers.chunks_exact(8).map(|m| u64::from_ne_bytes(m.try_into().unwrap())).collect(),
+                ));
+            }
+            ext_image_copy_capture_session_v1::Event::Done => state.constraints_done = true,
+            ext_image_copy_capture_session_v1::Event::Stopped => state.stopped = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_frame_v1::Event::Transform { transform } => {
+                state.transform = transform.into_result().map_or(u32::MAX, |t| t as u32);
+            }
+            ext_image_copy_capture_frame_v1::Event::Ready => state.ready = true,
+            ext_image_copy_capture_frame_v1::Event::Failed { reason: _ } => state.failed = true,
+            _ => {}
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [needle, out] = &args[..] else {
+        return Err("usage: wayland-shot <app id or title substring> <output.ppm>".into());
+    };
+
+    let conn = Connection::connect_to_env().map_err(|e| format!("connect: {e}"))?;
+    let (globals, mut event_queue) =
+        registry_queue_init(&conn).map_err(|e| format!("registry: {e}"))?;
+    let qh = event_queue.handle();
+
+    // Bound and kept alive to the end: dropping the list stops the enumeration.
+    let _list: ExtForeignToplevelListV1 =
+        globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
+    let sources: ExtForeignToplevelImageCaptureSourceManagerV1 =
+        globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
+    let capture: ExtImageCopyCaptureManagerV1 =
+        globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
+
+    let mut state = State::default();
+    event_queue
+        .roundtrip(&mut state)
+        .map_err(|e| format!("roundtrip: {e}"))?;
+
+    // Only the count is printed: the other windows' titles are not ours to log.
+    let toplevels: Vec<Toplevel> = std::mem::take(&mut state.toplevels);
+    let open: Vec<&Toplevel> = toplevels.iter().filter(|t| !t.closed).collect();
+    let matches: Vec<&Toplevel> = open
+        .iter()
+        .copied()
+        .filter(|t| {
+            t.app_id.as_deref() == Some(needle.as_str())
+                || t.title
+                    .as_deref()
+                    .is_some_and(|title| title.contains(needle))
+        })
+        .collect();
+    eprintln!(
+        "toplevels listed: {}, matching {needle:?}: {}",
+        open.len(),
+        matches.len()
+    );
+    let [toplevel] = matches[..] else {
+        return Err("expected exactly one matching toplevel".into());
+    };
+    let handle = toplevel.handle.clone();
+    drop(toplevels);
+
+    let source = sources.create_source(&handle, &qh, ());
+    let session = capture.create_session(&source, copy_manager::Options::empty(), &qh, ());
+    event_queue
+        .roundtrip(&mut state)
+        .map_err(|e| format!("roundtrip: {e}"))?;
+    if state.stopped {
+        return Err("the capture session stopped before its constraints".into());
+    }
+    if !state.constraints_done {
+        return Err("the compositor sent no buffer constraints".into());
+    }
+    let (width, height) = state.size.ok_or("no buffer size in the constraints")?;
+    eprintln!(
+        "constraints: size {width}x{height}, {} shm formats, {} dmabuf formats",
+        state.shm_formats.len(),
+        state.dmabuf_formats.len()
+    );
+    for format in &state.shm_formats {
+        eprintln!("  shm format {format:?}");
+    }
+    for (format, modifiers) in &state.dmabuf_formats {
+        eprintln!(
+            "  dmabuf format {format:#06x}: {} modifiers, linear: {}",
+            modifiers.len(),
+            modifiers.contains(&0)
+        );
+    }
+    // The first format the compositor offers wins, whatever it is, as long as
+    // it is one of the 32-bit formats this tool can decode. Per wayland.xml,
+    // argb8888 and xrgb8888 are "[31:0] A:R:G:B little endian", so their bytes
+    // in memory are B, G, R, A; abgr8888 and xbgr8888 are "[31:0] A:B:G:R
+    // little endian", so their bytes are R, G, B, A.
+    let format = state
+        .shm_formats
+        .iter()
+        .copied()
+        .find(|f| {
+            matches!(
+                f,
+                wl_shm::Format::Argb8888
+                    | wl_shm::Format::Xrgb8888
+                    | wl_shm::Format::Abgr8888
+                    | wl_shm::Format::Xbgr8888
+            )
+        })
+        .ok_or("the compositor offers none of the four 32-bit RGB shm formats")?;
+    let bgra = matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888);
+
+    let stride = width as usize * 4;
+    let size = stride * height as usize;
+    // /dev/shm is tmpfs, so an ordinary file there is shared memory.
+    let shm_path = format!("/dev/shm/wayland-shot-{}.rgb", std::process::id());
+    // Read-write, not `File::create`: a write-only file cannot be mapped with
+    // read permission, and the compositor maps the pool read-write.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&shm_path)
+        .map_err(|e| format!("create {shm_path}: {e}"))?;
+    file.set_len(size as u64)
+        .map_err(|e| format!("size {shm_path}: {e}"))?;
+    let fd: OwnedFd = OwnedFd::from(file.try_clone().map_err(|e| e.to_string())?);
+    let pool = shm.create_pool(fd.as_fd(), size as i32, &qh, ());
+    let buffer = pool.create_buffer(0, width, height, stride as i32, format, &qh, ());
+
+    let frame = session.create_frame(&qh, ());
+    frame.attach_buffer(&buffer);
+    frame.damage_buffer(0, 0, width, height);
+    frame.capture();
+
+    // `dispatch_pending` handles only events already read from the socket, so
+    // the wait is a series of roundtrips: each one flushes the requests and
+    // returns as soon as the compositor answers the sync request, whether or
+    // not it produced the frame.
+    let deadline = Instant::now() + WAIT;
+    while !state.ready && !state.failed && !state.stopped && Instant::now() < deadline {
+        event_queue
+            .roundtrip(&mut state)
+            .map_err(|e| format!("roundtrip while waiting for the frame: {e}"))?;
+        if !state.ready && !state.failed && !state.stopped {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if state.failed {
+        return Err("the compositor failed the frame".into());
+    }
+    if !state.ready {
+        return Err("no frame arrived before the deadline".into());
+    }
+    if state.transform != 0 {
+        return Err(format!(
+            "frame transform {} is not handled",
+            state.transform
+        ));
+    }
+
+    let mut pixels = vec![0u8; size];
+    use std::os::unix::fs::FileExt as _;
+    file.read_exact_at(&mut pixels, 0)
+        .map_err(|e| format!("read: {e}"))?;
+    drop(frame);
+    drop(pool);
+    let _ = std::fs::remove_file(&shm_path);
+
+    let mut ppm = File::create(out).map_err(|e| format!("create {out}: {e}"))?;
+    write!(ppm, "P6\n{width} {height}\n255\n").map_err(|e| e.to_string())?;
+    for px in pixels.chunks_exact(4) {
+        let rgb = if bgra {
+            [px[2], px[1], px[0]]
+        } else {
+            [px[0], px[1], px[2]]
+        };
+        ppm.write_all(&rgb).map_err(|e| e.to_string())?;
+    }
+    eprintln!("wrote {out}: {width}x{height}, {format:?}");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wayland-shot: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+```
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -837,6 +2306,15 @@ stay at 43 and 57.
   later kit release drops any crate G2 flags was not looked at.
 - **Cost of the duplicate versions.** G2 counts them. What they add to
   compile time and binary size was not measured.
+- **X11 sessions.** G3 ran only on this machine's Wayland session. Whether
+  the window opens on an X11 session, or through XWayland with
+  `WAYLAND_DISPLAY` unset, was not tested.
+- **The physical display.** The G3 picture is the compositor's copy of the
+  window. Layer, focus, tearing and what the monitor showed were not
+  measured.
+- **Interaction, scale, monitors, the discrete GPU.** G3 opened the window
+  and captured it. Nothing was typed, dragged, resized or toggled; the
+  window ran at scale 1 on one monitor, on the Intel adapter only.
 
 ## Sources
 
@@ -850,3 +2328,20 @@ stay at 43 and 57.
   in [Environment](#environment).
 - `cargo deny` output from the RustSec advisory database as fetched on
   2026-12-16.
+- gpui-kit 1.0.0 from the cargo registry, for G3: `examples/dock/src/main.rs`
+  at tag v1.0.0 of the kit's repository (a downloaded copy, read only),
+  `tests/integration/dock.rs`, `tests/integration/collections.rs` and
+  `tests/integration/input/editor.rs`; `gpui-component 1.0.0` `src/dock/panel.rs`,
+  `src/dock/mod.rs`, `src/title_bar.rs`, `src/input/mod.rs` and
+  `src/input/editor.rs`; `gpui-base 1.0.0` `src/dock/state.rs` and
+  `src/dock/dock_area.rs`; `gpui 0.3.0` `src/platform.rs` and `src/app.rs`;
+  `gpui_platform_linux 0.3.0` `src/linux/platform.rs`,
+  `src/linux/wayland/client.rs` and `src/linux/x11/client.rs`;
+  `gpui_renderer_wgpu 0.3.0` `src/wgpu_context.rs`.
+- `wayland.xml` and `src/event_queue.rs` of `wayland-client 0.31.15`, and the
+  staging protocol XML for `ext-foreign-toplevel-list-v1`,
+  `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` in
+  `wayland-protocols 0.32.13`.
+- The scratch app's own stdout and stderr, the strace log, the compositor's
+  registry listing, the window capture and the host facts, each produced by
+  a command quoted in G3.
