@@ -31,9 +31,9 @@
 | G6 | Lint posture | Green, with no allowance to propose: under the workspace's lint tables the scratch crate drew 29 findings in 12 lints on clippy 0.1.100, every one in code whose shape the kit does not dictate. Each was closed by an ordinary edit, and the spec's command exits 0. While the library is red, that command reports the library alone | [G6](#g6-lint-posture) |
 | G7 | Threading | Green: a tokio runtime on a thread of its own behind one type runs `Vault::open` and `list_notes`, and the answer reaches a view on the foreground, in six headless tests and in a window on the Wayland session. Three rules for a test: allow parking before another thread wakes the scheduler, wait with `block_test` and not `block_on`, and write the test as a plain `fn`, since the kit's `async fn` form draws `clippy::future_not_send` on every test. The lock gained a second `notify`. The button was not clicked in a real window | [G7](#g7-threading) |
 | G8 | Budgets | Numbers on record: on the release build in a real window, 149 ms to the first frame warm and 438 ms evicted (medians of 20 starts), and a keystroke to `apply` returned on a 10 KB note at p50 0.733 ms and p99 2.173 ms (200 characters, five runs), both inside the design targets. At a mebibyte the keystroke takes p50 8.473 ms, nearly all of it in the bridge's conversion. A start that wakes the suspended discrete GPU takes 1.95 s. Keys were dispatched inside the app; memory not measured | [G8](#g8-budgets) |
-| G9 | IME | Not run yet | |
+| G9 | IME | Green on the kit's test platform: three preedit steps emit no delta and the commit is one event with one edit, held by seven tests that fail when the bridge drops the kit's events. The kit reports the commit as one edit over the whole note, as it does the first character after a cancelled composition and an unmark that keeps the preedit; on a note of a mebibyte the engine takes about 5 ms to apply it, in a debug build. No real IME was driven | [G9](#g9-ime) |
 | G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
-| G11 | Native dialogs | Not run yet | |
+| G11 | Native dialogs | On the desktop's own session the call reached the portal and its COSMIC backend, and no answer came in two runs of 20 s, so a path from the desktop's own dialog is not verified. Against a stand-in portal on a private bus the same call returned a folder, `Ok(Some(["/tmp/g11-folder-T4gVB7"]))`, and returned `Ok(None)` for a dismissal and for a failure alike; with no portal on the bus it failed in 3 ms with a zbus error inside "Portal request failed", not with the kit's message for a missing portal | [G11](#g11-native-dialogs) |
 | G12 | Note round-trip | Not run yet | |
 
 ## Environment
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, and at the end of G5, G6, G7, G8 and G10,
+After every command in G1 to G4, and at the end of G5 to G11,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
@@ -1127,9 +1127,11 @@ to 38):
 The compositor's registry, read with `$SPIKE/evidence/g3-wayland-globals.py`,
 a read-only client that binds nothing. The list is input for later gates:
 it has `zwp_text_input_manager_v3`, which an application uses for text
-input and G9 depends on, `zwp_input_method_manager_v2` for input methods,
-`xdg_wm_dialog_v1`, and the capture protocols used in G3.4. It has no
-`wlr-screencopy`. G3 binds none of these.
+input and G9 depends on, `zwp_input_method_manager_v2` for input methods
+(no input method was driven at G9,
+[G9.7](#g97-a-real-ime-not-verified-here)), `xdg_wm_dialog_v1`, and the
+capture protocols used in G3.4. It has no `wlr-screencopy`. G3 binds none
+of these.
 
 ```text
 $ cd $SPIKE && python3 -I evidence/g3-wayland-globals.py
@@ -1350,7 +1352,10 @@ panel `Editor`; `version` is `Some(1)`.
    `org.freedesktop.portal.Settings` and `org.a11y.Status`. By their
    names, one is the desktop portal's settings and the other the
    accessibility status service. What the kit does without a session bus
-   was not tested; G10 measures the accessibility side.
+   was not tested; G10 measures the accessibility side, and G11 the
+   portal's: on a bus with no portal on it the settings calls fail and
+   the app still starts
+   ([G11.2](#g112-what-the-kit-does-with-the-call)).
 4. **Linux gaps in the platform layer.** `cx.activate(true)` logs "activate
    is not implemented on Linux, ignoring the call".
 5. **Fonts.** The kit probes a family named
@@ -3559,7 +3564,10 @@ This is evidence for the owner's decision, not a recommendation.
    typing.
 6. Not measured here: the cost per keystroke on a large note, measured
    since at [G8.9](#g89-keystrokes-in-a-real-window); IME composition
-   through the bridge (G9); and any behaviour in a real window.
+   through the bridge, driven since on the test platform
+   ([G9.3](#g93-green-preedit-silent-the-commit-is-one-edit)) and costed
+   there ([G9.5](#g95-what-a-composition-costs)); and any behaviour in a
+   real window.
 
 ### G4.7 Scratch sources for G4
 
@@ -5605,7 +5613,9 @@ This is evidence for the owner's decision, not a recommendation.
    which were not enumerated.
 3. These tests do not stand in for G3's run. None of them opens a window
    on the compositor. Rendering in a real window stays with G3, and input
-   methods with G9.
+   methods with G9; G8 measured in a window
+   ([G8.9](#g89-keystrokes-in-a-real-window)), and G9 drove no input
+   method ([G9.7](#g97-a-real-ime-not-verified-here)).
 4. Not measured here: time or result on a hosted runner; a cold registry
    cache; the kit's `driver` feature, which sits beside `test-support` in
    the kit's manifest and was not looked at.
@@ -6709,7 +6719,11 @@ on the existing workspace
 `assert_is_empty`, 34 times there, and `missing_const_for_fn`, once.
 
 **What comes later.** The code of G7 to G9 is not in this list. Clippy runs
-again at each of those gates, and anything it adds is recorded there.
+again at each of those gates, and anything it adds is recorded there:
+[G7.8](#g78-the-async-test-form-and-one-lint) for G7,
+[G8.1](#g81-what-the-scratch-crate-gained) for G8, and
+[G9.1](#g91-what-the-scratch-crate-gained) for G9, where the crate drew
+nothing in the end.
 
 ### G6.8 Scratch sources for G6
 
@@ -13873,6 +13887,464 @@ for path in sys.argv[1:]:
         )
 ```
 
+## G9 IME
+
+**Question:** does CJK composition behave through the bridge? The spec asks
+that a composition commits as one edit and that the preedit emits no delta,
+through `gpui_kit::test::TestInput` or a real IME, or that the gate is
+recorded as not testable here.
+
+**Pass means:** that both are shown by tests which fail when the bridge stops
+forwarding the kit's events, or that the reason they cannot be shown is on
+record.
+
+**Result:** green on the kit's test platform. Three preedit steps, from the
+pinyin `n` to the hanzi `你好`, change what the kit holds and emit no delta;
+the commit is one event with one edit, and one undo step takes the
+composition back. A real IME was not driven
+([G9.7](#g97-a-real-ime-not-verified-here)). Three findings came with the
+tests. The one edit of a commit replaces the whole note, from its first
+character to its last, because the kit reports the commit against the text
+from before the composition began. The same whole-note edit is what the
+bridge forwards for the first character typed after a cancelled
+composition, and when an unmark keeps the preedit. And on a note of a
+mebibyte, in a debug build on the test platform, that edit costs the
+engine about 5 ms to apply, against about 10 µs for a typed character,
+while its conversion in the bridge costs less than a keystroke's. The
+numbers are indicative; a window and a release build would give the real
+ones, and neither was run.
+
+### G9.1 What the scratch crate gained
+
+Two files are new and two changed. No dependency was added: the scratch
+manifest and the lock are what [G8](#g8-budgets) left them.
+
+| File | Lines | What it holds |
+|---|---|---|
+| `tests/composition.rs` | new, 463 | seven tests on the kit's test platform ([G9.3](#g93-green-preedit-silent-the-commit-is-one-edit)) |
+| `src/picker.rs` | new, 77 | the G11 run ([G11.1](#g111-what-the-scratch-crate-gained)) |
+| `src/main.rs` | 162 | the `--g11` argument (it was 130) |
+| `src/lib.rs` | 12 | one more module (it was 11) |
+
+The crate went from 4196 lines of Rust to 4769 (`evidence/g9-size.txt`
+counts the second, [G8.1](#g81-what-the-scratch-crate-gained) the first),
+and no function is over 100 lines. The suite went from 57 tests to 64. The
+scripts the gate used are listed with the sources
+([G11.8](#g118-scratch-sources-for-g9-and-g11)).
+
+`src/lib.rs` and `src/main.rs`, the whole diff (`evidence/g9-changes.diff`):
+
+```diff
+--- evidence/g8-after/src-lib.rs
++++ src/lib.rs
+@@ -5,6 +5,7 @@
+ pub mod backend;
+ pub mod editor_bridge;
+ pub mod latency;
++pub mod picker;
+ pub mod start_clock;
+ pub mod typing_window;
+ pub mod vault_window;
+--- evidence/g8-after/src-main.rs
++++ src/main.rs
+@@ -8,19 +8,27 @@
+ //! ends the app once its first frame is on its way, or a typing window
+ //! (`typing_window.rs`) types 200 characters into a note, of 10 KB or of a
+ //! mebibyte. A `start` run prints the stages of the start, from this
+-//! function to the workbench's first frame.
++//! function to the workbench's first frame. Since G9 the first argument may
++//! instead be `--g11`, followed by a number of seconds or nothing: the app
++//! then asks the desktop portal for one folder (`picker.rs`), prints what
++//! came back, and ends.
+
+ use std::path::PathBuf;
+ use std::sync::Arc;
++use std::time::Duration;
+
+ use itala_gpui_spike::backend::Backend;
+ use itala_gpui_spike::latency::{large_note, ten_kilobyte_note};
++use itala_gpui_spike::picker;
+ use itala_gpui_spike::start_clock::StartClock;
+ use itala_gpui_spike::{typing_window, vault_window, workbench};
+
+ /// The first argument of the G8 runs.
+ const G8: &str = "--g8";
+
++/// The first argument of the G11 run.
++const G11: &str = "--g11";
++
+ /// Prints `log` records of level Info and above to stderr, each with its
+ /// level, so a run leaves the kit's own startup and error messages in its
+ /// log. GPUI's platform and renderer layers log through `log`, and nothing
+@@ -76,6 +84,19 @@
+     }
+ }
+
++/// How long the G11 run waits for the dialog's answer: the seconds that
++/// follow `--g11`, or the run's own wait.
++fn g11_wait(word: Option<&std::ffi::OsStr>) -> Duration {
++    let Some(seconds) = word.and_then(std::ffi::OsStr::to_str) else {
++        return picker::DEFAULT_WAIT;
++    };
++    if let Ok(seconds) = seconds.parse::<u64>() {
++        return Duration::from_secs(seconds);
++    }
++    eprintln!("--g11 takes a number of seconds or nothing: `{seconds}` is not one");
++    std::process::exit(2)
++}
++
+ fn main() {
+     // The first instant of the start. Nothing of the app exists before it.
+     let clock = StartClock::begin();
+@@ -88,12 +109,20 @@
+     // The runtime is built before the first window and outlives them all.
+     let mut arguments = std::env::args_os().skip(1);
+     let first = arguments.next();
+-    // Any other first argument is a vault directory.
+     let g8 = match first.as_deref() {
+         Some(word) if word == G8 => Some(g8_run(arguments.next().as_deref())),
+         _ => None,
+     };
+-    let vault = if g8.is_some() { None } else { first };
++    let g11 = match first.as_deref() {
++        Some(word) if word == G11 => Some(g11_wait(arguments.next().as_deref())),
++        _ => None,
++    };
++    // Any other first argument is a vault directory.
++    let vault = if g8.is_some() || g11.is_some() {
++        None
++    } else {
++        first
++    };
+     let backend = vault.map(|root| {
+         let backend = match Backend::start() {
+             Ok(backend) => Arc::new(backend),
+@@ -104,7 +133,7 @@
+         };
+         (backend, PathBuf::from(root))
+     });
+-    if g8.is_none() && backend.is_none() {
++    if g8.is_none() && g11.is_none() && backend.is_none() {
+         eprintln!("no vault directory was named: the vault window stays closed");
+     }
+     // The note a typing run opens, built here so that the run itself holds
+@@ -118,8 +147,11 @@
+     app.run(move |cx| {
+         clock.run_entered();
+         workbench::init(cx);
+-        let clock = typing.is_none().then_some(clock);
++        let clock = (typing.is_none() && g11.is_none()).then_some(clock);
+         workbench::open(cx, clock, g8 == Some(G8Run::Start)).detach();
++        if let Some(wait) = g11 {
++            picker::run(wait)(cx);
++        }
+         if let Some((backend, root)) = &backend {
+             vault_window::open(cx, Arc::clone(backend), root.clone(), open_at_start).detach();
+         }
+```
+
+Under the spec's clippy command the crate drew nothing in the end
+(`evidence/g9-clippy.count.txt`). The new code drew findings on its way,
+`needless_pass_by_ref_mut` on eight parameters and `missing_const_for_fn`
+among them; each was closed by a change to the code, none by an allowance,
+and the log of those runs was not kept. `evidence/g9-check.sh` runs the
+whole check and builds both profiles; its summary:
+
+```text
+g9-headless.log: exit=0, 7 tests ok
+g9-clippy.log: exit=0, lint diagnostics: 0 distinct (error 0, warning 0)
+g9-fmt.log: exit=0
+g9-test.log: exit=0, 64 tests ok, 0 failed result lines
+g9-build-debug.log: exit=0; c9d9fc9987d2b908, 900940192 bytes
+g9-build-release.log: exit=0; 6ef2377750432bc7, 65727968 bytes
+g9-size.txt: lines of Rust: 4769
+g11-none.trace.txt: 4 messages, asked at 1797457830.757022
+g11-uris.trace.txt: 5 messages, asked at 1797457844.015407
+g11-cancel.trace.txt: 5 messages, asked at 1797457845.677877
+g11-other.trace.txt: 5 messages, asked at 1797457847.299995
+g11-session.trace.txt: 104 messages, asked at 1797458158.186402
+g9-parse.txt: 7 of 7 parse
+exit=0
+```
+
+The release binary it built is the one every G11 run ran
+([G11.3](#g113-with-no-portal-on-the-bus)): the digest in each run's header
+is the one the check recorded for `g9-build-release.log`.
+
+### G9.2 How a composition was driven
+
+On a real window the platform calls the editor's input handler when an
+input method or a keyboard tells it to. The kit's test platform has no
+platform text input, so the tests build what the kit's own composition
+tests build (`tests/integration/composition_helpers.rs`, gpui-kit 1.0.0):
+an `ElementInputHandler` around the rendered editor's bounds and its entity
+(`gpui` 0.3.0, `src/input.rs`), and a `gpui_kit::test::TestInput` around
+that. `TestInput` then calls on the handler what a Wayland text-input or an
+XIM client would have the platform call: `compose_text` with a replacement
+range and a caret, `commit_text`, `unmark_text`, and the readers
+`marked_text_range` and `selected_text_range`. It drives no real input
+method, and no candidate window exists.
+
+The fixture opens a window of 800 by 480 with the bridge's view at its root
+and a note of three characters, `a🦀b`, chosen so that at its end the byte
+offset (6), the UTF-16 index (4) and the engine's character offset (3) all
+differ. It clicks the kit's editor to focus it and puts the caret at the
+end of the note. After every step it lets the test platform run until
+nothing is left to run, then reads three things: the range the handler
+reports as marked, the kit's text and the engine's text, and the bridge's
+counters of events received, events forwarded and edits forwarded. A step
+is silent when the counters did not move and the engine still holds what it
+held, whatever the kit now shows.
+
+The gate's test, and the one after it, as they ran (`evidence/g9-after/`):
+
+```rust
+#[gpui_kit::test]
+fn preedit_is_silent_and_the_commit_is_one_edit(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    bridged.assert_silent(cx, NOTE, NOTE);
+
+    // The pinyin preedit, marked from the caret: one unit, then two.
+    assert_eq!(compose(&bridged, cx, "n"), Some(4..5));
+    bridged.assert_silent(cx, NOTE, "a🦀bn");
+    assert_eq!(compose(&bridged, cx, "ni"), Some(4..6));
+    bridged.assert_silent(cx, NOTE, "a🦀bni");
+    // The candidates turn the pinyin into hanzi. Still marked, still silent.
+    assert_eq!(compose(&bridged, cx, "你好"), Some(4..6));
+    bridged.assert_silent(cx, NOTE, "a🦀b你好");
+
+    assert_eq!(commit(&bridged, cx, "你好"), None);
+    bridged.assert_one_more_edit(cx, (0, 0, 0), "a🦀b你好");
+    assert_eq!(
+        bridged.step(cx, |input, cx| input
+            .selected_text_range(cx)
+            .map(|it| it.range)),
+        Some(6..6),
+        "the caret sits after the committed text"
+    );
+}
+
+#[gpui_kit::test]
+fn the_committed_composition_is_one_edit_over_the_whole_text(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    compose(&bridged, cx, "ni");
+    compose(&bridged, cx, "你好");
+    let before = bridged.counts(cx);
+    assert_eq!(commit(&bridged, cx, "你好"), None);
+    // The kit reports the commit against the text from before the composition
+    // began, since it never reported the preedit. The bridge turns that into
+    // one edit that replaces the whole note.
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b你好").edits,
+        vec![replaces_all(NOTE, "a🦀b你好")]
+    );
+
+    // A character committed with no preedit is one edit of its own: here an
+    // insertion at the engine's char offset 5, after a, the crab, b, 你, 好.
+    let before = bridged.counts(cx);
+    commit(&bridged, cx, "x");
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b你好x").edits,
+        vec![Edit {
+            span: Span::new(5, 5).expect("an empty span is valid"),
+            text: "x".into(),
+        }]
+    );
+}
+```
+
+### G9.3 Green: preedit silent, the commit is one edit
+
+Seven tests, all green on the kit's test platform in every run of
+`evidence/g9-check.sh`:
+
+| Test | What it holds |
+|---|---|
+| `preedit_is_silent_and_the_commit_is_one_edit` | the preedit is marked (4..5, then 4..6) and silent three times; the commit is one event with one edit; the caret is after the committed text |
+| `the_committed_composition_is_one_edit_over_the_whole_text` | that edit replaces the whole note; the character typed after it is an insertion of its own |
+| `one_undo_step_takes_the_committed_composition_back` | one undo returns the kit and the engine to the note; a second undo forwards nothing |
+| `a_composition_that_replaces_a_selection_is_one_edit_too` | a composition that replaces a selection is marked over the selection and commits as one edit, also over the whole note |
+| `a_cancelled_composition_changes_nothing` | an emptied preedit is silent; the character committed after it is reported over the whole note |
+| `an_unmarked_preedit_is_kept_and_forwarded_once` | an unmark that keeps the preedit is one event, reported over the whole note |
+| `a_committed_composition_is_an_edit_over_the_whole_note_at_both_sizes` | the same at 10 KB and at a mebibyte, 51 rounds each, with timings ([G9.5](#g95-what-a-composition-costs)) |
+
+```text
+running 7 tests
+test an_unmarked_preedit_is_kept_and_forwarded_once ... ok
+test a_cancelled_composition_changes_nothing ... ok
+test the_committed_composition_is_one_edit_over_the_whole_text ... ok
+test one_undo_step_takes_the_committed_composition_back ... ok
+test preedit_is_silent_and_the_commit_is_one_edit ... ok
+test a_composition_that_replaces_a_selection_is_one_edit_too ... ok
+10 KB note, 51 rounds, at the median: a committed composition converts in 22.945µs and applies in 95.841µs; the character after it converts in 157.615µs and applies in 4.654µs
+1 MiB note, 51 rounds, at the median: a committed composition converts in 1.805023ms and applies in 4.999399ms; the character after it converts in 15.198546ms and applies in 9.693µs
+test a_committed_composition_is_an_edit_over_the_whole_note_at_both_sizes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.66s
+
+exit=0
+```
+
+The first run of the file was not green: one test failed, through a fault
+of the test. Its helper compared the bridge's counters with absolute values
+after a second event had come; it now checks that one more event with one
+edit arrived. The fixture follows the pattern of `tests/editor_contract.rs`
+from [G4](#g4-editor-contract) and `tests/budgets.rs` from
+[G8](#g8-budgets), which type single characters and are untouched.
+
+### G9.4 What the kit reports, and what the bridge makes of it
+
+**The preedit is silent by design.** `EditorState` keeps a marked range
+while a composition is under way. Each `compose_text` changes its text,
+clears its list of pending edits, remembers the text from before the
+composition if it has not yet, opens an undo transaction, and tells its
+subscribers only that it changed, with no `InputEditsEvent`
+(`replace_and_mark_text_in_range`, `gpui-base` 1.0.0,
+`src/input/base/state.rs`, 5900 to 6036). The bridge listens for
+`InputEditsEvent` alone, so nothing reaches the engine until the commit.
+
+**The commit is one edit over the whole text.** At the next change the
+editor emits one `InputEdit` whose start is byte 0 and whose end is the
+length of the whole text, old and new (`emit_change`, same file, 1831 to
+1843). The kit never reported the preedit, so this is its way of saying
+"the text is now this". The bridge converts that faithfully into one `Edit`
+over the whole note, and the engine applies it. For the note `a🦀b` and the
+commit `你好` the delta is one edit, `0..3` replaced by `a🦀b你好`.
+
+**Three cases reach the engine as the same whole-note edit.**
+
+| Step | Kit holds | Engine receives |
+|---|---|---|
+| preedit `n`, `ni`, `你好` | `a🦀bn`, `a🦀bni`, `a🦀b你好` | nothing |
+| commit `你好` | `a🦀b你好` | `0..3` becomes `a🦀b你好` |
+| a character typed after that | `a🦀b你好x` | `5..5` becomes `x`, an insertion |
+| a character committed after a cancelled composition | `a🦀b你` | `0..3` becomes `a🦀b你` |
+| an unmark that keeps the preedit `日本` | `a🦀b日本` | `0..3` becomes `a🦀b日本` |
+
+The last two follow from the first: the editor remembers the text from
+before the composition until the next change reports it, whether that
+change is the commit or not (`unmark_text`, same file, 5624).
+
+**What this means for Itala.** Undo is right: the kit's history holds the
+composition as one step, and the bridge forwards that step as one delta,
+so there is no second stack to keep in step. The engine's cost is not: for
+every committed composition `DocHandle::apply` walks a replacement of the
+whole note ([G9.5](#g95-what-a-composition-costs)), and so would anything
+that records deltas, a history on disk or a sync log among them. And the
+event does not say that a composition was committed: to the bridge it is an
+edit like any other, only larger. The bridge could narrow the edit itself,
+since its own copy of the kit's text is the text from before the
+composition and the kit's new text differs from it in few characters; that
+was not tried here, and it belongs to `ui-edit` to decide
+([G9.8](#g98-against-the-spec)).
+
+### G9.5 What a composition costs
+
+The seventh test composes, commits and types at the end of a 10 KB note
+and of a note of a mebibyte, 51 rounds each, and reads the bridge's two
+spans for the commit and for the character after it, as
+[G8.9](#g89-keystrokes-in-a-real-window) reads them in a window. The
+medians of the run in `evidence/g9-headless.log`:
+
+| Note | A committed composition | A character typed after it |
+|---|---|---|
+| 10 KB | converts in 23 µs, applies in 96 µs | converts in 158 µs, applies in 4.7 µs |
+| 1 MiB | converts in 1.81 ms, applies in 5.0 ms | converts in 15.2 ms, applies in 9.7 µs |
+
+```text
+10 KB note, 51 rounds, at the median: a committed composition converts in 22.945µs and applies in 95.841µs; the character after it converts in 157.615µs and applies in 4.654µs
+1 MiB note, 51 rounds, at the median: a committed composition converts in 1.805023ms and applies in 4.999399ms; the character after it converts in 15.198546ms and applies in 9.693µs
+```
+
+The first span is the bridge's own work on its copy of the kit's text
+(`delta_from_kit_edits`, `src/editor_bridge.rs`): it counts characters up
+to the edit's two byte offsets, and it applies the one edit to that copy
+through `itala_note::model::apply`, which walks a `&str`. A composition's
+edit begins at 0 and ends at the length of the note, so the bridge counts
+the note once and its application of the edit copies nothing before or
+after it. A character typed at the end is counted twice over, and its
+application walks to the end of the note to find where the character
+goes. The second span is `DocHandle::apply` on the buffer
+(`DocBuffer::apply`, `crates/itala-note/src/buffer.rs`), and there the
+order turns: it removes the edit's span from the buffer's rope and inserts
+the edit's text, so an insertion at the end costs about 10 µs and a
+replacement of the whole note about 5 ms, which is the engine taking a
+whole note out and putting a new one in for a change of two characters.
+These are debug builds on the test platform, with no rasterising; the
+keystroke's 15.2 ms of conversion here was 7.5 ms on the release build in
+a window ([G8.9](#g89-keystrokes-in-a-real-window)), and the composition's
+numbers in a window were not measured.
+
+### G9.6 The tests fail when the bridge drops the events
+
+`evidence/g9-mutation.sh` replaces the one line in which the bridge's
+subscription forwards the kit's event, runs the file, and puts the bridge
+back. Under it all seven tests fail, six of them at the same assertion and
+the seventh at its first read of a delta that never came:
+
+```text
+running 7 tests
+
+thread 'a_composition_that_replaces_a_selection_is_one_edit_too' (498767) panicked at tests/composition.rs:191:9:
+assertion `left == right` failed: one more event with one edit
+  left: (0, 0, 0)
+ right: (1, 1, 1)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test a_composition_that_replaces_a_selection_is_one_edit_too ... FAILED
+```
+
+```text
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `--test composition`
+exit=101
+bridge after:  b562be38a79ce8dbb098e925df1ce1ebd3521c960421ad03e999061784ffd1ef
+bridge restored
+```
+
+The first six assertions read `left: (0, 0, 0) right: (1, 1, 1)`: the bridge
+received nothing, because its subscription did nothing with what the kit
+sent. A first run of the same mutation, made when the file had six tests,
+is kept as `evidence/g9-mutation-first.txt`.
+
+### G9.7 A real IME: not verified here
+
+No input method took part. This host has ibus 1.5.29 installed, with
+engines, and it is not running in the owner's session; the compositor
+advertises both `zwp_text_input_manager_v3`, which an application uses for
+text input, and `zwp_input_method_manager_v2`, which an input method uses
+([G3](#g3-linux-run)). Starting an input method changes the owner's
+session, which this run does not do unasked; and there is no way here to
+send it a key: the computer-use tool was unavailable in this session as it
+was at [G7](#g79-in-a-real-window), and no other automation was used. What
+stays unknown is what only a real input method shows: whether the
+platform's handler calls the same methods in the same order as `TestInput`
+does, where the candidate window appears, how the preedit is drawn under
+the marked range, and what a redraw of the preedit costs in a window. ED-9
+of `ui-edit` is where that check belongs.
+
+### G9.8 Against the spec
+
+The chunk asks for two things, and both are on record.
+
+- "Exercise CJK composition against the Editor with
+  `gpui_kit::test::TestInput`, or a real IME if one is installed, and check
+  that preedit emits no delta and the commit is one edit." Done through
+  `TestInput` ([G9.3](#g93-green-preedit-silent-the-commit-is-one-edit));
+  a real IME is recorded as not verified here
+  ([G9.7](#g97-a-real-ime-not-verified-here)).
+- "Record not testable here with the reason where that is the truth." The
+  reason is in [G9.7](#g97-a-real-ime-not-verified-here).
+
+The acceptance line, "IME result recorded: preedit silent, commit is one
+edit, or not testable, with why", is met by the first branch. For
+`ui-edit` the gate leaves three things: a committed composition arrives as
+one edit over the whole note, and so do the two neighbours in
+[G9.4](#g94-what-the-kit-reports-and-what-the-bridge-makes-of-it); the
+engine's `apply` of that edit costs time in proportion to the note; and the
+bridge's narrowing of the edit is a change to weigh, under the spec's rule
+that any change to how kit undo behaves is asked for first.
+
 ## G10 Accessibility tree
 
 **Question:** what do the kit `Editor`, the kit `Tree` and a status bar
@@ -15934,6 +16406,1904 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
 }
 ```
 
+## G11 Native dialogs
+
+**Question:** does the folder picker work here? The spec asks that
+`App::prompt_for_paths` with directories enabled returns a path on this
+session, or that its error is recorded; and it asks how the picker behaves
+on a Wayland session without a portal helper, which decides how prominent a
+typed-path fallback must be.
+
+**Pass means:** a path that came back from the call on this machine, or the
+error the call returned, in the note.
+
+**Result:** on the desktop's own session the call reached the portal, which
+handed it to its COSMIC backend 1.1 ms after the call and returned the
+handle 0.1 ms later, and nothing answered the dialog in two runs of 20
+seconds each, so a path coming back from the desktop's own dialog is not
+verified
+([G11.5](#g115-on-the-desktops-own-session)). The rest of the way is. On a
+private bus, against a stand-in for the portal, the same call brought a
+folder back as `Ok(Some(["/tmp/g11-folder-T4gVB7"]))` in 309 ms
+([G11.4](#g114-with-a-stand-in-portal-on-a-private-bus)), and with no
+portal on the bus it failed in 3 ms with a zbus error, not with the kit's
+message for a missing portal
+([G11.3](#g113-with-no-portal-on-the-bus)). Four things in it for
+`ui-edit`. On Linux the kit's picker is a call to the desktop portal and
+nothing else. An app cannot look for the kit's portal-missing message: with
+no portal the call fails with `Portal request failed` and a zbus error, so
+every `Err` has to mean that the picker did not open, and the typed-path
+fallback has to stand behind every `Err`. A dialog dismissed and a dialog
+that failed come back alike, as `Ok(None)`. And the kit's `prompt` becomes
+the portal's `accept_label`, which ashpd documents as the string shown on
+the accept button. The experiments also went wrong four times on the way,
+two of them on the owner's session or the machine; each is in
+[G11.6](#g116-what-went-wrong-on-the-way).
+
+### G11.1 What the scratch crate gained
+
+The first argument of the scratch binary may now be `--g11`, followed by a
+number of seconds or nothing. The app then opens the workbench's window as
+Itala's vault-open screen would have a window, waits half a second, asks
+for one folder with `files` off and `directories` on, prints what came
+back, and ends. A second task ends the run if no answer has come after the
+wait, because the kit hands back nothing with which a request could be
+closed. `src/picker.rs`, whole:
+
+```rust
+//! G11: `App::prompt_for_paths` with directories enabled, asked once, with
+//! the answer printed and the app ended.
+//!
+//! The workbench window is opened first, as Itala's vault-open screen would
+//! have a window of its own: on Linux the kit names its connection's current
+//! window as the dialog's parent (`prompt_for_paths`, `gpui_platform_linux`
+//! 0.3.0, `src/linux/platform.rs`), and hands the call to the desktop
+//! portal. A second task ends the run when no answer has come after the
+//! wait: the kit hands back no handle to close a request with.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App, PathPromptOptions, SharedString};
+
+/// How long the run waits for an answer when the arguments give no wait.
+pub const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+
+/// How long the run lets the workbench's window come up before it asks, so
+/// that the dialog has a window to belong to.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// The run's options: one folder, with a prompt of its own.
+fn options() -> PathPromptOptions {
+    PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(SharedString::from("G11: choose a folder")),
+    }
+}
+
+/// A duration in whole milliseconds, for the report.
+const fn millis(duration: Duration) -> u128 {
+    duration.as_millis()
+}
+
+/// Opens the workbench, waits for its window, asks for one folder, prints
+/// the answer and ends the app. `wait` is how long the run waits for the
+/// answer before it ends with that fact instead.
+pub fn run(wait: Duration) -> impl FnOnce(&mut App) + 'static {
+    move |cx: &mut App| {
+        crate::workbench::open(cx, None, false).detach();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let asked = Instant::now();
+            let mut answer = cx.update(|cx| {
+                let options = options();
+                println!(
+                    "g11 picker asked: files={} directories={} multiple={} prompt={:?}",
+                    options.files,
+                    options.directories,
+                    options.multiple,
+                    options.prompt.as_ref().map(SharedString::as_str)
+                );
+                cx.prompt_for_paths(options)
+            });
+            match (&mut answer).await {
+                Ok(result) => println!(
+                    "g11 picker answered after {} ms: {result:?}",
+                    millis(asked.elapsed())
+                ),
+                Err(_) => println!("g11 picker: the channel closed without an answer"),
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SETTLE + wait).await;
+            println!(
+                "g11 picker: no answer within {} ms; ending the run",
+                millis(wait)
+            );
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+}
+```
+
+`src/main.rs` and `src/lib.rs` carry the argument and the module; their
+diff is in [G9.1](#g91-what-the-scratch-crate-gained). Every run below ran
+the release binary of `evidence/g9-check.sh`, sha256 `6ef2377750432bc7`, on
+the desktop session's Wayland display, in the environment `g8-run.sh`
+builds: the owner's own session, seen through a private bus or its own.
+
+### G11.2 What the kit does with the call
+
+Read from the kit at the pinned version. On Linux `App::prompt_for_paths`
+asks its Wayland connection for a window identifier, awaits it, and builds
+a request titled "Open Folder" when `directories` is set, with `modal`
+set, the `prompt` as the accept label, and the `multiple` and `directory`
+flags as given, and sends it to the desktop portal through ashpd; the
+`files` flag is not passed on (`prompt_for_paths`,
+`gpui_platform_linux` 0.3.0, `src/linux/platform.rs`, 818 to 876). Only
+ashpd's `PortalNotFound` becomes the kit's `FILE_PICKER_PORTAL_MISSING`,
+"Couldn't open file picker due to missing xdg-desktop-portal
+implementation."; a response that is not a success becomes `Ok(None)`.
+
+On the wire (`ashpd` 0.14.3, `src/proxy.rs` and `src/desktop/request.rs`):
+the client makes up a token that begins with `ashpd_`, listens for the
+`Response` signal of `org.freedesktop.portal.Request` on
+`/org/freedesktop/portal/desktop/request/` followed by its own unique name
+and the token, and calls `org.freedesktop.portal.FileChooser.OpenFile` with
+the parent window, the title and the options. The portal answers with that
+path and emits `Response` there: 0 with `uris`, 1 for a dialog dismissed,
+2 for any other outcome.
+
+**Why the kit's message for a missing portal is hard to reach.** Before the
+first call ashpd reads the portal's `version` property (`new_desktop`,
+`src/proxy.rs`). If that read fails because no process owns the name, the
+failure is swallowed and version 1 assumed; `PortalNotFound` is made only
+from an `InvalidArgs` error whose details name the interface. So with no
+portal on the bus the failure surfaces at `OpenFile`, as a zbus error
+inside the kit's "Portal request failed", and never as the message that
+names the cause.
+
+**What else the kit asks of the portal at a start.** The trace shows the
+app reading six settings through `org.freedesktop.portal.Settings` and
+watching five for changes: `color-scheme` and `reduced-motion` of
+`org.freedesktop.appearance`, `cursor-size`, `cursor-theme` and
+`text-scaling-factor` of `org.gnome.desktop.interface`, and `button-layout`
+of `org.gnome.desktop.wm.preferences`. With no portal on the bus these
+calls fail too, and the app still started and reached its call.
+
+### G11.3 With no portal on the bus
+
+`evidence/g11-run.sh private` starts a session bus from its own
+configuration (`g11-none.bus.conf`): the session bus as
+`/usr/share/dbus-1/session.conf` has it, without the service directories,
+so that nothing on it is ever started on demand. The app is the bus's only
+client. What it printed (`g11-none.out`):
+
+```text
+g11 picker asked: files=false directories=true multiple=false prompt=Some("G11: choose a folder")
+g11 picker answered after 3 ms: Err(Portal request failed: org.freedesktop.zbus.Error: The name org.freedesktop.portal.Desktop was not provided by any .service files)
+```
+
+```text
+date: 2026-12-17T05:50:28+08:00
+mode: a private session bus, with no portal on it
+bus: unix:path=/tmp/dbus-NMUFzk3W9W,guid=f26141cc19430f60f1394ef56b2307a4
+binary: ../target/release/itala-gpui-spike
+sha256: 6ef2377750432bc7b512c0f84566c22754605ef33817e8506faa7be7ad323187
+session: XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=COSMIC WAYLAND_DISPLAY=wayland-1
+
+$ ../target/release/itala-gpui-spike --g11 10
+exit=0
+```
+
+The bus itself refused the call in the same millisecond, since nobody owned
+the name (`g11-none.trace.txt`, the first messages after the call):
+
+```text
+      0.0 ms error          org.freedesktop.DBus -> :1.1
+                  org.freedesktop.DBus.Error.ServiceUnknown
+                  string "The name org.freedesktop.portal.Desktop was not provided by any .service files"
+```
+
+So the spec's open question has this answer for a session without a portal:
+the picker does not open, the call returns in milliseconds with an `Err`
+whose text is a zbus error naming the portal, and the kit's message for a
+missing portal is not what comes back. The app ended by itself with exit 0.
+
+### G11.4 With a stand-in portal on a private bus
+
+To see what the kit sends and what it makes of each answer without a person
+at the screen, `evidence/g11-portal.py` owns the portal's name on the
+private bus and answers as the portal would. It reports `version` 4, takes
+`OpenFile` with the signature `ssa{sv}`, exports a `Request` at the handle
+the caller's own `handle_token` asks for, and emits `Response` there 300 ms
+after its reply, as a dialog that was shown and then answered would. It
+answers 0 with one URI, 1, or 2, as asked on its command line. It stands
+for the portal's contract as ashpd relies on it, and for nothing else: no
+window exists, and what the desktop's dialog does is not in these runs.
+
+| Run | The stand-in answered | The kit returned | After |
+|---|---|---|---|
+| `g11-uris` | 0, `uris` = `file:///tmp/g11-folder-T4gVB7` | `Ok(Some(["/tmp/g11-folder-T4gVB7"]))` | 309 ms |
+| `g11-cancel` | 1 | `Ok(None)` | 308 ms |
+| `g11-other` | 2 | `Ok(None)` | 308 ms |
+
+The URI is turned into a path, and a dismissal and a failure are the same
+answer to the app. What the stand-in saw and sent (`g11-uris.portal`):
+
+```text
+portal ready on unix:path=/tmp/dbus-U4K95O9CDS,guid=c676a885188086e5d81d613a6b2307b3 as :1.1
+Properties.GetAll org.freedesktop.portal.Settings from :1.2
+Properties.GetAll org.freedesktop.portal.Settings from :1.2
+Properties.GetAll org.freedesktop.portal.FileChooser from :1.2
+OpenFile parent_window='wayland:tRWmJvtsrfBM6DmNA45srNsmhtlvmM8r' title='Open Folder' options={'handle_token': 'ashpd_eV0QCjcEc7', 'accept_label': 'G11: choose a folder', 'modal': True, 'multiple': False, 'directory': True} from :1.2
+Response 0 {'uris': ['file:///tmp/g11-folder-T4gVB7']} on /org/freedesktop/portal/desktop/request/1_2/ashpd_eV0QCjcEc7
+```
+
+The call as the bus carried it, and the answer (`g11-uris.trace.txt`): the
+parent window is the Wayland identifier the kit asked its connection for,
+the title is the kit's, and the options are the token ashpd made, the
+prompt as `accept_label`, `modal`, `multiple` and `directory`. `files` is
+nowhere in them, as the code said.
+
+```text
+      0.0 ms method call                    :1.2 -> org.freedesktop.portal.Desktop [...]
+                  org.freedesktop.portal.FileChooser.OpenFile
+                  string "wayland:tRWmJvtsrfBM6DmNA45srNsmhtlvmM8r"
+                  string "Open Folder"
+                  array [
+                  dict entry(
+                  string "handle_token"
+                  variant             string "ashpd_eV0QCjcEc7"
+                  )
+                  dict entry(
+                  string "accept_label"
+                  variant             string "G11: choose a folder"
+                  )
+                  dict entry(
+                  string "modal"
+                  variant             boolean true
+                  )
+                  dict entry(
+                  string "multiple"
+                  variant             boolean false
+                  )
+                  dict entry(
+                  string "directory"
+                  variant             boolean true
+                  )
+                  ]
+      0.8 ms method return                   :1.1 -> :1.2
+                  reply to 51
+                  object path "/org/freedesktop/portal/desktop/request/1_2/ashpd_eV0QCjcEc7"
+    301.5 ms signal                         :1.1 -> (broadcast) [.../request/1_2/ashpd_eV0QCjcEc7]
+                  org.freedesktop.portal.Request.Response
+                  uint32 0
+                  array [
+                  dict entry(
+                  string "uris"
+                  variant             array [
+                  string "file:///tmp/g11-folder-T4gVB7"
+                  ]
+                  )
+                  ]
+```
+
+After the answer both of the app's connections left the bus
+(`g11-uris.trace.txt`, the last messages). The run ended with exit 0. It
+makes no `Close` call on the request: the request was answered, and ashpd
+drops it there.
+
+### G11.5 On the desktop's own session
+
+`evidence/g11-run.sh session` runs the same binary on the session's own
+bus, `unix:path=/run/user/1000/bus`, with `dbus-monitor` on the portal's
+traffic. The owner's portal is `xdg-desktop-portal` 1.18.4 with the COSMIC
+backend 1.12.0 and the GTK backend 1.15.1 (`dpkg-query`). The run waits 20
+seconds and ends itself; nobody answers the dialog, because the
+computer-use tool is unavailable in this session and no other automation
+was used. What it printed (`g11-session.out`):
+
+```text
+g11 picker asked: files=false directories=true multiple=false prompt=Some("G11: choose a folder")
+g11 picker: no answer within 20000 ms; ending the run
+```
+
+```text
+date: 2026-12-17T05:55:56+08:00
+mode: the desktop session's own bus
+bus: unix:path=/run/user/1000/bus
+binary: ../target/release/itala-gpui-spike
+sha256: 6ef2377750432bc7b512c0f84566c22754605ef33817e8506faa7be7ad323187
+session: XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=COSMIC WAYLAND_DISPLAY=wayland-1
+
+$ ../target/release/itala-gpui-spike --g11 20
+exit=0
+```
+
+**The call was accepted.** The portal took the call, found the owner of
+`org.freedesktop.impl.portal.desktop.cosmic`, and passed the request on as
+`org.freedesktop.impl.portal.FileChooser.OpenFile` with the same options
+and an application id, 1.1 ms after the app's call; 0.1 ms after that the
+portal handed the handle back to the app, which it has only once the
+backend has taken the request (`g11-session.trace.txt`, the first
+messages):
+
+```text
+      0.0 ms method call                 :1.1358 -> org.freedesktop.portal.Desktop [...]
+                  org.freedesktop.portal.FileChooser.OpenFile
+                  string "wayland:rlHKOEHIdClHKdLyIsXkVSmVJn1fpcfD"
+                  string "Open Folder"
+                  array [
+                  dict entry(
+                  string "handle_token"
+                  variant             string "ashpd_dXHi01xtUX"
+                  )
+                  dict entry(
+                  string "accept_label"
+                  variant             string "G11: choose a folder"
+                  )
+                  dict entry(
+                  string "modal"
+                  variant             boolean true
+                  )
+                  dict entry(
+                  string "multiple"
+                  variant             boolean false
+                  )
+                  dict entry(
+                  string "directory"
+                  variant             boolean true
+                  )
+                  ]
+      1.1 ms method call                   :1.72 -> :1.158 [...]
+                  org.freedesktop.impl.portal.FileChooser.OpenFile
+                  object path "/org/freedesktop/portal/desktop/request/1_1358/ashpd_dXHi01xtUX"
+                  string "zcode"
+                  string "wayland:rlHKOEHIdClHKdLyIsXkVSmVJn1fpcfD"
+                  string "Open Folder"
+                  array [
+                  dict entry(
+                  string "accept_label"
+                  variant             string "G11: choose a folder"
+                  )
+                  dict entry(
+                  string "modal"
+                  variant             boolean true
+                  )
+                  dict entry(
+                  string "multiple"
+                  variant             boolean false
+                  )
+                  dict entry(
+                  string "directory"
+                  variant             boolean true
+                  )
+                  ]
+      1.2 ms method return                  :1.72 -> :1.1358
+                  reply to 49
+                  object path "/org/freedesktop/portal/desktop/request/1_1358/ashpd_dXHi01xtUX"
+      2.8 ms signal         org.freedesktop.DBus -> (broadcast) [/org/freedesktop/DBus]
+                  org.freedesktop.DBus.NameOwnerChanged
+                  string ":1.1360"
+                  string ""
+                  string ":1.1360"
+```
+
+The application id is `zcode`. The run was started from the editor's own
+unit, in the cgroup `app-zcode-22372.scope`; that the portal takes an
+application's name from the unit it runs in is an inference from these two
+facts, not something read in the portal's source.
+
+**What happened next is read from the traffic alone.** Three connections
+that were not there before joined the session bus in the next 50 ms. The
+first, 2.8 ms after the call, watched the interface and theme settings of
+COSMIC (`com.system76.CosmicTk`, `com.system76.CosmicTheme.Mode`,
+`com.system76.CosmicTheme.Dark`); the other two each read one setting
+through the portal, the colour scheme and the button layout, and left. A
+new COSMIC window would do all of that, so the reading is that the
+backend's dialog was built; that is an inference from the traffic, not a
+sight of a window. No `Response` came from the backend to the portal, or
+from the portal to the app, in the 18.5 seconds the app waited.
+
+**When the app left, the request was gone.** The app's two names left the
+bus, and 0.4 ms later the portal sent `Close` for the request to the
+backend, which answered that it had no such object
+(`g11-session.trace.txt`, the last messages of the request):
+
+```text
+  18554.2 ms signal         org.freedesktop.DBus -> (broadcast) [/org/freedesktop/DBus]
+                  org.freedesktop.DBus.NameOwnerChanged
+                  string ":1.1359"
+                  string ":1.1359"
+                  string ""
+  18554.7 ms signal         org.freedesktop.DBus -> (broadcast) [/org/freedesktop/DBus]
+                  org.freedesktop.DBus.NameOwnerChanged
+                  string ":1.1358"
+                  string ":1.1358"
+                  string ""
+  18555.1 ms method call                   :1.72 -> :1.158 [.../request/1_1358/ashpd_dXHi01xtUX]
+                  org.freedesktop.impl.portal.Request.Close
+  18555.4 ms error                        :1.158 -> :1.72
+                  org.freedesktop.DBus.Error.UnknownObject
+                  string "Unknown object '/org/freedesktop/portal/desktop/request/1_1358/ashpd_dXHi01xtUX'"
+```
+
+The backend had dropped the request before the portal's `Close` arrived,
+and had answered nothing on its way. The likeliest reading is that the
+backend watches the caller's name as the portal does and drops the request
+when the name leaves, which would take its dialog with it. Whether a
+dialog was on the screen at all, and whether it left the screen when the
+app did, was not observed: this session can take no screenshot and list no
+window, and the user journal, where the portal might have written, is open
+to the `systemd-journal` group only. If a folder dialog is still open on
+the owner's desktop, it is one of these two.
+
+Two runs were made, at 05:52 and at 05:56 on 2026-12-17, and behaved
+alike. The first was captured with four match rules, which left out the
+backend's own signals; the second, on record here, with six.
+
+### G11.6 What went wrong on the way
+
+Four things in the experiments went wrong, and each touched the owner's
+session or the machine. All are repaired in the scripts on record.
+
+- **A second portal, on a private bus.** The first probe of the stand-in
+  ran on a bus started by `dbus-run-session`, which has the session's
+  service directories; and the stand-in of that moment released the
+  portal's name as soon as it had it, because the object that holds the
+  name was dropped. A `gdbus` call to the name then started the installed
+  portal on demand, on that bus: a second `xdg-desktop-portal` (process
+  474345) with the GTK (474366) and COSMIC (474400) frontends ran for
+  about a minute, and the probe's answer came from it. It may have put a
+  file dialog on the owner's screen. The three were stopped by hand, each
+  by its process id, after its environment was read to confirm the private
+  bus's address; the owner's own portal, processes 4309, 4391 and 5134,
+  was not touched and is running still with the same numbers. From then
+  on every private run used a bus without service directories, and the
+  stand-in keeps its name for as long as it runs
+  ([G11.3](#g113-with-no-portal-on-the-bus)).
+- **A function named `head`.** The first `g11-run.sh` wrote its header
+  through a function called `head`, which hid `/usr/bin/head` inside the
+  script, in a pipeline the function itself used. The first run recursed
+  until about 2,250 processes named `bash g11-run.sh` existed, by a count
+  taken while they ran; they lived about six minutes, at a load average
+  near 3, and were killed by pattern. The function is `write_header`
+  since.
+- **A heredoc cut short.** A patch to the runner was sent through a
+  heredoc whose text contained a line equal to the heredoc's own end
+  mark, so the shell took the rest of the patch as commands. A
+  `dbus-daemon` was started with no configuration to read and exited at
+  once, and a `dbus-monitor` exited. Nothing was started on the session's
+  own bus. The runner was then written whole.
+- **A hang that was the runner's.** In the first two complete runs the app
+  ended as soon as it had its answer, and the runner then waited 120
+  seconds: `run_app` is called in a command substitution, which reads
+  until every writer of its pipe is gone, and the watchdog started in the
+  background inside it held the pipe open for its whole sleep. An outer
+  timeout killed each run, and each left a private `dbus-daemon` running
+  (processes 491576 and 492754); both were stopped by hand. For a while
+  this was taken for the app not ending; the app was never at fault. The
+  watchdog's output is closed since.
+
+One more, small and unexplained: on one occasion `pgrep -a -f` listed
+nothing while the private bus it should have listed was running. Every
+later look before a kill was taken with `ps` instead.
+
+### G11.7 Against the spec
+
+The acceptance line, "Picker result or exact error recorded", is met
+twice over: the result, against the stand-in
+([G11.4](#g114-with-a-stand-in-portal-on-a-private-bus)), and the exact
+error, with no portal ([G11.3](#g113-with-no-portal-on-the-bus)). On the
+desktop's own session the call was accepted and not answered
+([G11.5](#g115-on-the-desktops-own-session)), which is recorded as not
+verified here rather than as green.
+
+The open question of the spec, how the picker behaves on a Wayland session
+without a portal helper, has an answer in two parts. Without a portal the
+call fails at once with an `Err` that an app cannot recognise by the kit's
+message, so a typed-path fallback has to stand behind every `Err`
+([G11.2](#g112-what-the-kit-does-with-the-call),
+[G11.3](#g113-with-no-portal-on-the-bus)). And where the portal is
+installed and not running, a session bus with the usual service
+directories starts it at the first call, as
+[G11.6](#g116-what-went-wrong-on-the-way) saw happen on a private one.
+
+For `ui-edit` the gate leaves four points: the picker is the portal's
+dialog, so its look, its filters and its behaviour on other desktops are
+the portal's and the backends'; `prompt` is the accept button's label;
+`Ok(None)` means dismissed or failed; and `prompt_for_paths` returns no
+handle, so an app that quits with the dialog open leaves the request to
+the portal. Here the backend's request was gone when the portal's `Close`
+reached it, and the dialog's fate was not seen.
+
+### G11.8 Scratch sources for G9 and G11
+
+The two new files and the two that carry the `--g11` argument, whole, as
+they were when the checks ran (`evidence/g9-after/` holds the copies).
+`src/picker.rs` is quoted where the run is
+([G11.1](#g111-what-the-scratch-crate-gained)). The two binaries the checks
+built, in the words of `sha256sum`:
+
+```text
+c9d9fc9987d2b908489509f372a832e6f4fc944717dc540bef87fc765ec3dcc5  target/debug/itala-gpui-spike
+6ef2377750432bc7b512c0f84566c22754605ef33817e8506faa7be7ad323187  target/release/itala-gpui-spike
+```
+
+`src/lib.rs`:
+
+```rust
+//! The scratch app's testable half. `main.rs` opens the workbench; this
+//! library target exists so the integration tests under `tests/` can drive
+//! the code the spike measures.
+
+pub mod backend;
+pub mod editor_bridge;
+pub mod latency;
+pub mod picker;
+pub mod start_clock;
+pub mod typing_window;
+pub mod vault_window;
+pub mod workbench;
+```
+
+`src/main.rs`:
+
+```rust
+//! The scratch app's entry point. G1 opened a single label; since G3 it
+//! opens the workbench defined in `workbench.rs`. Since G7 a vault directory
+//! may be named as the first argument: the app then starts a tokio runtime
+//! and opens a second window, `vault_window.rs`, which lists that vault. A
+//! second argument, the word `open`, has that window open the vault as soon
+//! as it is up. Since G8 the first argument may instead be `--g8`, followed
+//! by `start`, `type` or `type-large`: the runs of that gate. The workbench
+//! ends the app once its first frame is on its way, or a typing window
+//! (`typing_window.rs`) types 200 characters into a note, of 10 KB or of a
+//! mebibyte. A `start` run prints the stages of the start, from this
+//! function to the workbench's first frame. Since G9 the first argument may
+//! instead be `--g11`, followed by a number of seconds or nothing: the app
+//! then asks the desktop portal for one folder (`picker.rs`), prints what
+//! came back, and ends.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use itala_gpui_spike::backend::Backend;
+use itala_gpui_spike::latency::{large_note, ten_kilobyte_note};
+use itala_gpui_spike::picker;
+use itala_gpui_spike::start_clock::StartClock;
+use itala_gpui_spike::{typing_window, vault_window, workbench};
+
+/// The first argument of the G8 runs.
+const G8: &str = "--g8";
+
+/// The first argument of the G11 run.
+const G11: &str = "--g11";
+
+/// Prints `log` records of level Info and above to stderr, each with its
+/// level, so a run leaves the kit's own startup and error messages in its
+/// log. GPUI's platform and renderer layers log through `log`, and nothing
+/// else installs a logger in the scratch app.
+struct StderrLogger;
+
+static LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{}] [{}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// What follows `--g8`: which of the gate's runs the app performs. Any other
+/// word, or none, ends the app at once.
+#[derive(Debug, PartialEq, Eq)]
+enum G8Run {
+    /// The workbench ends the app with its first frame.
+    Start,
+    /// A typing window types into the note the gate names, of 10 KB.
+    Type,
+    /// The same into a note a hundred times as long.
+    TypeLarge,
+}
+
+fn g8_run(word: Option<&std::ffi::OsStr>) -> G8Run {
+    match word.and_then(std::ffi::OsStr::to_str) {
+        Some("start") => G8Run::Start,
+        Some("type") => G8Run::Type,
+        Some("type-large") => G8Run::TypeLarge,
+        Some(other) => {
+            eprintln!("unknown --g8 run `{other}`: start, type or type-large");
+            std::process::exit(2);
+        }
+        None => {
+            eprintln!("--g8 needs a run: start, type or type-large");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// How long the G11 run waits for the dialog's answer: the seconds that
+/// follow `--g11`, or the run's own wait.
+fn g11_wait(word: Option<&std::ffi::OsStr>) -> Duration {
+    let Some(seconds) = word.and_then(std::ffi::OsStr::to_str) else {
+        return picker::DEFAULT_WAIT;
+    };
+    if let Ok(seconds) = seconds.parse::<u64>() {
+        return Duration::from_secs(seconds);
+    }
+    eprintln!("--g11 takes a number of seconds or nothing: `{seconds}` is not one");
+    std::process::exit(2)
+}
+
+fn main() {
+    // The first instant of the start. Nothing of the app exists before it.
+    let clock = StartClock::begin();
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+
+    // `Assets` bundles the icons components draw; without them they render blank.
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    clock.app_built();
+    // The runtime is built before the first window and outlives them all.
+    let mut arguments = std::env::args_os().skip(1);
+    let first = arguments.next();
+    let g8 = match first.as_deref() {
+        Some(word) if word == G8 => Some(g8_run(arguments.next().as_deref())),
+        _ => None,
+    };
+    let g11 = match first.as_deref() {
+        Some(word) if word == G11 => Some(g11_wait(arguments.next().as_deref())),
+        _ => None,
+    };
+    // Any other first argument is a vault directory.
+    let vault = if g8.is_some() || g11.is_some() {
+        None
+    } else {
+        first
+    };
+    let backend = vault.map(|root| {
+        let backend = match Backend::start() {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => {
+                eprintln!("the runtime could not start: {error}");
+                std::process::exit(1);
+            }
+        };
+        (backend, PathBuf::from(root))
+    });
+    if g8.is_none() && g11.is_none() && backend.is_none() {
+        eprintln!("no vault directory was named: the vault window stays closed");
+    }
+    // The note a typing run opens, built here so that the run itself holds
+    // none of the time building it takes.
+    let typing = match &g8 {
+        Some(G8Run::Type) => Some(ten_kilobyte_note()),
+        Some(G8Run::TypeLarge) => Some(large_note()),
+        Some(G8Run::Start) | None => None,
+    };
+    let open_at_start = arguments.next().is_some_and(|word| word == "open");
+    app.run(move |cx| {
+        clock.run_entered();
+        workbench::init(cx);
+        let clock = (typing.is_none() && g11.is_none()).then_some(clock);
+        workbench::open(cx, clock, g8 == Some(G8Run::Start)).detach();
+        if let Some(wait) = g11 {
+            picker::run(wait)(cx);
+        }
+        if let Some((backend, root)) = &backend {
+            vault_window::open(cx, Arc::clone(backend), root.clone(), open_at_start).detach();
+        }
+        if let Some(note) = typing {
+            typing_window::open(cx, note).detach();
+        }
+    });
+}
+```
+
+`tests/composition.rs`:
+
+```rust
+//! G9: a CJK composition against the bridged editor, on the kit's test platform.
+//!
+//! `gpui_kit::test::TestInput` plays the platform's text-input handler the
+//! way the kit's own composition tests do
+//! (`tests/integration/input/composition.rs`, gpui-kit 1.0.0): it calls the
+//! handler a Wayland text-input or an XIM client would call, on the rendered
+//! `Editor`'s entity and bounds. It drives no real IME and no candidate
+//! window. After every step this file reads both sides: what the kit holds,
+//! what the engine holds, and what the bridge counted.
+//!
+//! The module imports what it uses instead of `use gpui_kit::*;`, for the
+//! reason `tests/editor_contract.rs` gives.
+
+use std::time::Duration;
+
+use gpui_kit::base::Root;
+use gpui_kit::component::input::EditorState;
+use gpui_kit::test::{TestInput, TestWindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Context, ElementInputHandler, Entity, IntoElement, ParentElement as _,
+    Render, Styled as _, TestAppContext, Window, WindowHandle, div, px, size,
+};
+use itala_gpui_spike::editor_bridge::KitEditorSurface;
+use itala_gpui_spike::latency::{large_note, ten_kilobyte_note};
+use itala_note::buffer::DocBuffer;
+use itala_note::editor::{DocHandle, EditorSurface as _};
+use itala_note::model::{DocumentDelta, Edit, Span};
+
+#[cfg(target_os = "macos")]
+const UNDO: &str = "cmd-z";
+#[cfg(not(target_os = "macos"))]
+const UNDO: &str = "ctrl-z";
+
+/// A note whose first three characters take one byte, four bytes and two
+/// UTF-16 units, so that at its end the byte offset (6), the UTF-16 index (4)
+/// and the engine's char offset (3) all differ.
+const NOTE: &str = "a🦀b";
+
+/// The window's root content: the bridge's view.
+struct Host {
+    surface: Entity<KitEditorSurface>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.surface.clone())
+    }
+}
+
+/// A bridged editor with the kit's editor focused and its caret at the end
+/// of the note.
+struct Bridged {
+    window: WindowHandle<Root>,
+    surface: Entity<KitEditorSurface>,
+    editor: Entity<EditorState>,
+}
+
+impl Bridged {
+    fn open(cx: &mut TestAppContext, text: &str) -> Self {
+        cx.update(gpui_kit::init);
+        let mut content = None;
+        let window = cx.open_window(size(px(800.), px(480.)), |window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx));
+            let surface = cx.new(|cx| KitEditorSurface::new(editor.clone(), cx));
+            content = Some((surface.clone(), editor.clone()));
+            let view = cx.new(|_cx| Host {
+                surface: surface.clone(),
+            });
+            Root::new(view, window, cx)
+        });
+        let (surface, editor) = content.expect("the window ran its builder");
+        let bridged = Self {
+            window,
+            surface,
+            editor,
+        };
+        bridged
+            .surface
+            .update(cx, |surface, _| {
+                surface.open(DocHandle::new(DocBuffer::new(text)))
+            })
+            .expect("the surface opens");
+        bridged.draw(cx);
+        // A click focuses the kit's editor, as the kit's own fixtures do.
+        cx.update_window(bridged.window.into(), |_, window, cx| {
+            window.click(("input", bridged.editor.entity_id()), cx);
+        })
+        .expect("the window is open");
+        // Put the caret at the end, wherever the click left it.
+        let end = text.len();
+        bridged
+            .editor
+            .update(cx, |editor, cx| editor.set_selected_range(end..end, cx));
+        bridged.draw(cx);
+        bridged
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("the window is open");
+    }
+
+    /// Runs one composition step and returns what the step read off the
+    /// handler. The step has the window to itself, and the update it runs in
+    /// ends before the step returns, so the bridge's subscriber has run.
+    fn step<R>(
+        &self,
+        cx: &mut TestAppContext,
+        step: impl FnOnce(&mut TestInput, &mut App) -> R,
+    ) -> R {
+        let read = cx
+            .update_window(self.window.into(), |_, window, cx| {
+                let bounds = window.find(("input", self.editor.entity_id())).bounds();
+                let handler = ElementInputHandler::new(bounds, self.editor.clone());
+                let mut input = TestInput::new(handler, window);
+                step(&mut input, cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        read
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        cx.update_window(self.window.into(), |_, window, cx| window.press(key, cx))
+            .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    fn engine_text(&self, cx: &TestAppContext) -> String {
+        cx.update(|cx| {
+            self.surface
+                .read(cx)
+                .doc()
+                .expect("a document is open")
+                .text()
+        })
+    }
+
+    fn kit_text(&self, cx: &TestAppContext) -> String {
+        cx.update(|cx| self.editor.read(cx).text().to_string())
+    }
+
+    /// The bridge's three counters: events received, events forwarded, and
+    /// edits inside them.
+    fn counts(&self, cx: &TestAppContext) -> (usize, usize, usize) {
+        let stats = cx.update(|cx| self.surface.read(cx).stats());
+        (
+            stats.events_received,
+            stats.events_forwarded,
+            stats.edits_forwarded,
+        )
+    }
+
+    /// The last delta the bridge sent to the engine, with the bridge's last
+    /// error, which must be `None` whenever a delta went through.
+    fn last_delta(&self, cx: &TestAppContext) -> Option<DocumentDelta> {
+        cx.update(|cx| {
+            let surface = self.surface.read(cx);
+            assert_eq!(
+                surface.stats().rejected,
+                0,
+                "the bridge refused an edit: {:?}",
+                surface.stats().last_error
+            );
+            surface.last_delta().cloned()
+        })
+    }
+
+    /// A step that must have changed nothing on the engine's side: the bridge
+    /// received nothing and built no delta, the engine still holds `engine`,
+    /// and the kit holds `kit`.
+    fn assert_silent(&self, cx: &TestAppContext, engine: &str, kit: &str) {
+        assert_eq!(
+            self.counts(cx),
+            (0, 0, 0),
+            "the kit sent an edit while text was marked"
+        );
+        assert_eq!(self.last_delta(cx), None, "a delta was built");
+        assert_eq!(self.engine_text(cx), engine, "engine text");
+        assert_eq!(self.kit_text(cx), kit, "kit text");
+    }
+
+    /// A step that must have reached the engine as one more event, counted
+    /// from `before`, with one edit in it.
+    fn assert_one_more_edit(
+        &self,
+        cx: &TestAppContext,
+        before: (usize, usize, usize),
+        text: &str,
+    ) -> DocumentDelta {
+        assert_eq!(
+            self.counts(cx),
+            raised(before),
+            "one more event with one edit"
+        );
+        assert_eq!(self.engine_text(cx), text, "engine text");
+        assert_eq!(self.kit_text(cx), text, "kit text");
+        let delta = self.last_delta(cx).expect("a delta was forwarded");
+        assert_eq!(delta.edits.len(), 1, "one edit in the delta");
+        delta
+    }
+}
+
+/// The bridge's three counters after one more event with one edit in it.
+fn raised(before: (usize, usize, usize)) -> (usize, usize, usize) {
+    (before.0 + 1, before.1 + 1, before.2 + 1)
+}
+
+/// The engine's edit that replaces all of `before` with `after`.
+fn replaces_all(before: &str, after: &str) -> Edit {
+    Edit {
+        span: Span::new(0, before.chars().count()).expect("the whole text is a valid span"),
+        text: after.into(),
+    }
+}
+
+/// The marked range the handler reports after one composition step.
+fn compose(
+    bridged: &Bridged,
+    cx: &mut TestAppContext,
+    text: &str,
+) -> Option<std::ops::Range<usize>> {
+    bridged.step(cx, |input, cx| {
+        input.compose_text(
+            None,
+            text,
+            Some(text.encode_utf16().count()..text.encode_utf16().count()),
+            cx,
+        );
+        input.marked_text_range(cx)
+    })
+}
+
+/// The marked range the handler reports after one commit.
+fn commit(
+    bridged: &Bridged,
+    cx: &mut TestAppContext,
+    text: &str,
+) -> Option<std::ops::Range<usize>> {
+    bridged.step(cx, |input, cx| {
+        input.commit_text(text, cx);
+        input.marked_text_range(cx)
+    })
+}
+
+#[gpui_kit::test]
+fn preedit_is_silent_and_the_commit_is_one_edit(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    bridged.assert_silent(cx, NOTE, NOTE);
+
+    // The pinyin preedit, marked from the caret: one unit, then two.
+    assert_eq!(compose(&bridged, cx, "n"), Some(4..5));
+    bridged.assert_silent(cx, NOTE, "a🦀bn");
+    assert_eq!(compose(&bridged, cx, "ni"), Some(4..6));
+    bridged.assert_silent(cx, NOTE, "a🦀bni");
+    // The candidates turn the pinyin into hanzi. Still marked, still silent.
+    assert_eq!(compose(&bridged, cx, "你好"), Some(4..6));
+    bridged.assert_silent(cx, NOTE, "a🦀b你好");
+
+    assert_eq!(commit(&bridged, cx, "你好"), None);
+    bridged.assert_one_more_edit(cx, (0, 0, 0), "a🦀b你好");
+    assert_eq!(
+        bridged.step(cx, |input, cx| input
+            .selected_text_range(cx)
+            .map(|it| it.range)),
+        Some(6..6),
+        "the caret sits after the committed text"
+    );
+}
+
+#[gpui_kit::test]
+fn the_committed_composition_is_one_edit_over_the_whole_text(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    compose(&bridged, cx, "ni");
+    compose(&bridged, cx, "你好");
+    let before = bridged.counts(cx);
+    assert_eq!(commit(&bridged, cx, "你好"), None);
+    // The kit reports the commit against the text from before the composition
+    // began, since it never reported the preedit. The bridge turns that into
+    // one edit that replaces the whole note.
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b你好").edits,
+        vec![replaces_all(NOTE, "a🦀b你好")]
+    );
+
+    // A character committed with no preedit is one edit of its own: here an
+    // insertion at the engine's char offset 5, after a, the crab, b, 你, 好.
+    let before = bridged.counts(cx);
+    commit(&bridged, cx, "x");
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b你好x").edits,
+        vec![Edit {
+            span: Span::new(5, 5).expect("an empty span is valid"),
+            text: "x".into(),
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn one_undo_step_takes_the_committed_composition_back(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    compose(&bridged, cx, "ni");
+    compose(&bridged, cx, "你好");
+    let before = bridged.counts(cx);
+    commit(&bridged, cx, "你好");
+    bridged.assert_one_more_edit(cx, before, "a🦀b你好");
+
+    let before = bridged.counts(cx);
+    bridged.press(cx, UNDO);
+    bridged.assert_one_more_edit(cx, before, NOTE);
+    // Nothing is left to undo: the kit's history held the composition as one
+    // step and started over when the note was opened.
+    bridged.press(cx, UNDO);
+    assert_eq!(
+        bridged.counts(cx),
+        raised(before),
+        "nothing more reached the bridge"
+    );
+    assert_eq!(bridged.engine_text(cx), NOTE);
+    assert_eq!(bridged.kit_text(cx), NOTE);
+}
+
+#[gpui_kit::test]
+fn a_composition_that_replaces_a_selection_is_one_edit_too(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    // The replacement range is document-relative and counts UTF-16 units:
+    // 1..3 is the crab. No such range ever reaches the engine.
+    let marked = bridged.step(cx, |input, cx| {
+        input.compose_text(Some(1..3), "に", Some(1..1), cx);
+        input.marked_text_range(cx)
+    });
+    assert_eq!(marked, Some(1..2));
+    bridged.assert_silent(cx, NOTE, "aにb");
+
+    let before = bridged.counts(cx);
+    assert_eq!(commit(&bridged, cx, "蟹"), None);
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a蟹b").edits,
+        vec![replaces_all(NOTE, "a蟹b")]
+    );
+}
+
+#[gpui_kit::test]
+fn a_cancelled_composition_changes_nothing(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    assert_eq!(compose(&bridged, cx, "ni"), Some(4..6));
+    // An empty preedit cancels.
+    assert_eq!(compose(&bridged, cx, ""), None);
+    bridged.assert_silent(cx, NOTE, NOTE);
+
+    // The next edit is one event with one edit. The kit still holds the text
+    // from before the cancelled composition as the composition's origin, so
+    // this edit also covers the whole text.
+    let before = bridged.counts(cx);
+    assert_eq!(commit(&bridged, cx, "你"), None);
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b你").edits,
+        vec![replaces_all(NOTE, "a🦀b你")]
+    );
+}
+
+#[gpui_kit::test]
+fn an_unmarked_preedit_is_kept_and_forwarded_once(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, NOTE);
+    compose(&bridged, cx, "に");
+    assert_eq!(compose(&bridged, cx, "日本"), Some(4..6));
+    bridged.assert_silent(cx, NOTE, "a🦀b日本");
+
+    // Android keyboards end a composition with unmark alone. The kit keeps the
+    // text and reports it once, again against the text from before.
+    let before = bridged.counts(cx);
+    assert_eq!(
+        bridged.step(cx, |input, cx| {
+            input.unmark_text(cx);
+            input.marked_text_range(cx)
+        }),
+        None
+    );
+    assert_eq!(
+        bridged.assert_one_more_edit(cx, before, "a🦀b日本").edits,
+        vec![replaces_all(NOTE, "a🦀b日本")]
+    );
+}
+
+/// The bridge's spans for its last event: from the event's arrival to the
+/// delta being built, and from there to `DocHandle::apply` returning.
+#[derive(Clone, Copy)]
+struct Spans {
+    conversion: Duration,
+    apply: Duration,
+}
+
+impl Spans {
+    fn read(bridged: &Bridged, cx: &TestAppContext) -> Self {
+        let times = cx
+            .update(|cx| bridged.surface.read(cx).last_times())
+            .expect("the bridge handled an event");
+        Self {
+            conversion: times
+                .apply_entered
+                .unwrap_or(times.entered)
+                .duration_since(times.entered),
+            apply: times
+                .apply_returned
+                .unwrap_or_else(|| times.apply_entered.unwrap_or(times.entered))
+                .duration_since(times.apply_entered.unwrap_or(times.entered)),
+        }
+    }
+}
+
+/// The median of an odd number of spans, taken per span.
+fn median(values: &[Spans]) -> Spans {
+    let middle = |pick: fn(Spans) -> Duration| {
+        let mut each: Vec<Duration> = values.iter().map(|spans| pick(*spans)).collect();
+        each.sort_unstable();
+        each[each.len() / 2]
+    };
+    Spans {
+        conversion: middle(|spans| spans.conversion),
+        apply: middle(|spans| spans.apply),
+    }
+}
+
+#[gpui_kit::test]
+fn a_committed_composition_is_an_edit_over_the_whole_note_at_both_sizes(cx: &mut TestAppContext) {
+    // Indicative numbers from the test platform, a debug build and no
+    // rasterising, as G8's headless run was. A window gives the real ones.
+    for (name, note) in [("10 KB", ten_kilobyte_note()), ("1 MiB", large_note())] {
+        let bridged = Bridged::open(cx, &note);
+        let chars = note.chars().count();
+        let mut compositions = Vec::new();
+        let mut characters = Vec::new();
+        for round in 0..51 {
+            compose(&bridged, cx, "ni");
+            commit(&bridged, cx, "你好");
+            compositions.push(Spans::read(&bridged, cx));
+            let delta = bridged.last_delta(cx).expect("the commit was forwarded");
+            assert_eq!(delta.edits.len(), 1);
+            assert_eq!(delta.edits[0].span.start, 0);
+            assert_eq!(delta.edits[0].span.end, chars + round * 3);
+            assert_eq!(bridged.kit_text(cx), bridged.engine_text(cx));
+
+            commit(&bridged, cx, "x");
+            characters.push(Spans::read(&bridged, cx));
+            let delta = bridged.last_delta(cx).expect("the character was forwarded");
+            assert_eq!(delta.edits.len(), 1);
+            assert_eq!(
+                delta.edits[0].span.len(),
+                0,
+                "a character inserts only itself"
+            );
+            assert_eq!(delta.edits[0].text.as_str(), "x");
+        }
+        let composition = median(&compositions);
+        let character = median(&characters);
+        println!(
+            "{name} note, 51 rounds, at the median: a committed composition converts in \
+             {:?} and applies in {:?}; the character after it converts in {:?} and applies \
+             in {:?}",
+            composition.conversion, composition.apply, character.conversion, character.apply
+        );
+    }
+}
+```
+
+The scripts under `evidence/`, in the order the gates used them.
+
+`g9-mutation.sh`, the composition file with the bridge dropping the kit's
+events:
+
+```bash
+#!/usr/bin/env bash
+# Run the composition file once with the bridge's subscription dropping every
+# kit event, then put the bridge back and say so.
+#
+# Usage: g9-mutation.sh > g9-mutation.txt
+#
+# The mutation replaces the one line in which the subscription forwards the
+# kit's event. The bridge is copied first and copied back whatever happens,
+# and its digest is printed before and after, so the log shows both the run
+# and the restoration.
+set -u
+cd "$(dirname "$0")/.."
+bridge=src/editor_bridge.rs
+copy=$(mktemp)
+cp "$bridge" "$copy"
+restore() {
+  cp "$copy" "$bridge"
+  rm -f "$copy"
+}
+trap restore EXIT
+before=$(sha256sum "$bridge" | cut -d' ' -f1)
+
+python3 -I - "$bridge" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as source:
+    text = source.read()
+old = "            let _ = this.forward(event);\n"
+new = "            let _ = Ok::<(), ()>(()); // MUTATION: the kit's event is dropped\n"
+assert text.count(old) == 1, "the line to mutate is not there exactly once"
+with open(path, "w", encoding="utf-8") as target:
+    target.write(text.replace(old, new))
+PY
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "mutation: in src/editor_bridge.rs the subscription's body forwards nothing"
+  echo "bridge before: $before"
+  echo
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test composition -- --nocapture'
+  cargo +1.100.0 test --manifest-path Cargo.toml --test composition -- --nocapture 2>&1
+  echo "exit=$?"
+}
+
+restore
+trap - EXIT
+after=$(sha256sum "$bridge" | cut -d' ' -f1)
+echo "bridge after:  $after"
+if [[ $before == "$after" ]]; then
+  echo "bridge restored"
+else
+  echo "BRIDGE NOT RESTORED"
+  exit 1
+fi
+```
+
+`g9-test.sh`, the whole suite, and `g9-check.sh`, the check from the
+headless run to the two builds and the traces of the G11 captures:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's tests with the G9 and G11 code in it: the composition
+# file, the picker run's module, and the nine test files of the gates before.
+#
+# Usage: g9-test.sh > g9-test.log
+set -u
+cd "$(dirname "$0")/.."
+echo "date: $(date --iso-8601=seconds)"
+echo
+echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"'
+cargo +1.100.0 test --manifest-path Cargo.toml 2>&1
+echo "exit=$?"
+```
+
+```bash
+#!/usr/bin/env bash
+# Check the scratch crate with the G9 and G11 code in it and build both
+# profiles, keeping every command's output under evidence/ with its exit code,
+# and reduce the G11 captures to one line per message.
+#
+# Usage: g9-check.sh > g9-check.txt
+#
+# The commands are run in the scratch crate, whose manifest is
+# $SPIKE/Cargo.toml, in this order: the composition file on the test platform,
+# clippy (the log, then the same run as JSON, counted), the formatting, the
+# whole suite, the two builds, the count of the crate's Rust, the traces of the
+# G11 captures, and a parse of the scripts. `cargo test` links the debug binary
+# with the test profile, so the debug build comes after it: the binaries the
+# runs go on are the ones the builds leave, and their digests are kept.
+set -u
+cd "$(dirname "$0")/.."
+ev=evidence
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test composition -- --nocapture'
+  cargo +1.100.0 test --manifest-path Cargo.toml --test composition -- --nocapture 2>&1
+  echo "exit=$?"
+} > "$ev/g9-headless.log"
+echo "g9-headless.log: $(tail -1 "$ev/g9-headless.log"), $(grep -c -E -e '^test .* \.\.\. ok$' "$ev/g9-headless.log") tests ok"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "clippy: $(cargo +1.100.0 clippy --version)"
+  echo
+  echo '$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings'
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets -- -D warnings 2>&1
+  echo "exit=$?"
+  echo
+  # The same run as JSON, for the count: a second run, served from the cache.
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets --message-format=json > "$ev/g9-clippy.json" 2>/dev/null
+  python3 -I "$ev/g6-count.py" "$ev/g9-clippy.json" > "$ev/g9-clippy.count.txt"
+  cat "$ev/g9-clippy.count.txt"
+} > "$ev/g9-clippy.log"
+echo "g9-clippy.log: $(grep -m 1 -E -e '^exit=' "$ev/g9-clippy.log"), $(head -1 "$ev/g9-clippy.count.txt")"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check'
+  cargo +1.100.0 fmt --manifest-path Cargo.toml --check 2>&1
+  echo "exit=$?"
+} > "$ev/g9-fmt.log"
+echo "g9-fmt.log: $(tail -1 "$ev/g9-fmt.log")"
+
+bash "$ev/g9-test.sh" > "$ev/g9-test.log"
+echo "g9-test.log: $(tail -1 "$ev/g9-test.log"), $(grep -c -E -e '^test .* \.\.\. ok$' "$ev/g9-test.log") tests ok, $(grep -c -E -e '^test result: FAILED' "$ev/g9-test.log") failed result lines"
+
+build() {
+  local profile=$1
+  local flag=()
+  local shown='cargo +1.100.0 build --manifest-path "$SPIKE/Cargo.toml"'
+  if [[ $profile == release ]]; then
+    flag=(--release)
+    shown+=' --release'
+  fi
+  {
+    echo "date: $(date --iso-8601=seconds)"
+    echo
+    echo "\$ $shown"
+    cargo +1.100.0 build --manifest-path Cargo.toml ${flag[@]+"${flag[@]}"} 2>&1
+    echo "exit=$?"
+  } > "$ev/g9-build-$profile.log"
+  sha256sum "target/$profile/itala-gpui-spike" > "$ev/g9-binary-$profile.sha256"
+  echo "g9-build-$profile.log: $(tail -1 "$ev/g9-build-$profile.log"); $(cut -c1-16 "$ev/g9-binary-$profile.sha256"), $(stat -c %s "target/$profile/itala-gpui-spike") bytes"
+}
+build debug
+build release
+
+python3 -I "$ev/g9-size.py" . > "$ev/g9-size.txt"
+echo "g9-size.txt: $(head -1 "$ev/g9-size.txt")"
+
+# The G11 captures, from the moment the app asked, in one line per message.
+trace() {
+  local name=$1
+  local capture=$ev/$name.monitor
+  local asked
+  asked=$(grep -m 1 -E -e 'interface=org.freedesktop.portal.FileChooser; member=OpenFile' "$capture" | sed -E 's/.*time=([0-9.]+).*/\1/')
+  {
+    echo "messages of $name.monitor from the moment the app asked, by g11-trace.py; the time is milliseconds since, and the portal's path is shown as ..."
+    python3 -I "$ev/g11-trace.py" "$capture" since "$asked"
+  } > "$ev/$name.trace.txt"
+  echo "$name.trace.txt: $(grep -c -E -e '^ *[0-9.]+ ms (method call|method return|signal|error)' "$ev/$name.trace.txt") messages, asked at $asked"
+}
+trace g11-none
+trace g11-uris
+trace g11-cancel
+trace g11-other
+trace g11-session
+
+{
+  for script in g11-run.sh g9-check.sh g9-test.sh; do
+    bash -n "$ev/$script" && echo "bash -n $script: ok"
+  done
+  for script in g11-portal.py g11-trace.py g9-size.py g6-count.py; do
+    python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$ev/$script" && echo "python ast: $script: ok"
+  done
+} > "$ev/g9-parse.txt"
+echo "g9-parse.txt: $(grep -c -E -e ': ok$' "$ev/g9-parse.txt") of 7 parse"
+```
+
+`g9-size.py`, the count of the crate's Rust:
+
+```python
+#!/usr/bin/env python3
+"""Count the Rust of the scratch crate: its lines, its functions, the longest.
+
+Usage: g9-size.py <crate-dir> > g9-size.txt
+
+Lines are counted as `wc -l` does, over every .rs file under src/ and
+tests/. A function runs from a line that starts a `fn` item, at any
+indentation, to the next closing brace at the same indentation; blanks,
+comments and the signature line are included, so the count is higher than
+clippy's.
+"""
+
+import os
+import re
+import sys
+
+FN = re.compile(r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
+LONGEST = 5
+
+
+def rust_files(root):
+    for part in ("src", "tests"):
+        folder = os.path.join(root, part)
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".rs"):
+                yield os.path.relpath(os.path.join(folder, name), root)
+
+
+def functions(path):
+    with open(path, encoding="utf-8") as source:
+        lines = source.read().split("\n")
+    index = 0
+    while index < len(lines):
+        match = FN.match(lines[index])
+        if match:
+            closing = match.group(1) + "}"
+            end = index + 1
+            while end < len(lines) and lines[end].rstrip() != closing:
+                end += 1
+            yield (end - index + 1, path, index + 1, lines[index].strip())
+            index = end
+        index += 1
+
+
+def main():
+    root = sys.argv[1]
+    files = list(rust_files(root))
+    total = 0
+    found = []
+    for name in files:
+        path = os.path.join(root, name)
+        with open(path, encoding="utf-8") as source:
+            text = source.read()
+        total += text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+        found.extend(functions(path))
+    found.sort(key=lambda item: (-item[0], item[1], item[2]))
+    print("lines of Rust: {}".format(total))
+    print()
+    print("the five longest functions:")
+    for length, path, line, signature in found[:LONGEST]:
+        print("  {:>3}  {}:{}  {}".format(length, os.path.relpath(path, root), line, signature))
+    print()
+    print("functions: {}; over 100 lines, blanks, comments and the signature "
+          "line included, so more than clippy counts: {}".format(
+              len(found), sum(1 for item in found if item[0] > 100)))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`g11-portal.py`, the stand-in for the portal's file chooser:
+
+```python
+#!/usr/bin/env python3
+"""A stand-in for the desktop portal's file chooser, on a session bus of its own.
+
+Usage: g11-portal.py uris <uri>
+       g11-portal.py cancel
+       g11-portal.py other
+
+Owns org.freedesktop.portal.Desktop on the session bus that
+DBUS_SESSION_BUS_ADDRESS names, answers every FileChooser.OpenFile with the
+outcome named, on the handle the caller's handle_token asks for, and prints one line per D-Bus method it receives and per
+response it sends. `uris` answers 0 with the one URI given, `cancel` answers
+1, the code for a dialog dismissed, and `other` answers 2, the code for any
+other outcome. The Response signal follows the method's reply by a third of
+a second, as a dialog that was shown and then answered would.
+
+The script is run with `python3 -I`. It writes nothing and reads nothing but
+its arguments and the bus.
+"""
+
+import os
+import sys
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+NAME = "org.freedesktop.portal.Desktop"
+PATH = "/org/freedesktop/portal/desktop"
+FILE_CHOOSER = "org.freedesktop.portal.FileChooser"
+REQUEST = "org.freedesktop.portal.Request"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+
+# How long after the method's reply the response follows, in milliseconds.
+DELAY_MS = 300
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def plain(value):
+    """A D-Bus value as the plain Python value it carries."""
+    if isinstance(value, dbus.Boolean):
+        return bool(value)
+    if isinstance(value, dbus.String):
+        return str(value)
+    if isinstance(value, (dbus.Byte, dbus.Int16, dbus.UInt16, dbus.Int32,
+                          dbus.UInt32, dbus.Int64, dbus.UInt64)):
+        return int(value)
+    if isinstance(value, dbus.Double):
+        return float(value)
+    if isinstance(value, dbus.Array):
+        return [plain(item) for item in value]
+    if isinstance(value, dbus.Dictionary):
+        return {str(key): plain(item) for key, item in value.items()}
+    return repr(value)
+
+
+class Request(dbus.service.Object):
+    """One request: the handle the caller was given, which answers once."""
+
+    def __init__(self, bus, path, outcome, uri):
+        super().__init__(bus, path)
+        self.outcome = outcome
+        self.uri = uri
+        GLib.timeout_add(DELAY_MS, self.respond)
+
+    @dbus.service.method(REQUEST)
+    def Close(self):
+        say("Request.Close")
+
+    @dbus.service.signal(REQUEST, signature="ua{sv}")
+    def Response(self, response, results):
+        """The portal's answer: a code and a dictionary of results."""
+
+    def respond(self):
+        if self.outcome == "uris":
+            code = 0
+            uris = dbus.Array([dbus.String(self.uri)], signature="s",
+                              variant_level=1)
+            results = dbus.Dictionary({"uris": uris}, signature="sv")
+        else:
+            code = 1 if self.outcome == "cancel" else 2
+            results = dbus.Dictionary({}, signature="sv")
+        say("Response {} {} on {}".format(code, plain(results), self._object_path))
+        self.Response(code, results)
+        self.remove_from_connection()
+        return False
+
+
+class Portal(dbus.service.Object):
+    """The desktop portal, as far as a file chooser is concerned."""
+
+    def __init__(self, bus, outcome, uri):
+        # The object holds the name, so the name lives as long as the object.
+        super().__init__(dbus.service.BusName(NAME, bus, do_not_queue=True), PATH)
+        self.bus = bus
+        self.outcome = outcome
+        self.uri = uri
+        self.serial = 0
+
+    @dbus.service.method(PROPERTIES, in_signature="ss", out_signature="v",
+                         sender_keyword="sender")
+    def Get(self, interface, name, sender=None):
+        say("Properties.Get {} {} from {}".format(interface, name, sender))
+        if name == "version":
+            return dbus.UInt32(4, variant_level=1)
+        raise dbus.exceptions.DBusException(
+            "no such property: {}".format(name),
+            name=PROPERTIES + ".UnknownProperty")
+
+    @dbus.service.method(PROPERTIES, in_signature="s", out_signature="a{sv}",
+                         sender_keyword="sender")
+    def GetAll(self, interface, sender=None):
+        say("Properties.GetAll {} from {}".format(interface, sender))
+        return dbus.Dictionary({"version": dbus.UInt32(4, variant_level=1)},
+                               signature="sv")
+
+    @dbus.service.method(FILE_CHOOSER, in_signature="ssa{sv}",
+                         out_signature="o", sender_keyword="sender")
+    def OpenFile(self, parent_window, title, options, sender=None):
+        # The handle the caller expects: its own unique name under the
+        # request path, then the token it sent (the portal's contract, which
+        # the kit's ashpd relies on when it listens for the response).
+        caller = sender.lstrip(":").replace(".", "_")
+        path = "{}/request/{}/{}".format(PATH, caller, str(options["handle_token"]))
+        say("OpenFile parent_window={!r} title={!r} options={} from {}".format(
+            str(parent_window), str(title), plain(options), sender))
+        Request(self.bus, path, self.outcome, self.uri)
+        return dbus.ObjectPath(path)
+
+
+def main():
+    outcome = sys.argv[1]
+    if outcome not in ("uris", "cancel", "other"):
+        raise SystemExit("usage: g11-portal.py uris <uri> | cancel | other")
+    uri = sys.argv[2] if outcome == "uris" else None
+    if outcome == "uris" and not uri:
+        raise SystemExit("usage: g11-portal.py uris <uri>")
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    Portal(bus, outcome, uri)
+    say("portal ready on {} as {}".format(
+        os.environ.get("DBUS_SESSION_BUS_ADDRESS"), bus.get_unique_name()))
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`g11-run.sh`, one run on a private bus or on the session's own, and the
+configuration it gives the private bus:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch app's G11 run against a chosen D-Bus session and keep what
+# was said on both sides.
+#
+# Usage: g11-run.sh private <binary> <name> [<outcome> [<uri>]]
+#        g11-run.sh session <binary> <name> <seconds>
+#
+# Both run the binary built from the scratch crate with `--g11`, in the
+# desktop session's environment as g8-run.sh builds it, and keep the app's
+# stdout in <name>.out, its stderr in <name>.err, what dbus-monitor saw in
+# <name>.monitor and a header in <name>.head.
+#
+# `private` starts a session bus of its own, from the configuration written
+# to <name>.bus.conf: the session bus without its service directories, so
+# that nothing on it is started on demand (the session bus starts the portal
+# when it is installed and not running). The app is the bus's only client,
+# or its second one: with an outcome named (`uris` with a URI, `cancel` or
+# `other`) the stand-in portal of g11-portal.py owns the portal's name and
+# answers `OpenFile` with that outcome; its lines are kept in <name>.portal.
+# Without an outcome nothing owns the portal's name. The run is `--g11 10`.
+#
+# `session` runs `--g11 <seconds>` on the desktop session's own bus. The
+# desktop's own dialog appears, and nobody here answers it, so the run ends
+# when its wait is over. dbus-monitor keeps the calls to the portal, the calls
+# the portal makes to its backends for a file chooser, and the signals of the
+# request on both sides.
+#
+# A run that does not end by itself is killed after 120 seconds.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+
+mode=${1:-}
+binary=${2:-}
+name=${3:-}
+if [[ -z $binary || -z $name || ( $mode != private && $mode != session ) ]]; then
+  echo "usage: g11-run.sh private <binary> <name> [<outcome> [<uri>]]" >&2
+  echo "       g11-run.sh session <binary> <name> <seconds>" >&2
+  exit 2
+fi
+if [[ $mode == private ]]; then
+  outcome=${4:-}
+  uri=${5:-}
+  seconds=10
+else
+  seconds=${4:-20}
+  outcome=
+  uri=
+fi
+
+session_env() {
+  systemctl --user show-environment 2>/dev/null | grep -E "^$1=" | head -n 1 | cut -d= -f2-
+}
+from_session() {
+  value=$(session_env "$1")
+  printf '%s' "${value:-${2:-}}"
+}
+
+run_env=(
+  "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "SHELL=${SHELL:-}"
+  "PATH=$(from_session PATH /usr/local/bin:/usr/bin:/bin)"
+  "LANG=$(from_session LANG C.UTF-8)" "TERM=dumb"
+  "XDG_RUNTIME_DIR=$(from_session XDG_RUNTIME_DIR /run/user/$(id -u))"
+  "WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+  "DISPLAY=$(from_session DISPLAY)"
+  "XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE)"
+  "XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP)"
+  "XDG_DATA_DIRS=$(from_session XDG_DATA_DIRS /usr/local/share:/usr/share)"
+)
+
+# Runs the app once on the bus named by $1, waiting `seconds`, with stdout in
+# $2 and stderr in $3. Prints the app's exit code.
+#
+# GOTCHA: the watchdog's output is closed on purpose. The function is called
+# in a command substitution, which reads until every writer of its pipe is
+# gone, and a background child that inherits the pipe keeps it open for its
+# whole life: the first two runs waited here for the watchdog's 120 seconds
+# after the app had long left.
+run_app() {
+  local address=$1 out=$2 err=$3
+  (
+    for variable in $(compgen -e); do unset "$variable" 2>/dev/null; done
+    export "${run_env[@]}" "DBUS_SESSION_BUS_ADDRESS=$address"
+    exec "$binary" --g11 "$seconds"
+  ) > "$out" 2> "$err" &
+  local pid=$!
+  ( sleep 120; kill -KILL "$pid" 2>/dev/null ) > /dev/null 2>&1 &
+  local watchdog=$!
+  wait "$pid"
+  local code=$?
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+  echo "$code"
+}
+
+write_header() {
+  local address=$1 what=$2
+  {
+    echo "date: $(date --iso-8601=seconds)"
+    echo "mode: $what"
+    echo "bus: $address"
+    echo "binary: $binary"
+    echo "sha256: $(sha256sum "$binary" | cut -d' ' -f1)"
+    echo "session: XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE) XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP) WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+    echo
+    echo "\$ $binary --g11 $seconds"
+  } > "$name.head"
+}
+
+if [[ $mode == private ]]; then
+  # The session bus as dbus-daemon's own session.conf has it, without the
+  # service directories; the owner of the bus may listen in.
+  cat > "$name.bus.conf" <<'CONFIG'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONFIG
+  bus_pid_file=$name.bus-pid
+  address=$(dbus-daemon "--config-file=$PWD/$name.bus.conf" --fork --print-address=1 --print-pid=3 3>"$bus_pid_file")
+  dbus-monitor --address "$address" > "$name.monitor" 2>&1 &
+  monitor=$!
+  portal=
+  if [[ -n $outcome ]]; then
+    if [[ -n $uri ]]; then
+      what="a private session bus, with the stand-in portal answering $outcome $uri"
+    else
+      what="a private session bus, with the stand-in portal answering $outcome"
+    fi
+    DBUS_SESSION_BUS_ADDRESS=$address python3 -I "$here/g11-portal.py" "$outcome" ${uri:+"$uri"} > "$name.portal" 2>&1 &
+    portal=$!
+    for _ in $(seq 1 100); do
+      grep -q -F -e 'portal ready' "$name.portal" && break
+      sleep 0.1
+    done
+  else
+    what="a private session bus, with no portal on it"
+  fi
+  write_header "$address" "$what"
+  code=$(run_app "$address" "$name.out" "$name.err")
+  echo "exit=$code" >> "$name.head"
+  sleep 0.5
+  [[ -n $portal ]] && kill "$portal" 2>/dev/null
+  kill "$monitor" 2>/dev/null
+  kill "$(cat "$bus_pid_file")" 2>/dev/null
+  wait 2>/dev/null
+  rm -f "$bus_pid_file"
+else
+  dbus-monitor --session "destination='org.freedesktop.portal.Desktop'" "sender='org.freedesktop.portal.Desktop'" "interface='org.freedesktop.portal.FileChooser'" "interface='org.freedesktop.portal.Request'" "interface='org.freedesktop.impl.portal.FileChooser'" "interface='org.freedesktop.impl.portal.Request'" > "$name.monitor" 2>&1 &
+  monitor=$!
+  sleep 0.3
+  address=$(from_session DBUS_SESSION_BUS_ADDRESS)
+  write_header "$address" "the desktop session's own bus"
+  code=$(run_app "$address" "$name.out" "$name.err")
+  echo "exit=$code" >> "$name.head"
+  sleep 0.5
+  kill "$monitor" 2>/dev/null
+  wait 2>/dev/null
+fi
+cat "$name.out"
+echo "exit $code"
+```
+
+```xml
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+```
+
+`g11-trace.py`, the flattening of a capture into one block per message:
+
+```python
+#!/usr/bin/env python3
+"""Flatten a dbus-monitor capture into one message per block, in time order.
+
+Usage: g11-trace.py <capture> [since <time>]
+
+Each message is a block: a first line with the time since `since` (or since
+the first message) in milliseconds, the kind of message, the sender, the
+destination and its path (the portal's path shown as `...`, a broadcast
+signal's destination shown as `(broadcast)`), then the interface and member
+on a line of their own, then every argument on a line of its own, with the
+monitor's indentation kept. Messages of org.freedesktop.DBus other than
+NameOwnerChanged are left out, as they are the bookkeeping of the
+connections, and so are the bus's replies to them. With `since`, only
+messages at or after that dbus-monitor timestamp are listed.
+"""
+
+import re
+import sys
+
+HEADER = re.compile(
+    r"^(method call|method return|signal|error) time=([0-9.]+) "
+    r"sender=(\S+) -> destination=(\S+)")
+PATH = re.compile(r"path=([^;]+)")
+INTERFACE = re.compile(r"interface=([^;]+)")
+MEMBER = re.compile(r"member=(\S+)")
+ERROR = re.compile(r"error_name=(\S+)")
+REPLY_SERIAL = re.compile(r".*reply_serial=")
+PORTAL = "/org/freedesktop/portal/desktop"
+INDENT = " " * 18
+
+
+def messages(lines):
+    message = None
+    for line in lines:
+        match = HEADER.match(line)
+        if match:
+            if message:
+                yield message
+            message = {
+                "kind": match.group(1),
+                "time": float(match.group(2)),
+                "sender": match.group(3),
+                "destination": match.group(4),
+                "head": line[match.end():].strip(),
+                "args": [],
+            }
+        elif message is not None and line.startswith("   "):
+            message["args"].append(line.strip())
+    if message:
+        yield message
+
+
+def find(pattern, text):
+    match = pattern.search(text)
+    return match.group(1) if match else "-"
+
+
+def block(message):
+    destination = message["destination"]
+    if destination == "(null":
+        destination = "(broadcast)"
+    path = find(PATH, message["head"])
+    if path != "-":
+        destination += " [" + path.replace(PORTAL, "...") + "]"
+    member = "-"
+    if message["kind"] == "error":
+        member = find(ERROR, message["head"])
+    elif message["kind"] == "method return":
+        member = "reply to " + REPLY_SERIAL.sub("", message["head"])
+    else:
+        member = find(MEMBER, message["head"])
+    interface = find(INTERFACE, message["head"])
+    first = "{:9.1f} ms {:12} {:>22} -> {}".format(
+        message["time"], message["kind"], message["sender"], destination)
+    named = member if interface == "-" else interface + "." + member
+    rest = [INDENT + named]
+    rest.extend(INDENT + arg for arg in message["args"])
+    return "\n".join([first] + rest)
+
+
+def main():
+    capture = sys.argv[1]
+    since = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[2] == "since" else None
+    with open(capture, encoding="utf-8") as source:
+        captured = list(messages(source))
+    zero = since if since is not None else (captured[0]["time"] if captured else 0.0)
+    for message in captured:
+        interface = find(INTERFACE, message["head"])
+        if interface == "org.freedesktop.DBus" and find(MEMBER, message["head"]) != "NameOwnerChanged":
+            continue
+        # The bus's replies to its own methods carry nothing the trace needs.
+        if message["kind"] == "method return" and message["sender"] == "org.freedesktop.DBus":
+            continue
+        if message["time"] < zero:
+            continue
+        shown = dict(message)
+        shown["time"] = (message["time"] - zero) * 1000
+        print(block(shown))
+
+
+if __name__ == "__main__":
+    main()
+```
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -15980,8 +18350,11 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   read-only editor.
 - **The caret after an undoable write.** That `replace_all` clears the
   selection is known from the kit's documentation only; no test observed it.
-- **IME composition through the bridge.** G4 typed each character as its
-  own keystroke. What a composition looks like to the bridge is G9's.
+- **G4's typing, and a composition from an input method.** G4 typed each
+  character as its own keystroke. A composition was driven at G9 through
+  the kit's test input, on the test platform
+  ([G9.2](#g92-how-a-composition-was-driven)), and no input method took
+  part anywhere ([G9.7](#g97-a-real-ime-not-verified-here)).
 - **G4 on macOS and Windows.** All tests ran on Linux, with `ctrl-z` and
   `ctrl-y`. The macOS bindings were read from the source only.
 - **G5 on a hosted runner.** Every G5 run is on this machine. What a
@@ -16023,10 +18396,11 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   the sample is over 39 lines, so `too_many_lines` did not fire,
   and nothing was tried that would make it.
 - **Kit code outside the sample.** G6 lists what 2042 lines drew, G7
-  what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)) and G8
-  what 4196 do ([G8.1](#g81-what-the-scratch-crate-gained)). G9 adds
-  code and is linted at its gate; a real shell uses more of the kit
-  than the spike does.
+  what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)), G8
+  what 4196 do ([G8.1](#g81-what-the-scratch-crate-gained)); on the
+  crate's 4769 lines at G9 clippy drew nothing
+  ([G9.1](#g91-what-the-scratch-crate-gained)). A real shell uses more
+  of the kit than the spike does.
 - **Another clippy.** Only clippy 0.1.100 judged the scratch crate.
   The workspace's pin, 1.93.0, cannot compile the kit.
 - **A click in the G7 window.** A command-line argument stood in for
@@ -16074,6 +18448,41 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   ([G8.1](#g81-what-the-scratch-crate-gained)).
 - **The machine's pace.** The governor was `powersave`, nothing was
   pinned to a core, and no profiler was installed.
+- **A real input method.** G9 drove its compositions through the kit's
+  test input, on the test platform
+  ([G9.2](#g92-how-a-composition-was-driven)). No input method took
+  part, so the platform's calls, the candidate window and the preedit
+  as drawn are not seen
+  ([G9.7](#g97-a-real-ime-not-verified-here)).
+- **A composition in a window, and on a release build.** G9's costs
+  are from debug builds on the test platform
+  ([G9.5](#g95-what-a-composition-costs)), and its tests run nowhere
+  else.
+- **The desktop's own folder dialog, answered.** On the session's own
+  bus the portal took the call and passed it to its backend, and no
+  answer came in two runs of 20 seconds
+  ([G11.5](#g115-on-the-desktops-own-session)). The path that the
+  desktop's own dialog returns is not on record.
+- **The dialog's fate.** Whether a dialog was on the screen in those
+  two runs, and whether it left the screen when the app did, was not
+  observed ([G11.5](#g115-on-the-desktops-own-session)).
+- **The kit's message for a missing portal.** With no portal on the
+  bus the kit returned a zbus error inside "Portal request failed";
+  the path to its own message for a missing portal was read and not
+  run ([G11.2](#g112-what-the-kit-does-with-the-call)).
+- **Other desktops' portals.** G11 saw one portal, `xdg-desktop-portal`
+  1.18.4, answer through one of its backends, the COSMIC one, on one
+  host. What another backend's dialog returns, and how it ends a
+  request whose caller has gone, is not measured
+  ([G11.7](#g117-against-the-spec)).
+- **The journal.** What the portal wrote in those runs was not read:
+  the user journal's directory, `/run/log/journal`, is open to the
+  `systemd-journal` group only, and `journalctl --user` finds no
+  files for this account
+  ([G11.5](#g115-on-the-desktops-own-session)).
+- **Not on record for G9.** The clippy logs of the runs whose
+  findings were fixed are not kept
+  ([G9.1](#g91-what-the-scratch-crate-gained)).
 
 ## Sources
 
@@ -16183,3 +18592,29 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   targets.
 - The scratch crate's logs for G8, and the outputs of the scripts
   under `$SPIKE/evidence/` that G8 names.
+- gpui-kit 1.0.0 from the cargo registry, for G9: `src/test/input.rs`
+  (`TestInput`) and `tests/integration/composition_helpers.rs`,
+  whose fixture `tests/composition.rs` of the scratch crate follows;
+  `tests/integration/input/composition.rs` for the calls a
+  composition makes.
+- gpui-base 1.0.0 from the cargo registry, for G9:
+  `src/input/base/state.rs` (`replace_and_mark_text_in_range`,
+  `unmark_text` and `emit_change`).
+- gpui 0.3.0 from the cargo registry, for G9: `src/input.rs`
+  (`ElementInputHandler`).
+- gpui_platform_linux 0.3.0 from the cargo registry, for G11:
+  `src/linux/platform.rs` (`prompt_for_paths`).
+- ashpd 0.14.3 from the cargo registry, for G11:
+  `src/desktop/file_chooser.rs`, `src/proxy.rs`,
+  `src/desktop/request.rs` and `src/window_identifier/mod.rs`.
+- `/usr/share/dbus-1/session.conf` on this host, for the service
+  directories that the private bus leaves out;
+  `dpkg-query -W xdg-desktop-portal xdg-desktop-portal-cosmic
+  xdg-desktop-portal-gtk` for the versions of the portal and its
+  backends.
+- `crates/itala-note/src/buffer.rs` and
+  `crates/itala-note/src/model/delta.rs` of the workspace, for what
+  a delta costs in the engine
+  ([G9.5](#g95-what-a-composition-costs)).
+- The scratch crate's logs for G9 and G11, and the outputs of the
+  scripts under `$SPIKE/evidence/` that G9 and G11 name.
