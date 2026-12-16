@@ -28,7 +28,7 @@
 | G3 | Linux run | Green on this machine's Wayland session: window captured through the compositor, rendered with Mesa's Intel Vulkan driver over `i915`. The kit's dock example differs from the published crate in three places | [G3](#g3-linux-run) |
 | G4 | Editor contract | Green on the kit's test platform: 18 window tests and 6 unit tests keep engine and kit text equal through typing, programmatic deltas, undo and redo. The kit's own history is the undo stack: private to the kit, on whenever the user can type. The bridge carries costs | [G4](#g4-editor-contract) |
 | G5 | Headless tests | Green: all 39 tests of the scratch crate pass on 1.100.0 in the desktop session's environment, in the harness shell, with `DISPLAY` and `WAYLAND_DISPLAY` unset, and with only `HOME`, `PATH` and `LANG` set. The suite also builds from an empty target directory in that bare environment, offline, and no test executable calls `connect` | [G5](#g5-headless-tests) |
-| G6 | Lint posture | Not run yet | |
+| G6 | Lint posture | Green, with no allowance to propose: under the workspace's lint tables the scratch crate drew 29 findings in 12 lints on clippy 0.1.100, every one in code whose shape the kit does not dictate. Each was closed by an ordinary edit, and the spec's command exits 0. While the library is red, that command reports the library alone | [G6](#g6-lint-posture) |
 | G7 | Threading | Not run yet | |
 | G8 | Budgets | Not run yet | |
 | G9 | IME | Not run yet | |
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, and at the end of G5 and G10,
+After every command in G1 to G4, and at the end of G5, G6 and G10,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
@@ -5857,6 +5857,1369 @@ show_lines "what the kit's test module is, in its own words" "$kit/src/test.rs" 
 show_lines "what the kit's test-support feature turns on" "$kit/Cargo.toml" 100 107
 ```
 
+## G6 Lint posture
+
+**Question:** what does idiomatic kit code look like under the workspace
+clippy lints?
+
+**Pass means:** every lint that fires on idiomatic usage is listed; zero
+unexplained.
+
+**Result: green, with no allowance to ask for.** With the workspace's two
+lint tables copied into its manifest, the scratch crate drew 29 findings in
+12 lints from clippy 0.1.100 ([G6.3](#g63-the-whole-list),
+[G6.5](#g65-the-fixes-and-what-remains)). Every finding was in code whose
+shape the kit does not dictate, and none sat in what a kit macro
+generates. Each was closed by an ordinary edit. After the last one, the
+command the spec names exits 0, and the scratch crate carries no
+allowance of its own ([G6.6](#g66-no-allowance-proposed-for-d-8)); its 39
+tests still pass. One trap is recorded for `ui-found`: while the library
+is red, the spec's command reports the library alone and lints no other
+target ([G6.2](#g62-the-first-run-stops-at-the-library)). The sample is
+small: 2042 lines as the lints first saw them, and no function longer than
+39 ([G6.7](#g67-what-this-means-for-the-adoption-decision)).
+
+### G6.1 The tables in the scratch manifest
+
+The workspace sets its lints in two tables, `[workspace.lints.rust]` and
+`[workspace.lints.clippy]`, which a member crate inherits. The scratch
+crate is not a member, so `evidence/g6-lints.sh` copies both into its
+manifest by line range and changes only the table headers. The workspace's
+`just lint` denies every warning on the command line, and `-D warnings`
+does the same here. No `clippy.toml` or `.clippy.toml` exists in either
+tree or in the directories above them, so every lint ran at its default
+configuration.
+
+```bash
+$ cd $SPIKE && bash evidence/g6-lints.sh > evidence/g6-lints.log    # exit=0
+```
+
+The script runs once: it refuses a manifest that already holds
+`[lints.clippy]`. From `evidence/g6-lints.log`, the workspace's lines 82
+to 93, then the end of the log:
+
+```text
+--- the workspace manifest, lines 82 to 93: the lint tables ---
+   82  [workspace.lints.rust]
+   83  unsafe_code = "forbid"
+   84  missing_docs = "warn"
+   85
+   86  [workspace.lints.clippy]
+   87  all = { level = "warn", priority = -1 }
+   88  pedantic = { level = "warn", priority = -1 }
+   89  nursery = { level = "warn", priority = -1 }
+   90  module_name_repetitions = "allow"
+   91  missing_errors_doc = "allow"
+   92  must_use_candidate = "warn"
+   93  await_holding_lock = "deny"
+
+   ... (the scratch manifest as the script left it, log lines 15 to 56) ...
+--- the two, headers aside (an empty diff means equal) ---
+identical
+
+scratch manifest: 23 lines before, 40 after
+Cargo.lock sha256 before: 3f1f37ff47b4e410a6df9d14be91338583c0b243fe878be7c8859c3898359926
+Cargo.lock sha256 after:  3f1f37ff47b4e410a6df9d14be91338583c0b243fe878be7c8859c3898359926
+```
+
+`Cargo.lock` has the same digest before and after: the tables are lints
+for the compiler and do not enter the dependency graph.
+
+### G6.2 The first run stops at the library
+
+The spec names one command for this gate. `evidence/g6-clippy.sh` runs it,
+logs what a terminal sees, and runs it again with the diagnostics as JSON,
+which `evidence/g6-count.py` counts:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g6-red.log -D warnings    # exit=101
+```
+
+From `evidence/g6-red.log`, the head of the log, the last kind of finding,
+and the end:
+
+```text
+date: 2026-12-17T00:02:31+08:00
+clippy: clippy 0.1.100 (0ef1bc3860 2026-11-09)
+
+$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings
+    Checking itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+error: this could be a `const fn`
+   --> src/editor_bridge.rs:164:5
+    |
+164 | /     pub fn kit_sync(mut self, sync: KitSync) -> Self {
+165 | |         self.sync = sync;
+166 | |         self
+167 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#missing_const_for_fn
+    = note: `-D clippy::missing-const-for-fn` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::missing_const_for_fn)]`
+help: make the function `const`
+    |
+164 |     pub const fn kit_sync(mut self, sync: KitSync) -> Self {
+    |         +++++
+   ... (seven more findings, in src/editor_bridge.rs and src/workbench.rs, log lines 22 to 123) ...
+error: missing documentation for a function
+  --> src/workbench.rs:45:1
+   |
+45 | pub fn init(cx: &mut App) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `-D missing-docs` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(missing_docs)]`
+
+   ... (three more findings in src/workbench.rs, log lines 133 to 150) ...
+error: could not compile `itala-gpui-spike` (lib) due to 12 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `itala-gpui-spike` (lib test) due to 12 previous errors
+exit=101
+```
+
+**The command reports 12 findings and hides 16.** The library fails with
+12 findings and cargo stops there: `build failed, waiting for other jobs
+to finish`. The binary and the three integration tests depend on the
+library, and cargo lints none of them while it is red. The library's own
+unit-test build, which was already running, finishes and reports the same
+12. So the findings in the tests, 16 of them, are invisible in this output
+until the library is clean. `just lint` runs cargo the same way on the
+workspace, so there too a red crate hides what every crate that depends on
+it would report.
+
+### G6.3 The whole list
+
+The same command without `-D warnings` leaves every lint at the level its
+table gives it. No target fails, so cargo lints all of them:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g6-all.log    # exit=0
+$ cd $SPIKE/evidence && python3 -I g6-count.py g6-all.json > g6-all.count.txt
+```
+
+`g6-count.py` counts lint diagnostics: clippy's, and rustc's, whose codes
+carry no scope. It counts each finding once; the library is linted twice,
+as itself and for its unit tests, and cargo marks the second lot as
+duplicates. `g6-red.count.txt`, made from the first run, counts the same
+12 as the log above. From `evidence/g6-all.log`, the summaries cargo
+prints per target:
+
+```text
+warning: `itala-gpui-spike` (lib) generated 12 warnings (run `cargo clippy --fix --lib -p itala-gpui-spike -- ` to apply 6 suggestions)
+warning: `itala-gpui-spike` (lib test) generated 12 warnings (12 duplicates)
+warning: `itala-gpui-spike` (test "drawn_frames") generated 2 warnings (run `cargo clippy --fix --test "drawn_frames" -p itala-gpui-spike -- ` to apply 1 suggestion)
+warning: `itala-gpui-spike` (test "accessibility") generated 4 warnings (run `cargo clippy --fix --test "accessibility" -p itala-gpui-spike -- ` to apply 3 suggestions)
+warning: `itala-gpui-spike` (test "editor_contract") generated 10 warnings (run `cargo clippy --fix --test "editor_contract" -p itala-gpui-spike -- ` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s
+exit=0
+```
+
+and from `evidence/g6-all.count.txt`, the count by file and by lint, with
+the group that turns each lint on:
+
+```text
+lint diagnostics: 28 distinct (error 0, warning 28)
+
+by file:
+    6  src/editor_bridge.rs
+    6  src/workbench.rs
+    4  tests/accessibility.rs
+    2  tests/drawn_frames.rs
+   10  tests/editor_contract.rs
+
+by lint: count, the group that turns it on, its files, and the macros the diagnostics sit in:
+    8  clippy::needless_pass_by_ref_mut   turned on by: -W clippy::nursery
+            8  tests/editor_contract.rs
+    4  clippy::missing_const_for_fn   turned on by: -W clippy::nursery
+            4  src/editor_bridge.rs
+    4  missing_docs   turned on by: -W missing-docs
+            4  src/workbench.rs
+    2  clippy::assert_is_empty   turned on by: -W clippy::pedantic
+            2  tests/accessibility.rs
+    2  clippy::missing_panics_doc   turned on by: -W clippy::pedantic
+            1  src/editor_bridge.rs
+            1  src/workbench.rs
+    2  clippy::semicolon_if_nothing_returned   turned on by: -W clippy::pedantic
+            2  tests/editor_contract.rs
+    1  clippy::cmp_owned   turned on by: -W clippy::all
+            1  src/editor_bridge.rs
+    1  clippy::collection_is_never_read   turned on by: -W clippy::nursery
+            1  tests/drawn_frames.rs
+    1  clippy::doc_markdown   turned on by: -W clippy::pedantic
+            1  src/workbench.rs
+    1  clippy::option_if_let_else   turned on by: -W clippy::nursery
+            1  tests/accessibility.rs
+    1  clippy::single_char_pattern   turned on by: -W clippy::pedantic
+            1  tests/accessibility.rs
+    1  clippy::use_self   turned on by: -W clippy::nursery
+            1  tests/drawn_frames.rs
+
+```
+
+The count file then lists each finding under its lint, lines 37 to 88. No
+line of it says that a diagnostic sits in the expansion of a macro.
+
+| Lint | Turned on by | Findings | One example |
+|---|---|---|---|
+| `clippy::needless_pass_by_ref_mut` | `nursery` | 8, and 1 more after the fixes | `tests/editor_contract.rs:253`, `fn changes(&self, cx: &mut TestAppContext) -> usize` |
+| `clippy::missing_const_for_fn` | `nursery` | 4 | `src/editor_bridge.rs:164`, `pub fn kit_sync(mut self, sync: KitSync) -> Self` |
+| `missing_docs` | `[lints.rust]` | 4 | `src/workbench.rs:45`, `pub fn init(cx: &mut App)` |
+| `clippy::assert_is_empty` | `pedantic` | 2 | `tests/accessibility.rs:412`, `assert!(focused(&window.elements()).is_empty())` |
+| `clippy::missing_panics_doc` | `pedantic` | 2 | `src/workbench.rs:56`, `open`, whose first possible panic is the `expect` on line 94 |
+| `clippy::semicolon_if_nothing_returned` | `pedantic` | 2 | `tests/editor_contract.rs:180`, a closure that ends in `window.draw(cx).clear(cx)` |
+| `clippy::cmp_owned` | `all` | 1 | `src/editor_bridge.rs:366`, `text != final_text.to_string()` |
+| `clippy::collection_is_never_read` | `nursery` | 1 | `tests/drawn_frames.rs:38`, `let mut inner = None;` |
+| `clippy::doc_markdown` | `pedantic` | 1 | `src/workbench.rs:6`, a bare URL in the module's documentation |
+| `clippy::option_if_let_else` | `nursery` | 1 | `tests/accessibility.rs:86`, a `match` on an `Option` |
+| `clippy::single_char_pattern` | `pedantic` | 1 | `tests/accessibility.rs:483`, `replacen("#", "  #", 1)` |
+| `clippy::use_self` | `nursery` | 1 | `tests/drawn_frames.rs:19`, `child: Option<Entity<Counted>>` |
+
+Five lints of `nursery` with 15 findings, five of `pedantic` with 8, one of
+`all` with 1, and `missing_docs` from the rust table with 4: 28. The
+table's own `must_use_candidate` and `await_holding_lock` drew nothing,
+and `unsafe_code`, forbidden, found nothing to forbid. Two of the clippy
+diagnostics:
+
+```text
+warning: this parameter is a mutable reference but is not used mutably
+   --> tests/editor_contract.rs:253:27
+    |
+253 |     fn changes(&self, cx: &mut TestAppContext) -> usize {
+    |                           ^----^^^^^^^^^^^^^^
+    |                            |
+    |                            help: consider removing this `mut`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_pass_by_ref_mut
+warning: used `assert!` to check that a value is empty
+   --> tests/accessibility.rs:412:9
+    |
+412 |         assert!(focused(&window.elements()).is_empty());
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#assert_is_empty
+    = note: `-W clippy::assert-is-empty` implied by `-W clippy::pedantic`
+    = help: to override `-W clippy::pedantic` add `#[allow(clippy::assert_is_empty)]`
+help: use `assert_eq!` to show the value on failure
+    |
+412 -         assert!(focused(&window.elements()).is_empty());
+412 +         assert_eq!(focused(&window.elements()), [] as [std::string::String; 0]);
+    |
+```
+
+### G6.4 Kit usage or our code
+
+The gate asks for the lints that fire on idiomatic kit usage. A finding
+counts as kit usage when the construct it flags is one the application
+cannot write another way: a signature a kit trait fixes, or code a kit
+macro generates. Three observations decide the 28.
+
+**No finding sits in generated code.** Every diagnostic's span is in a
+file of the scratch crate, at a line written there, and none carries a
+macro expansion (`g6-all.count.txt`).
+
+**The kit's traits drew nothing.** The scratch crate implements the kit's
+traits sixteen times: `Render` eight times, and `BasePanel`, `Panel`,
+`Focusable` and `EventEmitter<PanelEvent>` twice each. Eleven of the
+sixteen are in the workbench that
+[G10.8](#g108-scratch-sources-for-g10) quotes. `BasePanel::panel_name`,
+whose body is a string literal, was not named by
+`clippy::missing_const_for_fn`, which named four methods of the bridge, nor
+was any other trait method.
+
+**One lint teaches the kit's API.** `clippy::needless_pass_by_ref_mut`, on
+nine helpers in the end, was on test helpers that took the kit's test
+context as `&mut TestAppContext` and only passed it on. The kit takes the
+context as each method needs it:
+
+```text
+--- the test context is updated through a shared reference (gpui-0.3.0/src/app/test_context.rs:283) ---
+  283
+  284      /// Gives you an `&mut App` for the duration of the closure
+  285      pub fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {
+  286          let mut cx = self.app.borrow_mut();
+  287          cx.update(f)
+  288      }
+
+--- and a window in it through a mutable one (gpui-0.3.0/src/app/test_context.rs:94) ---
+   94      fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>
+   95      where
+   96          F: FnOnce(AnyView, &mut Window, &mut App) -> T,
+   97      {
+   98          let mut lock = self.app.borrow_mut();
+   99          lock.update_window(window, f)
+```
+
+So a helper that only calls `update` needs a shared reference, and one
+that calls `update_window`, such as `draw_changed_only`
+(`tests/editor_contract.rs`, line 178), keeps the mutable one. The eight
+helpers the first list names, `insertion_at_end`, `engine_text`,
+`kit_text`, `stats`, `revision`, `last_delta`, `cursor` and `changes`,
+were given `&mut` by habit.
+
+The other eleven lints name code that would draw them with or without
+the kit: documentation missing, a possible panic left undocumented in a public
+function, an allocation made for a comparison, a bare URL, a function that
+could be `const`, a closure's last statement left without its semicolon,
+an assertion, a `match` on an `Option`, a string of one
+character used as a pattern, a name repeated where `Self` would do, and a
+variable that is written and never read. **So none of the 28 is kit
+usage, and the list has nothing unexplained.**
+
+### G6.5 The fixes, and what remains
+
+The fixes were made by hand, in one pass over the 28. `evidence/g6-before/`
+holds the seven source files as they were before it: what
+[G10.8](#g108-scratch-sources-for-g10) quotes of four of them and
+[G4.7](#g47-scratch-sources-for-g4) of the other three is that version.
+`evidence/g6-fixes.sh` prints the difference: 21 hunks in five files.
+
+```bash
+$ cd $SPIKE && bash evidence/g6-fixes.sh > evidence/g6-fixes.diff
+```
+
+```diff
+--- src/editor_bridge.rs (before)
++++ src/editor_bridge.rs (after)
+@@ -161,20 +161,20 @@
+
+     /// Sets how programmatic deltas are written into the kit.
+     #[must_use]
+-    pub fn kit_sync(mut self, sync: KitSync) -> Self {
++    pub const fn kit_sync(mut self, sync: KitSync) -> Self {
+         self.sync = sync;
+         self
+     }
+
+     /// The kit's editor state, for a host that renders or focuses it itself.
+     #[must_use]
+-    pub fn editor(&self) -> &Entity<EditorState> {
++    pub const fn editor(&self) -> &Entity<EditorState> {
+         &self.editor
+     }
+
+     /// The open document, if any.
+     #[must_use]
+-    pub fn doc(&self) -> Option<&DocHandle> {
++    pub const fn doc(&self) -> Option<&DocHandle> {
+         self.doc.as_ref()
+     }
+
+@@ -186,7 +186,7 @@
+
+     /// The last delta the bridge sent to the engine.
+     #[must_use]
+-    pub fn last_delta(&self) -> Option<&DocumentDelta> {
++    pub const fn last_delta(&self) -> Option<&DocumentDelta> {
+         self.last_delta.as_ref()
+     }
+
+@@ -323,6 +323,11 @@
+ /// one-edit delta against the text before it, the deltas are composed in
+ /// application order, and the result is checked by replaying it on `before`.
+ ///
++/// # Panics
++///
++/// Never in practice: an empty event returns `NoEdits` before the fold, so
++/// the `expect` on the folded delta is not reached.
++///
+ /// # Errors
+ ///
+ /// [`BridgeError::NoEdits`] for an empty event; [`BridgeError::NotOnCharBoundary`]
+@@ -363,7 +368,7 @@
+     }
+
+     let delta = folded.expect("a non-empty event folds into a delta");
+-    if text != final_text.to_string() {
++    if text != *final_text {
+         return Err(BridgeError::DoesNotReproduce);
+     }
+     Ok(delta)
+--- src/workbench.rs (before)
++++ src/workbench.rs (after)
+@@ -3,7 +3,7 @@
+ //!
+ //! Structure and window options follow the kit's published dock example,
+ //! `examples/dock/src/main.rs` at tag v1.0.0 of
+-//! https://github.com/longbridge/gpui-kit. That example builds its panels
++//! <https://github.com/longbridge/gpui-kit>. That example builds its panels
+ //! through `gpui-component-story`, which is not published, so the two panels
+ //! here implement the kit's panel traits the way the kit's own integration
+ //! test does (`tests/integration/dock.rs`, gpui-kit 1.0.0). The example's
+@@ -42,6 +42,8 @@
+      - This pane is the kit Editor.\n\
+      - The status bar below is the kit StatusBar.\n";
+
++/// Initializes the kit, binds the workbench's two keys and activates the
++/// application. Call it once, before [`open`].
+ pub fn init(cx: &mut App) {
+     gpui_kit::init(cx);
+
+@@ -53,6 +55,13 @@
+     cx.activate(true);
+ }
+
++/// Opens the workbench window on the primary display and sets its title.
++/// Closing the window quits the application.
++///
++/// # Panics
++///
++/// When the window cannot be opened, when it does not hold the kit's `Root`,
++/// or when its title cannot be set.
+ pub fn open(cx: &mut App) -> Task<()> {
+     let mut window_size = size(px(1600.0), px(1200.0));
+     // The display is logged because the compositor may give the window another
+@@ -105,11 +114,15 @@
+     })
+ }
+
++/// The root view of the workbench window: a title bar, the dock area and a
++/// status bar with one button, which toggles the left dock.
+ pub struct Workbench {
+     dock_area: Entity<DockArea>,
+ }
+
+ impl Workbench {
++    /// Builds the workbench with a tree in the left dock and an editor in
++    /// the center, and logs the state of the dock area.
+     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+         let (dock_area, _skin) =
+             DockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_AREA_VERSION), window, cx);
+--- tests/accessibility.rs (before)
++++ tests/accessibility.rs (after)
+@@ -83,16 +83,16 @@
+
+ /// A multi-line value as its first line and a count of the others.
+ fn preview(value: Option<&str>) -> String {
+-    match value {
+-        None => "none".to_owned(),
+-        Some(value) => match value.split_once('\n') {
++    value.map_or_else(
++        || "none".to_owned(),
++        |value| match value.split_once('\n') {
+             None => format!("{value:?}"),
+             Some((first, _)) => {
+                 let others = value.lines().count() - 1;
+                 format!("{first:?} + {others} more lines")
+             }
+         },
+-    }
++    )
+ }
+
+ /// The focus state as observed, or why it was not observed.
+@@ -409,7 +409,11 @@
+
+     cx.update_window(window.into(), |_, window, cx| {
+         window.render_frame(cx);
+-        assert!(focused(&window.elements()).is_empty());
++        let focused_elements = focused(&window.elements());
++        assert!(
++            focused_elements.is_empty(),
++            "an element holds the focus before any key: {focused_elements:?}"
++        );
+
+         window.press("tab", cx);
+         println!(
+@@ -444,7 +448,11 @@
+
+     cx.update_window(window.into(), |_, window, cx| {
+         window.render_frame(cx);
+-        assert!(focused(&window.elements()).is_empty());
++        let focused_elements = focused(&window.elements());
++        assert!(
++            focused_elements.is_empty(),
++            "an element holds the focus before any key: {focused_elements:?}"
++        );
+
+         window.press("shift-tab", cx);
+         println!(
+@@ -480,7 +488,7 @@
+         );
+
+         // Tab indents the line the caret is on; Shift-Tab takes the indent out.
+-        let indented = SAMPLE_NOTE.replacen("#", "  #", 1);
++        let indented = SAMPLE_NOTE.replacen('#', "  #", 1);
+         window.press("tab", cx);
+         let editor = the(cx, window, Role::MultilineTextInput);
+         println!("after tab: {}", line(&editor));
+--- tests/drawn_frames.rs (before)
++++ tests/drawn_frames.rs (after)
+@@ -16,7 +16,7 @@
+ /// A view that counts its renders and may hold a nested view.
+ struct Counted {
+     renders: Rc<Cell<usize>>,
+-    child: Option<Entity<Counted>>,
++    child: Option<Entity<Self>>,
+ }
+
+ impl Render for Counted {
+@@ -35,13 +35,11 @@
+     cx.update(gpui_kit::init);
+     let outer_renders = Rc::new(Cell::new(0));
+     let inner_renders = Rc::new(Cell::new(0));
+-    let mut inner = None;
+     let window = cx.open_window(size(px(100.), px(100.)), |_, cx| {
+         let child = cx.new(|_| Counted {
+             renders: inner_renders.clone(),
+             child: None,
+         });
+-        inner = Some(child.clone());
+         Counted {
+             renders: outer_renders.clone(),
+             child: Some(child),
+--- tests/editor_contract.rs (before)
++++ tests/editor_contract.rs (after)
+@@ -177,7 +177,7 @@
+     /// (`tests/drawn_frames.rs`), so the bridge's staged write always lands.
+     fn draw_changed_only(&self, cx: &mut TestAppContext) {
+         cx.update_window(self.window.into(), |_, window, cx| {
+-            window.draw(cx).clear(cx)
++            window.draw(cx).clear(cx);
+         })
+         .expect("the window is open");
+     }
+@@ -191,7 +191,7 @@
+
+     /// A delta that inserts `text` at the end of the document, built on the
+     /// engine's current revision.
+-    fn insertion_at_end(&self, cx: &mut TestAppContext, text: &str) -> DocumentDelta {
++    fn insertion_at_end(&self, cx: &TestAppContext, text: &str) -> DocumentDelta {
+         let (revision, len) = cx.update(|cx| {
+             let doc = self.surface.read(cx).doc().expect("a document is open");
+             (doc.revision(), doc.len_chars())
+@@ -206,7 +206,7 @@
+         .expect("one edit is a valid batch")
+     }
+
+-    fn engine_text(&self, cx: &mut TestAppContext) -> String {
++    fn engine_text(&self, cx: &TestAppContext) -> String {
+         cx.update(|cx| {
+             self.surface
+                 .read(cx)
+@@ -216,15 +216,15 @@
+         })
+     }
+
+-    fn kit_text(&self, cx: &mut TestAppContext) -> String {
++    fn kit_text(&self, cx: &TestAppContext) -> String {
+         cx.update(|cx| self.editor.read(cx).text().to_string())
+     }
+
+-    fn stats(&self, cx: &mut TestAppContext) -> BridgeStats {
++    fn stats(&self, cx: &TestAppContext) -> BridgeStats {
+         cx.update(|cx| self.surface.read(cx).stats())
+     }
+
+-    fn revision(&self, cx: &mut TestAppContext) -> u64 {
++    fn revision(&self, cx: &TestAppContext) -> u64 {
+         cx.update(|cx| {
+             self.surface
+                 .read(cx)
+@@ -235,7 +235,7 @@
+         })
+     }
+
+-    fn last_delta(&self, cx: &mut TestAppContext) -> DocumentDelta {
++    fn last_delta(&self, cx: &TestAppContext) -> DocumentDelta {
+         cx.update(|cx| {
+             self.surface
+                 .read(cx)
+@@ -246,17 +246,17 @@
+     }
+
+     /// Where the kit put its caret, as a byte offset.
+-    fn cursor(&self, cx: &mut TestAppContext) -> usize {
++    fn cursor(&self, cx: &TestAppContext) -> usize {
+         cx.update(|cx| self.editor.read(cx).cursor())
+     }
+
+-    fn changes(&self, cx: &mut TestAppContext) -> usize {
++    fn changes(&self, cx: &TestAppContext) -> usize {
+         cx.update(|cx| self.host.read(cx).changes)
+     }
+
+     /// The G4 invariant after one step: engine text and kit text both equal
+     /// `expected`, and the bridge refused nothing.
+-    fn assert_mirror(&self, cx: &mut TestAppContext, expected: &str) {
++    fn assert_mirror(&self, cx: &TestAppContext, expected: &str) {
+         let stats = self.stats(cx);
+         assert_eq!(self.engine_text(cx), expected, "engine text");
+         assert_eq!(self.kit_text(cx), expected, "kit text");
+@@ -560,7 +560,7 @@
+     let bridged = Bridged::open_unfocused(cx, "", KitSync::Silent);
+     // GPUI delivers focus only for an active window.
+     cx.update_window(bridged.window.into(), |_, window, _| {
+-        window.activate_window()
++        window.activate_window();
+     })
+     .expect("the window is open");
+     let focused = |cx: &mut TestAppContext| {
+```
+
+What each lint was closed with:
+
+| Lint | Closed by |
+|---|---|
+| `clippy::needless_pass_by_ref_mut` | `&TestAppContext` in nine helpers |
+| `clippy::missing_const_for_fn` | `const fn` on four methods |
+| `missing_docs` | documentation on four public items |
+| `clippy::missing_panics_doc` | a `# Panics` section on two functions |
+| `clippy::semicolon_if_nothing_returned` | a semicolon at the end of two closures |
+| `clippy::assert_is_empty` | the value bound, then `is_empty` asserted with a message that prints it |
+| `clippy::cmp_owned` | `text != *final_text` |
+| `clippy::doc_markdown` | the URL in angle brackets |
+| `clippy::collection_is_never_read` | the variable removed |
+| `clippy::option_if_let_else` | `map_or_else` |
+| `clippy::single_char_pattern` | `'#'` |
+| `clippy::use_self` | `Entity<Self>` |
+
+**A fix uncovered one more finding.** Clippy's documentation describes the
+effect for one of the lints above:
+
+```text
+Also, the lint only runs one pass over the code. Consider these two non-const functions:
+fn a() -> i32 {
+    0
+}
+fn b() -> i32 {
+    a()
+}
+When running Clippy, the lint will only suggest to make a const, because b at this time
+can't be const as it calls a non-const function. Making a const and running Clippy again,
+will suggest to make b const, too.
+If you are marking a public function with const, removing it again will break API compatibility.
+```
+
+Here the finding that appeared after a fix was on another lint. After the
+28, the full pass without `-D warnings` named one helper more:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g6-all-2.log    # exit=0
+```
+
+```text
+warning: this parameter is a mutable reference but is not used mutably
+   --> tests/editor_contract.rs:259:33
+    |
+259 |     fn assert_mirror(&self, cx: &mut TestAppContext, expected: &str) {
+    |                                 ^----^^^^^^^^^^^^^^
+    |                                  |
+    |                                  help: consider removing this `mut`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_pass_by_ref_mut
+    = note: `-W clippy::needless-pass-by-ref-mut` implied by `-W clippy::nursery`
+    = help: to override `-W clippy::nursery` add `#[allow(clippy::needless_pass_by_ref_mut)]`
+
+warning: `itala-gpui-spike` (test "editor_contract") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.61s
+exit=0
+```
+
+`assert_mirror` passes the context on to the eight helpers. While they
+took `&mut`, that counted as a mutable use; with `&` it no longer does.
+
+After the ninth, both passes are clean:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-clippy.sh g6-green.log -D warnings    # exit=0
+$ cd $SPIKE && bash evidence/g6-clippy.sh g6-all-3.log                 # exit=0
+```
+
+```text
+date: 2026-12-17T00:08:49+08:00
+clippy: clippy 0.1.100 (0ef1bc3860 2026-11-09)
+
+$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings
+    Checking itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+exit=0
+```
+
+The count of each run's JSON:
+
+```text
+lint diagnostics: 0 distinct (error 0, warning 0)
+lint diagnostics: 0 distinct (error 0, warning 0)
+```
+
+The suite passes after the fixes:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-test.sh > evidence/g6-test.log    # exit=0
+```
+
+From `evidence/g6-test.log`, the head and the tail:
+
+```text
+date: 2026-12-17T00:09:39+08:00
+
+$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.96s
+   ... (the test listings and five result lines, log lines 6 to 72) ...
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+   Doc-tests itala_gpui_spike
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0
+```
+
+Six result lines, as in [G5](#g5-headless-tests): 6, 0, 14, 1, 18 and 0
+passed, 39 in all (log lines 16, 22, 42, 49, 73 and 79), and the run exits
+0.
+
+### G6.6 No allowance proposed for D-8
+
+The spec asks for the smallest set of allowances, and none by default. On
+this sample it is none. `evidence/g6-allowances.sh` looks for an allowance
+in the scratch crate and finds none in its sources; its manifest holds the
+two that the workspace's table has:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-allowances.sh > evidence/g6-allowances.log
+```
+
+```text
+$ cd $SPIKE && grep -rnE "#\[(allow|expect)\(" src tests Cargo.toml
+exit=1
+
+$ cd $SPIKE && grep -nE "allow|lints" Cargo.toml
+25:# The Itala workspace's lint tables, copied by evidence/g6-lints.sh from
+26:# [workspace.lints] in the workspace's Cargo.toml. Only the table headers
+29:[lints.rust]
+33:[lints.clippy]
+37:module_name_repetitions = "allow"
+38:missing_errors_doc = "allow"
+exit=0
+```
+
+So D-8 gets no clippy entry from G6. For comparison, the workspace's own
+code under `crates/` and `apps/` carries nine allowances for clippy: seven
+`#[expect]` on cast lints, each with its reason; `needless_pass_by_value`
+on `from_markdown`, with a comment; and `too_many_lines` on one CLI
+integration test, without one.
+
+```bash
+$ cd $SPIKE && bash evidence/g6-house.sh ../itala > evidence/g6-house.log
+```
+
+```text
+$ cd $REPO && grep -rnE "^\s*#\[(allow|expect)\(.*\)" --include="*.rs" crates apps plugins
+crates/itala-note/src/note.rs:98:    #[allow(clippy::needless_pass_by_value)] // Bytes is ref-counted; ownership is the natural API
+apps/itala-cli/tests/index_cli.rs:157:    #[allow(dead_code)] // readable via methods; kept for debugging
+apps/itala-cli/tests/m1_integration.rs:46:#[allow(clippy::too_many_lines)]
+apps/itala-cli/src/main.rs:421:#[allow(dead_code)]
+   ... (the plugin guests: seven crate-wide allowances, each for unsafe code and the three clippy groups, log lines 6 to 13) ...
+exit=0
+
+$ cd $REPO && grep -rn -A3 -E "^\s*#\[expect\($" --include="*.rs" crates apps plugins | grep -E "clippy::|reason"
+crates/itala-note/src/parse/mod.rs-325-    clippy::cast_possible_wrap,
+crates/itala-note/src/parse/mod.rs-326-    reason = "byte offsets of real documents sit far below 2^63; the isize \
+crates/itala-note/src/parse/incremental.rs-137-        clippy::cast_possible_wrap,
+crates/itala-note/src/parse/incremental.rs-138-        reason = "byte offsets of real documents sit far below 2^63; the i64                   arithmetic tracks edit deltas only"
+crates/itala-note/src/render/decoration.rs-133-        clippy::cast_possible_wrap,
+crates/itala-note/src/render/decoration.rs-134-        clippy::cast_sign_loss,
+crates/itala-note/src/render/decoration.rs-135-        reason = "buffer lengths sit far below isize::MAX, and in-bounds edits keep the net non-negative"
+crates/itala-note/src/render/decoration.rs-163-    clippy::cast_possible_wrap,
+crates/itala-note/src/render/decoration.rs-164-    reason = "document lengths sit far below isize::MAX; the isize result tracks edit deltas"
+crates/itala-note/src/render/decoration.rs-178-    clippy::cast_possible_wrap,
+crates/itala-note/src/render/decoration.rs-179-    clippy::cast_sign_loss,
+crates/itala-note/src/render/decoration.rs-180-    reason = "document offsets sit far below isize::MAX; mapped positions of real offsets stay non-negative"
+crates/itala-search/src/rank.rs-46-    clippy::cast_precision_loss,
+crates/itala-search/src/rank.rs-47-    reason = "corpus/token counts stay far below 2^52"
+crates/itala-search/src/engine.rs-358-        clippy::cast_precision_loss,
+crates/itala-search/src/engine.rs-359-        reason = "corpus/token counts stay far below 2^52"
+plugins/fixture-hog/src/lib.rs-41-        clippy::collection_is_never_read,
+plugins/fixture-hog/src/lib.rs-42-        reason = "the point is to hold memory until the limiter trips"
+exit=0
+```
+
+### G6.7 What this means for the adoption decision
+
+**Lint posture costs nothing here.** Nothing in the way the scratch crate
+uses the kit needs an allowance, so G6 brings D-8 no entry. The gate is
+green with the tables as they stand.
+
+**Two habits for the shell's code.** A test helper takes the test context
+as `&TestAppContext` unless it opens or updates a window. A trivial builder
+or getter will be asked to be `const fn`: the change is free, and clippy's
+documentation notes that taking `const` off a public function again breaks
+API compatibility (the last line quoted in
+[G6.5](#g65-the-fixes-and-what-remains)).
+
+**One habit for its CI.** The command the spec names shows the whole list
+only once the library is clean. To see everything, run clippy once without
+`-D warnings`, fix, and run it again: a fix can uncover the next finding.
+
+**What the sample does not show.** `evidence/g6-size.py` counts the lines
+of Rust in a source tree and measures its functions. Run on the sources as
+the lints first saw them, then on the sources after the fixes:
+
+```bash
+$ cd $SPIKE/evidence && python3 -I g6-size.py g6-before > g6-size-before.txt
+$ cd $SPIKE/evidence && python3 -I g6-size.py .. > g6-size.txt
+```
+
+```text
+lines of Rust: 2042
+
+the five longest functions:
+  39  tests/accessibility.rs:469  fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus(
+  38  src/editor_bridge.rs:194  fn forward(&mut self, event: &InputEditsEvent) -> Result<(), BridgeError> {
+  37  tests/drawn_frames.rs:34  fn every_drawn_frame_renders_every_view_on_the_test_platform(cx: &mut TestAppContext) {
+  36  tests/editor_contract.rs:595  fn an_edit_between_a_programmatic_delta_and_its_frame_is_dropped_and_recorded(
+  35  tests/editor_contract.rs:96  fn mount(cx: &mut TestAppContext, text: &str, sync: KitSync, click: bool) -> Self {
+
+functions: 107; over 100 lines, blanks, comments and the signature line included, so more than clippy counts: 0
+```
+
+After the fixes the count is 2066 lines, and the longest function is still
+that one of 39 (`g6-size.txt`). A function is measured from the line `fn`
+is on to the line that closes it, blanks and comments included, which is
+more than any lint counts. No function is near 100 lines, so the sample
+says nothing about `clippy::too_many_lines`, in `pedantic`, which clippy's
+documentation describes and configures so:
+
+```text
+too_many_lines
+ pedantic allow What it does
+Checks for functions with a large amount of lines.
+Configuration
+too-many-lines-threshold:  The maximum number of lines a function or method can have
+(default: 100)
+```
+
+A view's `render` in the real shell may pass that threshold. That is a
+prediction, not a measurement; the workspace allows the lint once today,
+on a CLI integration test.
+
+**Judged on one clippy.** clippy 0.1.100 (0ef1bc3860 2026-11-09) is the
+only clippy that can judge the scratch crate: the kit compiles from
+1.100.0 ([G1](#g1-toolchain)), and the workspace's pin is 1.93.0. Two of
+the twelve lints are also among the 66 findings that clippy 1.100.0 makes
+on the existing workspace
+([G1.3](#g13-clippy-11000-findings-on-the-existing-code)):
+`assert_is_empty`, 34 times there, and `missing_const_for_fn`, once.
+
+**What comes later.** The code of G7 to G9 is not in this list. Clippy runs
+again at each of those gates, and anything it adds is recorded there.
+
+### G6.8 Scratch sources for G6
+
+The seven source files as they are after the fixes are not quoted again.
+Applied to a copy of `evidence/g6-before/`, the diff in
+[G6.5](#g65-the-fixes-and-what-remains) reproduces them, file for file:
+
+```bash
+$ cd $SPIKE && bash evidence/g6-roundtrip.sh > evidence/g6-roundtrip.log
+```
+
+```text
+patch exit=0
+same  src/lib.rs
+same  src/main.rs
+same  src/editor_bridge.rs
+same  src/workbench.rs
+same  tests/accessibility.rs
+same  tests/drawn_frames.rs
+same  tests/editor_contract.rs
+```
+
+`src/main.rs` and `src/lib.rs` are outside the diff; they did not change in
+this gate.
+
+`$SPIKE/Cargo.toml`, whole. Its lines 1 to 23 are the manifest that
+[G3.7](#g37-scratch-sources-for-g3) and
+[G4.1](#g41-what-was-built) quote between them; lines 24 to 40 are what
+`g6-lints.sh` appended in this gate.
+
+```toml
+[package]
+name = "itala-gpui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Same expression as [workspace.package] in the Itala workspace, so the
+# scratch crate is judged the way a real workspace member would be.
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+# Already in the kit's lock: this only lets the app read what GPUI logs.
+log = "=0.4.35"
+# The engine whose contract G4 measures, linked by path so the scratch app
+# drives the real `DocHandle`. The workspace's own build files stay untouched.
+itala-note = { path = "../itala/crates/itala-note" }
+
+[dev-dependencies]
+# `test-support` turns on `#[gpui_kit::test]` and `gpui_kit::test`.
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+
+# Own workspace root: the spike is deliberately outside the Itala workspace.
+[workspace]
+
+# The Itala workspace's lint tables, copied by evidence/g6-lints.sh from
+# [workspace.lints] in the workspace's Cargo.toml. Only the table headers
+# differ: a member crate inherits them, and the scratch crate, which is
+# not a member, carries its own.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "warn"
+await_holding_lock = "deny"
+```
+
+The scripts, in the order the gate uses them. `evidence/g6-lints.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Copy the Itala workspace's lint tables into the scratch manifest, so the
+# scratch crate is judged the way a workspace member is. The tables are read
+# from the workspace's Cargo.toml by line range, and only the table headers
+# change: a member inherits [workspace.lints], and the scratch crate, which
+# is not a member, carries [lints] of its own.
+#
+# Usage: g6-lints.sh > g6-lints.log
+set -u
+spike=$(cd "$(dirname "$0")/.." && pwd)
+workspace=$spike/../itala
+manifest=$spike/Cargo.toml
+workspace_manifest=$workspace/Cargo.toml
+
+if grep -q '^\[lints\.clippy\]' "$manifest"; then
+  echo "the scratch manifest already has [lints.clippy]; this script runs once" >&2
+  exit 1
+fi
+
+first=$(grep -n '^\[workspace\.lints\.rust\]' "$workspace_manifest" | cut -d: -f1)
+last=$(wc -l < "$workspace_manifest")
+# The tables end the file, so the range is the whole rest of it.
+test "$(sed -n "${last}p" "$workspace_manifest")" = 'await_holding_lock = "deny"' || {
+  echo "the last line of the workspace manifest is not the end of the lint tables" >&2
+  exit 1
+}
+test -n "$first"
+
+before=$(sha256sum "$spike/Cargo.lock" | cut -d' ' -f1)
+lines_before=$(wc -l < "$manifest")
+
+{
+  echo
+  echo "# The Itala workspace's lint tables, copied by evidence/g6-lints.sh from"
+  echo "# [workspace.lints] in the workspace's Cargo.toml. Only the table headers"
+  echo "# differ: a member crate inherits them, and the scratch crate, which is"
+  echo "# not a member, carries its own."
+  sed -n "${first},${last}p" "$workspace_manifest" | sed 's/^\[workspace\.lints\./[lints./'
+} >> "$manifest"
+
+echo "--- the workspace manifest, lines $first to $last: the lint tables ---"
+sed -n "${first},${last}p" "$workspace_manifest" | awk -v start="$first" '{ printf "%5d  %s\n", start + NR - 1, $0 }'
+echo
+echo "--- the scratch manifest, whole, after the copy ---"
+cat -n "$manifest"
+echo
+echo "--- the two, headers aside (an empty diff means equal) ---"
+if diff <(sed -n "${first},${last}p" "$workspace_manifest" | sed 's/^\[workspace\.lints\./[lints./') \
+         <(sed -n '/^\[lints\.rust\]/,$p' "$manifest"); then
+  echo "identical"
+else
+  echo "DIFFERENT"
+fi
+echo
+echo "scratch manifest: $lines_before lines before, $(wc -l < "$manifest") after"
+echo "Cargo.lock sha256 before: $before"
+echo "Cargo.lock sha256 after:  $(sha256sum "$spike/Cargo.lock" | cut -d' ' -f1)"
+```
+
+`evidence/g6-clippy.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run clippy on the scratch crate, every target: once as a terminal shows it,
+# once with the diagnostics as JSON, which g6-count.py counts. Any argument
+# after the log name goes to clippy, after `--`.
+#
+# Usage: g6-clippy.sh <log-name> [clippy arguments]
+#        writes evidence/<log-name>.log and evidence/<log-name>.json
+#        g6-clippy.sh g6-red.log -D warnings    is the spike spec's command
+set -u
+cd "$(dirname "$0")"
+spike=$(cd .. && pwd)
+log=$1
+shift
+json=${log%.log}.json
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "clippy: $(cargo +1.100.0 clippy --version)"
+  echo
+  printf '%s' '$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets'
+  if [ $# -ne 0 ]; then
+    printf ' --'
+    printf ' %s' "$@"
+  fi
+  echo
+  if [ $# -eq 0 ]; then
+    cargo +1.100.0 clippy --manifest-path "$spike/Cargo.toml" --all-targets 2>&1
+  else
+    cargo +1.100.0 clippy --manifest-path "$spike/Cargo.toml" --all-targets -- "$@" 2>&1
+  fi
+  echo "exit=$?"
+} > "$log"
+
+# The same command with machine-readable diagnostics, for the counts.
+if [ $# -eq 0 ]; then
+  cargo +1.100.0 clippy --manifest-path "$spike/Cargo.toml" --all-targets --message-format=json 2>/dev/null \
+    | grep '^{' > "$json"
+else
+  cargo +1.100.0 clippy --manifest-path "$spike/Cargo.toml" --all-targets --message-format=json -- "$@" 2>/dev/null \
+    | grep '^{' > "$json"
+fi
+echo "diagnostic records in $json: $(wc -l < "$json")"
+```
+
+`evidence/g6-count.py`:
+
+```python
+"""Count the lint diagnostics of a clippy run recorded as JSON by g6-clippy.sh.
+
+Usage: g6-count.py <diagnostics.json>
+
+Prints, for one clippy run: the lint diagnostics by lint, with the group that
+turns each lint on, the file it is in, and whether it sits in the expansion
+of a macro; then each diagnostic's first line, grouped by lint and ordered by
+place. A run with `-D warnings` reports its lints at error level, and one
+without at warning level; both are counted. Only lints are: clippy's, and
+rustc's, whose codes have no scope.
+"""
+import json
+import os
+import re
+import sys
+from collections import Counter, defaultdict
+
+# Home directory, shown as ~ like everywhere in the note.
+home = os.path.expanduser("~")
+
+
+def short(path):
+    return path.replace(home, "~")
+
+
+def lint_code(message):
+    code = (message.get("code") or {}).get("code")
+    if code and code.rpartition("::")[0] in ("", "clippy"):
+        return code
+    return None
+
+
+def where(d):
+    """File, line and column of a diagnostic's primary span, and the macro
+    it sits in, if any."""
+    for span in d["message"]["spans"]:
+        if span["is_primary"]:
+            macro = (span.get("expansion") or {}).get("macro_decl_name")
+            return f"{short(span['file_name'])}:{span['line_start']}:{span['column_start']}", macro
+    return "(no primary span)", None
+
+
+def turned_on_by(d):
+    """The lint group, or the command line, that turns a lint on, as the
+    diagnostic's own notes say."""
+    for child in d["message"].get("children", []):
+        found = re.search(r"implied by `([^`]+)`", child["message"]) or re.search(
+            r"requested (?:on the command line|in `Cargo.toml`) with `([^`]+)`", child["message"]
+        )
+        if found:
+            return found.group(1)
+    return "(not said)"
+
+
+records = [json.loads(ln) for ln in open(sys.argv[1], encoding="utf-8")]
+unique = {}
+for r in records:
+    if r.get("reason") != "compiler-message":
+        continue
+    message = r["message"]
+    if not (message["level"] in ("error", "warning") and lint_code(message)):
+        continue
+    # The library and the binary are each linted twice, as themselves and for
+    # their unit tests, so their diagnostics come twice: one finding, one entry.
+    key = (lint_code(message), where(r)[0], message["message"])
+    unique[key] = r
+diags = list(unique.values())
+levels = Counter(r["message"]["level"] for r in diags)
+print(f"lint diagnostics: {len(diags)} distinct "
+      f"(error {levels['error']}, warning {levels['warning']})")
+print()
+
+by_lint = defaultdict(list)
+for r in diags:
+    place, macro = where(r)
+    by_lint[lint_code(r["message"])].append((place, macro, r["message"]["message"], r))
+
+by_file = Counter(where(r)[0].split(":")[0] for r in diags)
+print("by file:")
+for file, n in sorted(by_file.items()):
+    print(f"{n:5d}  {file}")
+print()
+
+print("by lint: count, the group that turns it on, its files, and the macros the diagnostics sit in:")
+for code, items in sorted(by_lint.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    files = Counter(place.split(":")[0] for place, _, _, _ in items)
+    macros = sorted({m for _, m, _, _ in items if m})
+    print(f"{len(items):5d}  {code}   turned on by: {turned_on_by(items[0][3])}")
+    for file, n in sorted(files.items()):
+        print(f"         {n:4d}  {file}")
+    for m in macros:
+        print(f"         in the expansion of: {m}")
+print()
+
+print("each diagnostic, by lint:")
+for code, items in sorted(by_lint.items()):
+    print(f"--- {code} ({len(items)}) ---")
+    for place, macro, message, _ in sorted(items, key=lambda item: item[:3]):
+        line = f"{place}  {message}"
+        if macro:
+            line += f"   [in {macro}]"
+        print(line)
+    print()
+```
+
+`evidence/g6-kit-facts.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the kit source lines that the G6 findings cite, each with its file
+# and line number, so the note quotes them instead of paraphrasing.
+#
+# Usage: g6-kit-facts.sh > g6-kit-facts.txt
+set -u
+registry=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -n 1)
+gpui=$registry/gpui-0.3.0
+
+number() {
+  awk -v start="$1" '{ printf "%5d  %s\n", start + NR - 1, $0 }'
+}
+
+show_lines() {
+  local label=$1 file=$2 first=$3 last=$4
+  echo "--- $label (${file#"$registry"/}:$first) ---"
+  sed -n "${first},${last}p" "$file" | number "$first"
+  echo
+}
+
+show_lines "the test context is updated through a shared reference" "$gpui/src/app/test_context.rs" 283 288
+show_lines "and a window in it through a mutable one" "$gpui/src/app/test_context.rs" 94 99
+```
+
+`evidence/g6-fixes.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the G6 lint fixes as one diff: the scratch sources before the fixes
+# (evidence/g6-before, a copy taken when the full list was made) against the
+# scratch crate itself. The labels stand in for the headers diff would print,
+# which carry timestamps.
+#
+# Usage: g6-fixes.sh > g6-fixes.diff
+set -u
+cd "$(dirname "$0")"
+for file in $(cd g6-before && ls src/*.rs tests/*.rs); do
+  if ! cmp -s "g6-before/$file" "../$file"; then
+    diff -u --label "$file (before)" --label "$file (after)" "g6-before/$file" "../$file"
+  fi
+done
+true
+```
+
+`evidence/g6-test.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's tests after the G6 lint fixes, to show that the
+# fixes changed no behaviour.
+#
+# Usage: g6-test.sh > g6-test.log
+set -u
+cd "$(dirname "$0")/.."
+echo "date: $(date --iso-8601=seconds)"
+echo
+echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"'
+cargo +1.100.0 test --manifest-path Cargo.toml 2>&1
+echo "exit=$?"
+```
+
+`evidence/g6-allowances.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show that the scratch crate carries no clippy allowance of its own: none in
+# its sources, and in its manifest only what the workspace's table holds.
+#
+# Usage: g6-allowances.sh > g6-allowances.log
+set -u
+cd "$(dirname "$0")/.."
+
+echo '$ cd $SPIKE && grep -rnE "#\[(allow|expect)\(" src tests Cargo.toml'
+grep -rnE '#\[(allow|expect)\(' src tests Cargo.toml
+echo "exit=$?"
+echo
+echo '$ cd $SPIKE && grep -nE "allow|lints" Cargo.toml'
+grep -nE 'allow|lints' Cargo.toml
+echo "exit=$?"
+```
+
+`evidence/g6-house.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print every clippy allowance in the Itala workspace's own code, so the G6
+# proposal can be read beside what the workspace already carries.
+#
+# Usage: g6-house.sh <workspace-dir> > g6-house.log
+set -u
+workspace=$1
+cd "$workspace"
+echo '$ cd $REPO && grep -rnE "^\s*#\[(allow|expect)\(.*\)" --include="*.rs" crates apps plugins'
+grep -rnE '^\s*#\[(allow|expect)\(.*\)' --include='*.rs' crates apps plugins
+echo "exit=$?"
+echo
+echo '$ cd $REPO && grep -rn -A3 -E "^\s*#\[expect\($" --include="*.rs" crates apps plugins | grep -E "clippy::|reason"'
+grep -rn -A3 -E '^\s*#\[expect\($' --include='*.rs' crates apps plugins | grep -E 'clippy::|reason'
+echo "exit=$?"
+```
+
+`evidence/g6-size.py`:
+
+```python
+"""Measure the sample that G6 judged: the lines of Rust in the scratch crate,
+per file, and the longest function in each file.
+
+Usage: g6-size.py <scratch-crate-dir>
+
+A function starts at a line that begins, after its indentation, with `fn `,
+and ends at the first following line that is only that indentation and `}`.
+That is a reading of rustfmt's layout, not of the grammar: it suits the
+scratch crate, which `cargo fmt --check` accepts, and nothing else is claimed.
+"""
+import os
+import sys
+
+root = sys.argv[1]
+total = 0
+longest = []
+for folder in ("src", "tests"):
+    for name in sorted(os.listdir(os.path.join(root, folder))):
+        if not name.endswith(".rs"):
+            continue
+        path = os.path.join(root, folder, name)
+        lines = open(path, encoding="utf-8").read().split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        total += len(lines)
+        starts = [
+            (i, len(line) - len(line.lstrip(" ")))
+            for i, line in enumerate(lines)
+            if line.lstrip(" ").startswith("fn ")
+        ]
+        for index, (start, indent) in enumerate(starts):
+            end = next(
+                (
+                    j
+                    for j in range(start + 1, len(lines))
+                    if lines[j] == " " * indent + "}"
+                ),
+                len(lines) - 1,
+            )
+            longest.append((end - start + 1, f"{folder}/{name}:{start + 1}", lines[start].strip()))
+print(f"lines of Rust: {total}")
+print()
+print("the five longest functions:")
+for length, place, signature in sorted(longest, reverse=True)[:5]:
+    print(f"{length:4d}  {place}  {signature[:90]}")
+print()
+print(f"functions: {len(longest)}; over 100 lines, blanks, comments and the signature"
+      " line included, so more than clippy counts: "
+      f"{sum(1 for length, _, _ in longest if length > 100)}")
+```
+
+`evidence/g6-clippy-docs.py`:
+
+```python
+"""Print the entry of one lint from clippy's lint list, as text.
+
+Usage: g6-clippy-docs.py <index.html> <lint>
+
+`index.html` is the saved page of
+https://clippy.rust-lang.org/rust-1.100.0/index.html, which is too large to
+keep under evidence/. The entry is found by its anchor and ends where the
+lint list says "Applicability:".
+"""
+import re
+import sys
+
+html = open(sys.argv[1], encoding="utf-8").read()
+lint = sys.argv[2]
+start = html.find(f'id="{lint}"')
+assert start >= 0, f"{lint} is not in the page"
+# The anchor sits inside its tag: start at the tag.
+start = html.rfind("<", 0, start)
+block = html[start:]
+end = block.find("Applicability:")
+assert end > 0
+text = re.sub(r"<[^>]+>", "", block[:end])
+# Entities the page encodes, and the typographic apostrophe of its prose,
+# which the note does not carry.
+for entity, char in (("&para;", ""), ("&#128203;", ""), ("&amp;", "&"),
+                     ("&gt;", ">"), ("&lt;", "<"), ("&quot;", '"'), ("&#39;", "'")):
+    text = text.replace(entity, char)
+text = text.replace("\u2019", "'")
+text = re.sub(r"\n\s*\n+", "\n", text)
+print(f"--- {lint}, in clippy's lint list for 1.100.0, "
+      "https://clippy.rust-lang.org/rust-1.100.0/index.html ---")
+print(text.strip())
+```
+
+`evidence/g6-roundtrip.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Show that the diff in g6-fixes.diff turns the copies under g6-before/ into
+# the current sources: apply it to a temporary copy and compare each file.
+# The diff's header labels end in " (before)" and " (after)" for the reader;
+# patch is given the labels without them.
+#
+# Usage: g6-roundtrip.sh    prints, for each of the seven files, same or DIFF
+set -u
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp -r g6-before/. "$tmp/"
+sed -E 's/^(---|\+\+\+) (.*) \((before|after)\)$/\1 \2/' g6-fixes.diff |
+    (cd "$tmp" && patch -p0 --batch --silent)
+echo "patch exit=$?"
+for file in src/lib.rs src/main.rs src/editor_bridge.rs src/workbench.rs \
+    tests/accessibility.rs tests/drawn_frames.rs tests/editor_contract.rs; do
+    if cmp -s "$tmp/$file" "../$file"; then
+        echo "same  $file"
+    else
+        echo "DIFF  $file"
+    fi
+done
+```
+
 ## G10 Accessibility tree
 
 **Question:** what do the kit `Editor`, the kit `Tree` and a status bar
@@ -7991,6 +9354,18 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   it was built.
 - **A named element around the Tree.** The wrapper that gives the
   status bar a role and a name was not tried around the tree.
+- **Whether clippy lints what the kit's macros generate.** No
+  finding of G6 sat in generated code, so the gate did not see what
+  clippy does with code that a kit macro writes: lint it and pass,
+  or leave it out.
+- **Lints that need more code than the sample has.** No function of
+  the sample is over 39 lines, so `too_many_lines` did not fire,
+  and nothing was tried that would make it.
+- **Kit code outside the sample.** G6 lists what 2042 lines drew.
+  G7 to G9 add code and are linted at their gates; a real shell
+  uses more of the kit than the spike does.
+- **Another clippy.** Only clippy 0.1.100 judged the scratch crate.
+  The workspace's pin, 1.93.0, cannot compile the kit.
 
 ## Sources
 
@@ -8053,3 +9428,12 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   `src/window.rs` and `src/tab_stop.rs`.
 - The scratch crate's test logs for G5 and G10, and the outputs of the
   scripts under `$SPIKE/evidence/` that G5 and G10 name.
+- `Cargo.toml` of the Itala workspace, for G6: lines 82 to 93, the
+  two lint tables.
+- gpui 0.3.0 from the cargo registry, for G6: `src/app/test_context.rs`.
+- Clippy's lint list for 1.100.0,
+  `https://clippy.rust-lang.org/rust-1.100.0/index.html`, as fetched
+  on 2026-12-17: the entries of `too_many_lines` and
+  `missing_const_for_fn`.
+- The scratch crate's clippy logs and test log for G6, and the outputs
+  of the scripts under `$SPIKE/evidence/` that G6 names.
