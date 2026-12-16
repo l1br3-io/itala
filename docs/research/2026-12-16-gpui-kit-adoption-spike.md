@@ -7,6 +7,10 @@
 - **Rule for a green gate:** a command and its output appear below it. A gate
   that cannot be exercised on this machine is listed under
   [Not verified here](#not-verified-here) and is never marked green.
+- **Handover:** [What the spike hands over](#what-the-spike-hands-over)
+  says what is proposed, how the record stands against the rule for GO,
+  and what is open. The decision is
+  [ADR-0010](../adrs/0010-desktop-renderer-gpui-kit.md), Proposed.
 - **Kit:** `gpui-kit = "=1.0.0"` with default features (`gpui-pre`,
   `component`, `assets`, `x11`, `web-threads`), which select the official
   `gpui = "=0.3.0"` backend.
@@ -20937,6 +20941,112 @@ if __name__ == "__main__":
     main()
 ```
 
+## What the spike hands over
+
+Written at the end of the run, on 2026-12-17. It says what is proposed,
+how the record stands against the spec's rule for GO, and what is left
+open.
+
+**The decision proposed.** [ADR-0010](../adrs/0010-desktop-renderer-gpui-kit.md),
+"Desktop renderer: GPUI via gpui-kit", is Proposed: the desktop shell on
+GPUI through `gpui-kit = "=1.0.0"`, with ADR-0008's platform stance
+standing, the kit confined to the shell, the toolchain at 1.100.0 and
+seven `deny.toml` exceptions. The ADR links each of its claims to a gate
+here. The owner sets it Accepted or rejects it.
+
+**How the record stands against the rule.** The spec's rule for GO is G1
+to G4 and G7 green and no unapproved dependency exception. G3, G4 and G7
+are green. G1 is red on two counts, and both are the workspace's own: 66
+clippy findings in existing code under 1.100.0
+([G1.3](#g13-clippy-11000-findings-on-the-existing-code)), and 17
+advisories with 1 yanked crate in the lock, on either toolchain
+([G1.4](#g14-security-advisories-in-the-locked-dependencies)). G2 is red
+on a short list, with seven `deny.toml` entries proposed for it and none
+applied ([G2.5](#g25-proposed-dispositions-for-d-8)). So a GO needs D-1
+and D-8 approved, the 66 findings closed and the lock updated. A GO also
+rests on one machine's Linux evidence, with macOS, Windows, X11, a real
+input method and a screen reader unmeasured
+([Not verified here](#not-verified-here)), and on one candidate: iced was
+not spiked, so the comparison ADR-0008 asked for is one-sided.
+
+**The toolchain proposal (D-1).** Channel `1.100.0`, exact, in
+`rust-toolchain.toml`. The measured minimum is 1.100.0 exactly: the kit's
+example builds there and fails on 1.99.1, 1.98.1, 1.95 and 1.93.0
+([G1.5](#g15-the-scratch-app-bracket)). The proposal raises the
+workspace's `rust-version` from 1.93.0 to 1.100.0 with the pin. The other
+way, 1.93.0 kept on the crates that do not use the kit, holds a lower
+minimum for consumers of the core, and needs a second build on 1.93.0 to
+be a tested claim. For CI:
+
+- `just ci` stays red until the two counts above are dealt with.
+- `.github/workflows/ci.yml` installs `dtolnay/rust-toolchain@stable`. By
+  rustup's precedence `rust-toolchain.toml` outranks the default
+  toolchain, and yields only to `RUSTUP_TOOLCHAIN` and the `+toolchain`
+  shorthand; the spike did not run on the hosted runner. The workflow
+  should name the channel in its input when the file changes.
+- The wasm recipes of the `justfile` name their crates: `check-wasm`
+  checks `itala-kernel` and `itala-note`, and `build-plugins` the plugin
+  guests, both for `wasm32-unknown-unknown`. They do not reach a shell
+  crate. Whether the kit builds for a wasm target was not tried, so a
+  build of the whole workspace for one, and a target gate on the shell's
+  dependency on the kit, stay open for FD-3.
+- The Linux binary links `libxkbcommon`, `libxkbcommon-x11` and
+  `libxcb-xkb`, and no webkit library
+  ([G1.5](#g15-the-scratch-app-bracket)). Which packages a fresh runner
+  needs was not established.
+- The kit's graph is 804 packages and the debug binary is large: 853 MB
+  for the kit's example, 900,940,192 bytes for the scratch crate, whose
+  target directory was 4.9 GB. The cache and the runner's disk need that
+  budget.
+- The shell's tests ran without a display and offline on this machine
+  ([G5](#g5-headless-tests)). A hosted runner was not tried.
+
+Nothing was changed in the workspace by the run: at its end
+`git diff HEAD -- Cargo.toml Cargo.lock deny.toml` is empty, and
+`rust-toolchain.toml` still differs from `HEAD` by the one line that
+predates the spike
+([Workspace build files before and after](#workspace-build-files-before-and-after)).
+
+**The exceptions proposed (D-8).** Two license ids, `0BSD` and `BSL-1.0`,
+and five advisory ignores for unmaintained crates, two at the base of the
+kit on every platform and three in its Linux screen-reader path: seven
+`deny.toml` entries, each with what a rejection would cost
+([G2.5](#g25-proposed-dispositions-for-d-8)). No clippy allowance
+([G6.6](#g66-no-allowance-proposed-for-d-8)), and none proposed since: G7
+gives D-8 no clippy entry, and the findings of G8, G9 and G12 were each
+closed by an edit to the code. The kit's `test-support` feature stays a
+dev-dependency. None of them is applied.
+
+**A question raised and closed.** During the run the owner asked whether
+`nsh.dev` could carry the platforms beyond Linux, and closed the question
+in favour of staying with gpui-kit. NSH was not evaluated, and nothing in
+this note speaks for or against it.
+
+**What later modules take from the record.**
+
+- `ui-edit`: the undo stack is the kit's own history, for ED-4
+  ([G4.3](#g43-the-undo-mechanism)); a composition commits as one edit
+  over the whole note, for the hot path of ED-3 and the bench of ED-9
+  ([G9](#g9-ime)); the bridge's cost grows with the note, for ED-9
+  ([G4.4](#g44-costs-the-bridge-carries)); and a save rewrites the file's
+  form and drops frontmatter comments, with one loss at the read, which
+  is the evidence for D-4 and so for ED-0
+  ([G12.9](#g129-against-the-spec)).
+- `ui-vault` (VS-2, D-5): the naming rule, which is the input to D-5
+  ([G12.4](#g124-what-the-vault-refuses-and-the-naming-rule)).
+- `ui-found` (FD-1, FD-2): the toolchain and the exceptions above, and
+  the workspace lock's in-range `cargo update` before FD-3
+  ([G2.5](#g25-proposed-dispositions-for-d-8)).
+- `ui-platforms`: every line under
+  [Not verified here](#not-verified-here), as a check.
+- The kit's maintainers: five candidates to raise, not asked
+  ([G10.7](#g107-what-this-means-for-the-adoption-decision)).
+
+**Open from this run.** The owner's vault was not censused
+([G12.6](#g126-the-owners-vault)): one command, when the path is given.
+And the go/no-go, D-1 and D-8 are the owner's. `SPEC.md` records them as
+handed over, not decided.
+
 ## Not verified here
 
 - **Other platforms.** Every measurement is on Linux x86_64. The kit's
@@ -21280,3 +21390,12 @@ if __name__ == "__main__":
   fixtures ([G12.5](#g125-the-engines-fixtures)).
 - The scratch crate's logs for G12, and the outputs of the scripts
   under `$SPIKE/evidence/` that G12 names.
+- For [What the spike hands over](#what-the-spike-hands-over):
+  `SPEC-ui-spike.md` (its rule for GO and its success criteria), `SPEC.md`
+  (the decision ids), the task chunks `tasks/ui-edit.md`,
+  `tasks/ui-vault.md` and `tasks/ui-found.md` (the task ids), the
+  workspace's `justfile` (the `check-wasm` and `build-plugins` recipes),
+  `.github/workflows/ci.yml`, the rustup book (the order in which rustup
+  chooses a toolchain), the README of `dtolnay/rust-toolchain`, and
+  `git diff HEAD -- Cargo.toml Cargo.lock deny.toml rust-toolchain.toml`
+  at the end of the run.
