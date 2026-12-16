@@ -30,7 +30,7 @@
 | G5 | Headless tests | Green: all 39 tests of the scratch crate pass on 1.100.0 in the desktop session's environment, in the harness shell, with `DISPLAY` and `WAYLAND_DISPLAY` unset, and with only `HOME`, `PATH` and `LANG` set. The suite also builds from an empty target directory in that bare environment, offline, and no test executable calls `connect` | [G5](#g5-headless-tests) |
 | G6 | Lint posture | Green, with no allowance to propose: under the workspace's lint tables the scratch crate drew 29 findings in 12 lints on clippy 0.1.100, every one in code whose shape the kit does not dictate. Each was closed by an ordinary edit, and the spec's command exits 0. While the library is red, that command reports the library alone | [G6](#g6-lint-posture) |
 | G7 | Threading | Green: a tokio runtime on a thread of its own behind one type runs `Vault::open` and `list_notes`, and the answer reaches a view on the foreground, in six headless tests and in a window on the Wayland session. Three rules for a test: allow parking before another thread wakes the scheduler, wait with `block_test` and not `block_on`, and write the test as a plain `fn`, since the kit's `async fn` form draws `clippy::future_not_send` on every test. The lock gained a second `notify`. The button was not clicked in a real window | [G7](#g7-threading) |
-| G8 | Budgets | Not run yet | |
+| G8 | Budgets | Numbers on record: on the release build in a real window, 149 ms to the first frame warm and 438 ms evicted (medians of 20 starts), and a keystroke to `apply` returned on a 10 KB note at p50 0.733 ms and p99 2.173 ms (200 characters, five runs), both inside the design targets. At a mebibyte the keystroke takes p50 8.473 ms, nearly all of it in the bridge's conversion. A start that wakes the suspended discrete GPU takes 1.95 s. Keys were dispatched inside the app; memory not measured | [G8](#g8-budgets) |
 | G9 | IME | Not run yet | |
 | G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
 | G11 | Native dialogs | Not run yet | |
@@ -76,7 +76,7 @@ $ git status --short
 ?? site/
 ```
 
-After every command in G1 to G4, and at the end of G5, G6, G7 and G10,
+After every command in G1 to G4, and at the end of G5, G6, G7, G8 and G10,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
@@ -2983,7 +2983,8 @@ For G4 this means two things:
   unless the host marks the surface changed, and `apply_delta` cannot mark
   it, because it gets no context. That is listed under
   [Not verified here](#not-verified-here).
-- G8 has to measure frames in a real window.
+- G8 has to measure frames in a real window, and since does
+  ([G8.9](#g89-keystrokes-in-a-real-window)).
 
 ### G4.3 The undo mechanism
 
@@ -3315,7 +3316,9 @@ above.
    (`DocHandle::text`) and walks the kit's rope to a string. The conversion
    walks the rope once more per edit, counts the chars before each offset,
    applies each single-edit delta to a string, and compares the result with
-   the kit's text. The texts in G4 are tiny; G8 measures this.
+   the kit's text. The texts in G4 are tiny;
+   [G8.9](#g89-keystrokes-in-a-real-window) measures it at 10 KB and at
+   a mebibyte.
 7. **`test-support` is a dev-dependency that adds to the lock.** See
    [G4.5](#g45-the-dependency-tree-after-the-engine-link).
 
@@ -3554,9 +3557,9 @@ This is evidence for the owner's decision, not a recommendation.
    of given ranges as one undo step; a silent write of one range that keeps
    the caret; a marker in `InputEditsEvent` that tells an undo or a redo from
    typing.
-6. Not measured here: the cost per keystroke on a large note (G8), IME
-   composition through the bridge (G9), and any behaviour in a real
-   window.
+6. Not measured here: the cost per keystroke on a large note, measured
+   since at [G8.9](#g89-keystrokes-in-a-real-window); IME composition
+   through the bridge (G9); and any behaviour in a real window.
 
 ### G4.7 Scratch sources for G4
 
@@ -10175,6 +10178,3701 @@ fn main() {
 }
 ```
 
+## G8 Budgets
+
+**Question:** where do cold start and keystroke latency land? The spec asks
+for numbers for the cold start to the first frame and for a keystroke to
+`DocHandle::apply` on a 10 KB note, the p50 and the p99 over 200 characters,
+held against the design targets of `ARCHITECTURE.md`, section 8. It is
+information, not a gate.
+
+**Pass means:** for this gate, that the numbers and the method are on
+record: a cold start number with its method, and the p50 and the p99 of a
+keystroke with the measurement point named, from the event received to
+`apply` returned.
+
+**Result:** on the release build, in a real window on this host, a start
+reaches its first frame in 149 ms with its pages in the cache (128 to
+181 ms over 20 starts) and in 438 ms with the binary and the fonts
+evicted first (419 to 458 ms), against a design target of 500 ms. A
+keystroke on the 10 KB note takes p50 0.733 ms and p99 2.173 ms from the
+event received to `apply` returned, the medians of five runs of 200
+characters, against a target of 16 ms to the screen; the frame carrying
+it is handed to the platform within 14.6 ms of the key in 99 cases of
+100. Into a note of a mebibyte the same keystroke takes p50 8.473 ms and
+p99 11.752 ms, nearly all of it in the bridge's conversion of the kit's
+event, and the frame between 12.0 ms and 19.9 ms after the key at the
+p99. Two findings came with them. On this laptop, which has two graphics
+adapters, a start after an idle gap takes 1.95 s, because the app loads
+every Vulkan driver and the NVIDIA driver waits for the suspended card.
+And accessibility was never active in these runs, so the cost of the
+Editor's value on a large note is still not measured. The keys were
+dispatched inside the app, and no number includes the compositor's part.
+
+### G8.1 What the scratch crate gained
+
+Four files are new and four changed. No dependency was added: the scratch
+manifest and the lock are byte for byte what [G7](#g7-threading) left them
+(`evidence/g8-before/` holds both).
+
+| File | Lines | What it holds |
+|---|---|---|
+| `src/start_clock.rs` | new, 127 | the stages of a start ([G8.2](#g82-how-a-start-is-timed)) |
+| `src/latency.rs` | new, 535 | the typing run: the notes, the stamps, the percentiles ([G8.3](#g83-how-a-keystroke-is-timed)) |
+| `src/typing_window.rs` | new, 228 | the window that types ([G8.4](#g84-what-the-real-window-taught-the-run)) |
+| `tests/budgets.rs` | new, 400 | nine tests on the kit's test platform ([G8.6](#g86-green)) |
+| `src/editor_bridge.rs` | 550 | three stamps of the last kit event ([G8.3](#g83-how-a-keystroke-is-timed)) |
+| `src/workbench.rs` | 297 | `open` takes the clock ([G8.2](#g82-how-a-start-is-timed)) |
+| `src/main.rs` | 130 | the `--g8` argument |
+| `src/lib.rs` | 11 | three modules |
+
+The crate went from 2781 lines of Rust to 4196
+([G7.8](#g78-the-async-test-form-and-one-lint) counts the first,
+`evidence/g8-size.txt` the second), and no function is over 100 lines. The
+run drivers and their scripts are listed with the sources
+([G8.12](#g812-scratch-sources-for-g8)).
+
+`src/main.rs` and `src/workbench.rs`, the whole diff
+(`evidence/g8-changes.diff`):
+
+```diff
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -3,13 +3,23 @@
+ //! may be named as the first argument: the app then starts a tokio runtime
+ //! and opens a second window, `vault_window.rs`, which lists that vault. A
+ //! second argument, the word `open`, has that window open the vault as soon
+-//! as it is up.
++//! as it is up. Since G8 the first argument may instead be `--g8`, followed
++//! by `start`, `type` or `type-large`: the runs of that gate. The workbench
++//! ends the app once its first frame is on its way, or a typing window
++//! (`typing_window.rs`) types 200 characters into a note, of 10 KB or of a
++//! mebibyte. A `start` run prints the stages of the start, from this
++//! function to the workbench's first frame.
+
+ use std::path::PathBuf;
+ use std::sync::Arc;
+
+ use itala_gpui_spike::backend::Backend;
+-use itala_gpui_spike::{vault_window, workbench};
++use itala_gpui_spike::latency::{large_note, ten_kilobyte_note};
++use itala_gpui_spike::start_clock::StartClock;
++use itala_gpui_spike::{typing_window, vault_window, workbench};
++
++/// The first argument of the G8 runs.
++const G8: &str = "--g8";
+
+ /// Prints `log` records of level Info and above to stderr, each with its
+ /// level, so a run leaves the kit's own startup and error messages in its
+@@ -38,15 +48,53 @@
+     fn flush(&self) {}
+ }
+
++/// What follows `--g8`: which of the gate's runs the app performs. Any other
++/// word, or none, ends the app at once.
++#[derive(Debug, PartialEq, Eq)]
++enum G8Run {
++    /// The workbench ends the app with its first frame.
++    Start,
++    /// A typing window types into the note the gate names, of 10 KB.
++    Type,
++    /// The same into a note a hundred times as long.
++    TypeLarge,
++}
++
++fn g8_run(word: Option<&std::ffi::OsStr>) -> G8Run {
++    match word.and_then(std::ffi::OsStr::to_str) {
++        Some("start") => G8Run::Start,
++        Some("type") => G8Run::Type,
++        Some("type-large") => G8Run::TypeLarge,
++        Some(other) => {
++            eprintln!("unknown --g8 run `{other}`: start, type or type-large");
++            std::process::exit(2);
++        }
++        None => {
++            eprintln!("--g8 needs a run: start, type or type-large");
++            std::process::exit(2);
++        }
++    }
++}
++
+ fn main() {
++    // The first instant of the start. Nothing of the app exists before it.
++    let clock = StartClock::begin();
+     let _ = log::set_logger(&LOGGER);
+     log::set_max_level(log::LevelFilter::Info);
+
+     // `Assets` bundles the icons components draw; without them they render blank.
+     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
++    clock.app_built();
+     // The runtime is built before the first window and outlives them all.
+     let mut arguments = std::env::args_os().skip(1);
+-    let backend = arguments.next().map(|root| {
++    let first = arguments.next();
++    // Any other first argument is a vault directory.
++    let g8 = match first.as_deref() {
++        Some(word) if word == G8 => Some(g8_run(arguments.next().as_deref())),
++        _ => None,
++    };
++    let vault = if g8.is_some() { None } else { first };
++    let backend = vault.map(|root| {
+         let backend = match Backend::start() {
+             Ok(backend) => Arc::new(backend),
+             Err(error) => {
+@@ -56,15 +104,27 @@
+         };
+         (backend, PathBuf::from(root))
+     });
+-    if backend.is_none() {
++    if g8.is_none() && backend.is_none() {
+         eprintln!("no vault directory was named: the vault window stays closed");
+     }
++    // The note a typing run opens, built here so that the run itself holds
++    // none of the time building it takes.
++    let typing = match &g8 {
++        Some(G8Run::Type) => Some(ten_kilobyte_note()),
++        Some(G8Run::TypeLarge) => Some(large_note()),
++        Some(G8Run::Start) | None => None,
++    };
+     let open_at_start = arguments.next().is_some_and(|word| word == "open");
+     app.run(move |cx| {
++        clock.run_entered();
+         workbench::init(cx);
+-        workbench::open(cx).detach();
++        let clock = typing.is_none().then_some(clock);
++        workbench::open(cx, clock, g8 == Some(G8Run::Start)).detach();
+         if let Some((backend, root)) = &backend {
+             vault_window::open(cx, Arc::clone(backend), root.clone(), open_at_start).detach();
+         }
++        if let Some(note) = typing {
++            typing_window::open(cx, note).detach();
++        }
+     });
+ }
+--- a/src/workbench.rs
++++ b/src/workbench.rs
+@@ -9,6 +9,7 @@
+ //! test does (`tests/integration/dock.rs`, gpui-kit 1.0.0). The example's
+ //! layout persistence is left out: G3 asks only that the window open.
+
++use crate::start_clock::StartClock;
+ use gpui_kit::component::{
+     IconName, Root, Sizable as _, TitleBar,
+     button::{Button, ButtonVariants as _},
+@@ -58,11 +59,18 @@
+ /// Opens the workbench window on the primary display and sets its title.
+ /// Closing the window quits the application.
+ ///
++/// Since G8 the window is also where a start ends: `clock`, when there is
++/// one, is stamped just before the view is built, and prints the stages of
++/// the start once the first frame has been handed to the platform. With
++/// `quit_after_first_frame` that print ends the app, which is the whole run
++/// of `--g8 start`. The typing run passes no clock: its start is not
++/// measured, and the typing window would be in the stamp's way.
++///
+ /// # Panics
+ ///
+ /// When the window cannot be opened, when it does not hold the kit's `Root`,
+ /// or when its title cannot be set.
+-pub fn open(cx: &mut App) -> Task<()> {
++pub fn open(cx: &mut App, clock: Option<StartClock>, quit_after_first_frame: bool) -> Task<()> {
+     let mut window_size = size(px(1600.0), px(1200.0));
+     // The display is logged because the compositor may give the window another
+     // size than the one asked for here.
+@@ -95,8 +103,18 @@
+
+         let (window, _) = cx
+             .update(|cx| {
+-                gpui_kit::open_window(options, cx, |window, cx| {
+-                    cx.new(|cx| Workbench::new(window, cx))
++                gpui_kit::open_window(options, cx, move |window, cx| {
++                    let build =
++                        |window: &mut Window, cx: &mut App| cx.new(|cx| Workbench::new(window, cx));
++                    match clock {
++                        Some(clock) => {
++                            clock.window_built();
++                            let workbench = build(window, cx);
++                            clock.first_frame(window, quit_after_first_frame);
++                            workbench
++                        }
++                        None => build(window, cx),
++                    }
+                 })
+             })
+             .await
+```
+
+The bridge's diff is quoted where its stamps are
+([G8.3](#g83-how-a-keystroke-is-timed)).
+
+Under the spec's clippy command the crate drew findings in three batches
+that are on record and one that is not, and none in the end. The first run,
+on the library alone, found 11 findings in 6 lints (`g8-clippy-first`).
+A run on `src/main.rs` and `tests/budgets.rs` found four; its log was lost.
+The second run on everything found 5 in 3 lints (`g8-clippy-second`:
+`missing_const_for_fn` twice, `too_long_first_doc_paragraph` twice,
+`needless_pass_by_ref_mut` once). After the large note was added, a third
+found 2 in 1 lint (`g8-clippy-third`, `too_long_first_doc_paragraph`
+twice). None was closed by an allowance. `evidence/g8-check.sh` runs the
+whole check and builds both profiles; its summary:
+
+```text
+date of the run: 2026-12-17T04:17 (the second check; its summary as the script printed it)
+g8-headless.log: exit=0, 9 tests ok
+g8-clippy.log: exit=0, lint diagnostics: 0 distinct (error 0, warning 0)
+g8-fmt.log: exit=0
+g8-test.log: exit=0, 57 tests ok, 0 failed result lines
+g8-build-debug.log: exit=0; 750fd38a00a421d6, 900719792 bytes
+g8-build-release.log: exit=0; 4952beeb70f5ff41, 65691760 bytes
+series scripts parse
+```
+
+### G8.2 How a start is timed
+
+`StartClock` takes six instants and prints them in one line, from a
+callback that runs when the platform asks for the frame after the first.
+
+1. `main` was entered. The first statement of `main` takes the instant, and
+   the wall-clock time of the same moment.
+2. `gpui_kit::application()` returned.
+3. The callback of `Application::run` was entered.
+4. The workbench window's root view is being built. The platform window
+   exists by then.
+5. The frame that the platform was handed first was asked for.
+6. That frame has been handed over.
+
+The gate's number is the cold start to the first frame: from the `exec` to
+the sixth instant. The shell takes the first time, `$EPOCHREALTIME`, as the
+last act before the `exec`, so the dynamic loader and the runtime's own
+start are in the number; the app's line carries `main_unix_ns`, the wall
+clock at the first instant, to put the two clocks together.
+
+Something lies outside the number at each end. Before the shell's stamp,
+the time the shell took to reach it: a subshell, its environment emptied
+and refilled, which is why the stamp is taken after all that. After the
+sixth instant, the compositor: it puts the frame on the screen when it next
+repaints, and nothing in the app sees that moment.
+
+The sixth instant is also late. A callback asked for with `on_next_frame`
+runs when the platform next asks for a frame, before that frame is drawn
+(gpui 0.3.0, `src/window.rs`: the platform's frame request takes the
+pending callbacks and runs them). So the clock asks for one callback in the
+window's builder; it runs before the first draw and takes the fifth
+instant. It asks for another, which runs when the platform asks for the
+frame after the first, and takes the sixth. The first frame was handed over
+between the two, so the stamp is late by less than their distance, which
+the line reports as `first_frame_ns` less `frame_began_ns`. A third
+callback, one frame request later, reports the pace of the frames after it
+as `frame_gap_ns`.
+
+```rust
+    /// Prints the stages once `window` has handed its first frame to the
+    /// platform, then quits the app when `quit` is set.
+    ///
+    /// A callback asked for the next frame runs when that frame is requested,
+    /// before it is drawn (gpui 0.3.0, `src/window.rs`). So the first
+    /// callback runs before the first draw, and the one it registers runs
+    /// when the next frame is requested, after the first was drawn and handed
+    /// over. Between that hand-over and the second callback lies the time the
+    /// platform took to ask for a frame again, which the first-frame stamp
+    /// includes: the frame was handed over between the two callbacks, so the
+    /// stamp is late by less than their distance, `first_frame_ns` less
+    /// `frame_began_ns`. A third callback, one frame request later, measures
+    /// the pace of the frames after it, which the line reports as
+    /// `frame_gap_ns`.
+    pub fn first_frame(self, window: &mut Window, quit: bool) {
+        window.on_next_frame(move |window, _| {
+            self.frame_began.set(Some(Instant::now()));
+            window.on_next_frame(move |window, _| {
+                let handed_over = (Instant::now(), SystemTime::now());
+                window.on_next_frame(move |_, cx| {
+                    let gap = Instant::now().duration_since(handed_over.0);
+                    println!(
+                        "{} frame_gap_ns={}",
+                        self.line(Some(handed_over)),
+                        gap.as_nanos()
+                    );
+                    if quit {
+                        cx.quit();
+                    }
+                });
+            });
+        });
+    }
+
+    /// One line for a log: the stages in nanoseconds since `main`, `none`
+    /// for a stage not reached, and two wall-clock times in nanoseconds since
+    /// the epoch, at `main` and at the first frame. `frame_began_ns` is when
+    /// the frame that was handed over first was asked for.
+    #[must_use]
+    pub fn line(&self, first_frame: Option<(Instant, SystemTime)>) -> String {
+        let (frame, frame_unix) = match first_frame {
+            Some((instant, unix)) => (self.since(instant), unix_ns(unix).to_string()),
+            None => ("none".to_owned(), "none".to_owned()),
+        };
+        format!(
+            "g8 start main_unix_ns={} app_built_ns={} run_entered_ns={} window_built_ns={} frame_began_ns={} first_frame_ns={} first_frame_unix_ns={}",
+            unix_ns(self.started_unix),
+            self.marked(self.app_built.get()),
+            self.marked(self.run_entered.get()),
+            self.marked(self.window_built.get()),
+            self.marked(self.frame_began.get()),
+            frame,
+            frame_unix,
+        )
+    }
+```
+
+**Warm and evicted.** One series runs with the page cache as it is: the
+run before read the binary and the fonts. The other evicts them before
+every start, to see what a start pays when nothing of it is in memory.
+`g8-run.sh files` lists the regular files one start opens, by tracing the
+opens under strace; `g8-evict.py` then calls `posix_fadvise` with
+`POSIX_FADV_DONTNEED` on the binary and on every file of the list, and
+checks with `mincore` that no page of the binary is resident. It needs no
+privilege. The page cache fills again as the start reads, so every evicted
+start begins from nothing.
+
+```bash
+$ cd $SPIKE && bash evidence/g8-series.sh    # every series of this gate, on both profiles
+```
+
+Each series writes a results file under `evidence/`: for a start series
+one line per run, with the exit code, the shell's stamp and the app's line;
+for a typing series every line each run printed. The header of each file
+names the binary's digest and the environment the app was given.
+`g8-summarize.py` reduces them ([G8.7](#g87-cold-start-in-a-real-window),
+[G8.9](#g89-keystrokes-in-a-real-window)).
+
+### G8.3 How a keystroke is timed
+
+`TypingRun` types 200 characters into a bridged editor, one key event per
+step, and takes five instants for each character. In order:
+
+1. `received`: the window was handed the key-down event. `step` takes the
+   instant and calls `Window::dispatch_keystroke`.
+2. `dispatched`: that call returned. It dispatches a key-down event, and
+   when nothing consumes that and the keystroke carries a character, sends
+   the character through the platform's input handler, which is how a key
+   from a keyboard arrives (gpui 0.3.0, `src/window.rs`,
+   `dispatch_keystroke`). The kit has edited its text by then; the event it
+   emits for the edit reaches the bridge when the update ends.
+3. `entered`: the kit's edit event reached the bridge. The bridge takes
+   this instant and the next two itself, and keeps them for its last event
+   (`ForwardTimes`, `last_times`).
+4. `apply_entered`: the bridge has turned the event into a delta and is
+   entering `DocHandle::apply`.
+5. `apply_returned`: `apply` returned.
+
+**The measurement point the spec names is the first to the fifth**, the
+event received to `apply` returned: `received_to_apply_returned` in the
+lines. The run reports four parts of it, and one span beyond it: to the
+platform's frame request after the one that carries the character, which
+bounds the hand-over of that frame from above
+([G8.9](#g89-keystrokes-in-a-real-window)).
+
+What lies outside the named span: the compositor's delivery of the key from
+the keyboard; the key up, sent in the step after; and everything after the
+edit, the layout, the draw and the present. A window that is dirty is drawn
+before a key is dispatched (gpui 0.3.0, `src/window.rs`,
+`dispatch_key_event`), so the first two instants hold a draw whenever the
+window was dirty, as they do for a key from a keyboard.
+
+The bridge's diff (`evidence/g8-changes.diff`):
+
+```diff
+--- a/src/editor_bridge.rs
++++ b/src/editor_bridge.rs
+@@ -3,7 +3,9 @@
+ //! The engine owns the document ([`DocHandle`]); the kit editor is the
+ //! typing surface. The bridge listens to the kit's edit events, turns each
+ //! one into an engine [`DocumentDelta`], and writes engine-side changes into
+-//! the kit. After every step both sides hold the same text.
++//! the kit. After every step both sides hold the same text. Since G8 the
++//! bridge also stamps the moments of the last event it handled
++//! ([`ForwardTimes`]), for a measurement of a keystroke.
+
+ use gpui_kit::component::input::{Editor, EditorState, InputEdit, InputEditsEvent, Rope};
+ use gpui_kit::prelude::{IntoElement, ParentElement, Render, Styled};
+@@ -11,6 +13,7 @@
+ use itala_note::editor::{DocHandle, EditorError, EditorSurface};
+ use itala_note::model::{DocumentDelta, Edit, ModelError, Revision, Span, apply, compose};
+ use itala_note::render::DecorationSet;
++use std::time::Instant;
+
+ /// What the bridge could not do, and why.
+ #[derive(Debug)]
+@@ -87,6 +90,18 @@
+     pub last_error: Option<String>,
+ }
+
++/// The bridge's moments for one kit event, for a measurement (G8).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ForwardTimes {
++    /// When the kit's event reached the bridge.
++    pub entered: Instant,
++    /// When `DocHandle::apply` was entered, the delta built. `None` when the
++    /// event did not get that far.
++    pub apply_entered: Option<Instant>,
++    /// When `DocHandle::apply` returned.
++    pub apply_returned: Option<Instant>,
++}
++
+ /// How the bridge writes a programmatic delta into the kit.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub enum KitSync {
+@@ -135,6 +150,8 @@
+     focus_wanted: bool,
+     stats: BridgeStats,
+     last_delta: Option<DocumentDelta>,
++    /// The moments of the last kit event, whatever became of it.
++    last_times: Option<ForwardTimes>,
+     _subscription: Subscription,
+ }
+
+@@ -155,6 +172,7 @@
+             focus_wanted: false,
+             stats: BridgeStats::default(),
+             last_delta: None,
++            last_times: None,
+             _subscription: subscription,
+         }
+     }
+@@ -190,8 +208,30 @@
+         self.last_delta.as_ref()
+     }
+
+-    /// Turns one kit edit event into an engine delta and applies it.
++    /// The moments of the last kit event the bridge handled.
++    #[must_use]
++    pub const fn last_times(&self) -> Option<ForwardTimes> {
++        self.last_times
++    }
++
++    /// Stamps the event's arrival, handles it, and keeps the stamps.
+     fn forward(&mut self, event: &InputEditsEvent) -> Result<(), BridgeError> {
++        let mut times = ForwardTimes {
++            entered: Instant::now(),
++            apply_entered: None,
++            apply_returned: None,
++        };
++        let outcome = self.forward_event(event, &mut times);
++        self.last_times = Some(times);
++        outcome
++    }
++
++    /// Turns one kit edit event into an engine delta and applies it.
++    fn forward_event(
++        &mut self,
++        event: &InputEditsEvent,
++        times: &mut ForwardTimes,
++    ) -> Result<(), BridgeError> {
+         self.stats.events_received += 1;
+         if event.edits().is_empty() {
+             return Ok(());
+@@ -218,7 +258,10 @@
+             Ok(delta) => delta,
+             Err(error) => return Err(self.reject(error)),
+         };
+-        match doc.apply(&delta) {
++        times.apply_entered = Some(Instant::now());
++        let applied = doc.apply(&delta);
++        times.apply_returned = Some(Instant::now());
++        match applied {
+             Ok(_) => {
+                 self.kit_text = after;
+                 self.stats.events_forwarded += 1;
+@@ -291,6 +334,7 @@
+         self.pending = PendingSync::Open;
+         self.stats = BridgeStats::default();
+         self.last_delta = None;
++        self.last_times = None;
+         Ok(())
+     }
+
+```
+
+```diff
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,5 +4,8 @@
+
+ pub mod backend;
+ pub mod editor_bridge;
++pub mod latency;
++pub mod start_clock;
++pub mod typing_window;
+ pub mod vault_window;
+ pub mod workbench;
+```
+
+**What is typed.** Two hundred characters, a pangram five times over and
+one word: lowercase letters, spaces and periods, so that every character is
+a keystroke of the same kind. A newline is a command in the kit, and an
+upper-case letter needs a modifier. The run types at the end of the note,
+where the caret was put. It sends one key event every 25 ms: a character
+takes two steps, the key down and the key up, so twenty characters a
+second, faster than most people type.
+
+**Two notes.** The gate names one of 10 KB: 160 lines of 63 ASCII
+characters. [G4.4](#g44-costs-the-bridge-carries) read from the
+bridge's code that a kit event costs time in proportion to the document,
+since the bridge walks both texts for every event. So the same run also
+types into a note of a mebibyte, 1,048,576 bytes of the same lines, which
+opens with the 10 KB note. `--g8 type` takes the first and `--g8 type-large`
+the second.
+
+**The percentiles.** By nearest rank over the 200 characters of one run:
+the p-th percentile is the ceil(p / 100 x n)-th smallest sample, so the p99
+is the 198th of 200 and nothing is interpolated. A series has five runs;
+the summary gives the minimum, the median and the maximum of the runs' p50
+and of their p99.
+
+### G8.4 What the real window taught the run
+
+The suite could not see any of the three. On the test platform a frame is
+drawn when a test asks for it, and nothing is delivered by a platform. The
+typing runs in a real window did.
+
+**A lease held across a draw.** At first the run sat in the typing view and
+dispatched the keys from there, inside the view's own update. A window that
+is dirty is drawn before a key is dispatched, and that draw renders the
+view. The run ended in gpui's panic, `cannot update ... while it is already
+being updated` (`src/app/entity_map.rs`), then in a segmentation fault. The
+stderr of that run was overwritten by the runs that followed, so the words
+are quoted from what the terminal showed and not from a file. Since then
+the run is a task of its own over two entities, the bridge's view and the
+kit's editor state, and holds no lease while it dispatches.
+
+**A key up that came too early.** The run then sent the key up in the same
+update as the key down. On the test platform the key up's draw landed in
+the span from `dispatched` to `entered`, 0.87 ms of a span of 1.24 ms. A
+test that the stamps are in order, and that the engine has the character
+before the key goes up, failed first
+([G8.5](#g85-red-first)); the key up moved to the step after the key down,
+and the span fell to 0.36 ms.
+
+**Two key events in one update.** The platform delivers a key up and the
+next key down as two events, each in an update of its own; the run had put
+the key up of one character and the key down of the next into one. A test
+that a step dispatches one key event failed first ([G8.5](#g85-red-first));
+`step` dispatches one key event per call.
+
+**What did not change.** In the real window the time from `received` to
+`dispatched` stayed where it had been, p50 4.4 ms on the debug build, after
+both fixes. So it lies inside `dispatch_keystroke` itself: the draw before
+the dispatch when the window is dirty, or the dispatch through the focus
+path, the bindings and the input handler. Nothing here separates the two.
+gpui has no public way to ask a window whether it is dirty (`is_dirty`
+belongs to `WindowInvalidator`), and no profiler is installed
+([Not verified here](#not-verified-here)).
+
+### G8.5 Red first
+
+Every test ran red before the code it tests existed, and two of the reds
+were flaws in the method that the real window had exposed.
+
+`g8-red-1.log`: the budgets file before either module existed.
+
+```text
+error[E0432]: unresolved import `itala_gpui_spike::latency`
+  --> tests/budgets.rs:22:23
+   |
+22 | use itala_gpui_spike::latency::{
+   |                       ^^^^^^^ could not find `latency` in `itala_gpui_spike`
+
+error[E0432]: unresolved import `itala_gpui_spike::start_clock`
+  --> tests/budgets.rs:25:23
+   |
+25 | use itala_gpui_spike::start_clock::StartClock;
+   |                       ^^^^^^^^^^^ could not find `start_clock` in `itala_gpui_spike`
+```
+
+`g8-red-2.log`: after a first cut of the two modules, the same two imports
+again unresolved, and an unused `cx`.
+
+`g8-red-3.log`: the stamps out of order, the key up too early.
+
+```text
+
+thread 'two_hundred_characters_into_a_ten_kilobyte_note_are_timed_from_the_event_to_the_engine' (416460) panicked at tests/budgets.rs:170:9:
+the stamps of character 0 are out of order: [Instant { tv_sec: 67321, tv_nsec: 572739276 }, Instant { tv_sec: 67321, tv_nsec: 573938590 }, Instant { tv_sec: 67321, tv_nsec: 574735771 }, Instant { tv_sec: 67321, tv_nsec: 574874746 }, Instant { tv_sec: 67321, tv_nsec: 574879993 }, Instant { tv_sec: 67321, tv_nsec: 574713984 }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test two_hundred_characters_into_a_ten_kilobyte_note_are_timed_from_the_event_to_the_engine ... FAILED
+```
+
+`g8-red-4.log`: two key events in one step.
+
+```text
+thread 'the_key_up_and_the_next_key_down_never_share_an_update' (418227) panicked at tests/budgets.rs:220:9:
+step 1 dispatched 2 key events
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test the_key_up_and_the_next_key_down_never_share_an_update ... FAILED
+```
+
+`g8-red-5.log`: the large note, before `large_note` existed.
+
+```text
+error[E0432]: unresolved imports `itala_gpui_spike::latency::LARGE_NOTE_BYTES`, `itala_gpui_spike::latency::large_note`
+  --> tests/budgets.rs:23:5
+   |
+23 |     LARGE_NOTE_BYTES, NOTE_BYTES, TYPED, TYPED_CHARS, TypingError, TypingRun, large_note,
+   |     ^^^^^^^^^^^^^^^^ no `LARGE_NOTE_BYTES` in `latency`                       ^^^^^^^^^^ no `large_note` in `latency`
+
+error[E0061]: this method takes 0 arguments but 1 argument was supplied
+   --> tests/budgets.rs:196:21
+    |
+196 |     for line in run.report(NOTE_BYTES) {
+```
+
+`g8-green-1.log` is named for what it was meant to be. The run failed: the
+new module addressed the library by its crate name from inside the library.
+
+```text
+   Compiling itala-gpui-spike v0.0.0 (~/src/oss/l1br3/itala-gpui-spike)
+error[E0433]: cannot find module or crate `itala_gpui_spike` in this scope
+```
+
+The green runs are `g8-green-2.log` to `g8-green-5.log`, and the last state
+of the code is in the next subsection.
+
+### G8.6 Green
+
+On the final code `evidence/g8-check.sh` ran the budgets file on the test
+platform, then clippy, the formatting and the whole suite, and built both
+profiles ([G8.1](#g81-what-the-scratch-crate-gained) for the summary). The
+suite has 57 tests, 46 before this gate: 11 are G8's, two unit tests of the
+nearest rank and of the note, and the nine of the budgets file. The
+headless run prints the numbers of both notes, from a debug build:
+
+```text
+running 9 tests
+test the_start_clock_reports_each_stage_since_main ... ok
+test the_percentiles_are_the_nearest_rank_over_every_sample ... ok
+test the_note_is_ten_kilobytes_of_ascii_lines ... ok
+test the_typed_text_is_two_hundred_ordinary_characters ... ok
+test a_character_that_does_not_reach_the_engine_stops_the_run_with_its_number ... ok
+test the_large_note_is_the_ten_kilobyte_note_a_hundred_times_longer ... ok
+g8 typing run characters=200 note_bytes=10240
+g8 typing received_to_apply_returned n=200 min_ns=319871 p50_ns=431185 p99_ns=743864 max_ns=1124078 mean_ns=436530
+g8 typing received_to_dispatched n=200 min_ns=169895 p50_ns=238135 p99_ns=423308 max_ns=957651 mean_ns=244101
+g8 typing dispatched_to_forward_entered n=200 min_ns=5952 p50_ns=7724 p99_ns=15411 max_ns=18893 mean_ns=7954
+g8 typing forward_entered_to_apply_entered n=200 min_ns=139102 p50_ns=177943 p99_ns=270734 max_ns=398709 mean_ns=178627
+g8 typing apply_entered_to_apply_returned n=200 min_ns=4509 p50_ns=5803 p99_ns=9527 max_ns=10253 mean_ns=5847
+g8 typing frames seen=0 of 200
+test two_hundred_characters_into_a_ten_kilobyte_note_are_timed_from_the_event_to_the_engine ... ok
+test the_key_up_and_the_next_key_down_never_share_an_update ... ok
+g8 typing run characters=200 note_bytes=1048576
+g8 typing received_to_apply_returned n=200 min_ns=15956219 p50_ns=16454539 p99_ns=17847721 max_ns=18615963 mean_ns=16535615
+g8 typing received_to_dispatched n=200 min_ns=245811 p50_ns=310982 p99_ns=390994 max_ns=1628235 mean_ns=319916
+g8 typing dispatched_to_forward_entered n=200 min_ns=7352 p50_ns=8615 p99_ns=14193 max_ns=22518 mean_ns=9069
+g8 typing forward_entered_to_apply_entered n=200 min_ns=15684408 p50_ns=16132074 p99_ns=17524253 max_ns=17875542 mean_ns=16196689
+g8 typing apply_entered_to_apply_returned n=200 min_ns=7275 p50_ns=9862 p99_ns=13467 max_ns=14355 mean_ns=9940
+g8 typing frames seen=0 of 200
+test two_hundred_characters_into_a_large_note_are_timed_the_same_way ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.63s
+
+exit=0
+```
+
+Three things stand out before any window is involved. The engine's `apply`
+does not grow with the note: p50 5.8 µs at 10 KB and 9.9 µs at a mebibyte.
+The bridge's conversion does: from `entered` to `apply_entered`, p50
+0.18 ms at 10 KB and 16.1 ms at a mebibyte, close to a hundred times as
+much for a hundred times the text. And the kit's dispatch does not: p50
+0.24 ms and 0.31 ms. `frames seen=0 of 200`, since the test platform
+delivers no frames.
+
+### G8.7 Cold start in a real window
+
+Both binaries come from the final code: the debug binary is 900,719,792
+bytes, digest `750fd38a00a421d6`, and the release binary 65,691,760 bytes,
+digest `4952beeb70f5ff41` (`evidence/g8-binary-debug.sha256` and
+`evidence/g8-binary-release.sha256`). Every number from here on was taken
+on those two, in the order `g8-series.sh` runs the series. A start opened
+the workbench window on the Wayland session, handed over its first frame
+and quit.
+
+`g8-reduce.sh` runs `g8-summarize.py` over the results files. The debug
+build first:
+
+```text
+== g8-start-debug-warm.txt: 20 starts, exit codes 0
+start, every run (20 runs), ms:      min      median         max
+  exec to main                                    6.35        8.47       11.71
+  main to app built                              36.62       45.19       69.03
+  main to run entered                            38.17       46.59       70.05
+  main to window built                          259.70      271.72      295.45
+  main to frame began                           312.55      323.70      347.81
+  main to first frame handed over               334.42      346.44      371.68
+  exec to first frame handed over               342.42      357.16      379.50
+  stamp late by less than (frame less began)       21.07       22.30       26.24
+  frame gap after the stamp                      12.28       17.32       23.69
+start, without the first run (19 runs), ms:      min      median         max
+  exec to main                                    7.18        8.71       11.71
+  main to app built                              36.62       44.93       69.03
+  main to run entered                            38.17       46.09       70.05
+  main to window built                          261.66      271.97      295.45
+  main to frame began                           312.55      323.84      347.81
+  main to first frame handed over               334.42      346.90      371.68
+  exec to first frame handed over               342.42      357.67      379.50
+  stamp late by less than (frame less began)       21.07       22.27       24.93
+  frame gap after the stamp                      12.28       17.33       23.69
+== g8-start-debug-evicted.txt: 20 starts, exit codes 0
+start, every run (20 runs), ms:      min      median         max
+  exec to main                                   17.73       21.93       24.61
+  main to app built                             235.46      247.24      263.84
+  main to run entered                           245.93      257.68      277.87
+  main to window built                          610.47      622.29      657.42
+  main to frame began                           693.94      702.46      737.74
+  main to first frame handed over               715.62      729.79      761.60
+  exec to first frame handed over               738.15      750.34      785.57
+  stamp late by less than (frame less began)       21.68       23.38       28.90
+  frame gap after the stamp                      13.26       16.70       22.85
+start, without the first run (19 runs), ms:      min      median         max
+  exec to main                                   17.73       21.69       24.61
+  main to app built                             235.46      247.47      263.84
+  main to run entered                           245.93      257.88      277.87
+  main to window built                          610.47      621.43      652.53
+  main to frame began                           693.94      701.36      730.27
+  main to first frame handed over               715.62      729.43      755.66
+  exec to first frame handed over               738.15      749.30      775.96
+  stamp late by less than (frame less began)       21.68       23.22       28.90
+  frame gap after the stamp                      13.26       16.78       22.85
+  binary pages                                  219903      219903      219903
+  resident before eviction, pages                20786       20790      219903
+  resident after eviction, pages                     0           0           0
+  files evicted                                    770         770         770
+  files unreadable                                   0           0           0
+== g8-type-debug.txt: 5 runs, exit codes 0
+  wall time of a run, ms:            12462 to 14369
+typing, over the runs, ms:        p50 min   p50 median      p50 max   p99 min   p99 median      p99 max
+  received_to_apply_returned             4.562       5.106       5.175      14.439      15.757      18.622
+  received_to_dispatched                 3.946       4.369       4.451      13.736      15.340      18.077
+  dispatched_to_forward_entered          0.037       0.040       0.041       0.061       0.069       0.072
+  forward_entered_to_apply_entered       0.489       0.510       0.554       0.843       0.859       0.907
+  apply_entered_to_apply_returned        0.017       0.018       0.019       0.028       0.032       0.037
+  received_to_frame_handed_over         15.579      15.906      16.090      24.658      26.376      29.853
+  received_to_apply_returned min, over the runs: 0.865 to 1.112
+  received_to_apply_returned max, over the runs: 15.244 to 20.515
+  received_to_apply_returned mean, over the runs: 6.160 to 6.780
+  received_to_dispatched min, over the runs: 0.661 to 0.796
+  received_to_dispatched max, over the runs: 14.454 to 19.944
+  received_to_dispatched mean, over the runs: 5.604 to 6.191
+  dispatched_to_forward_entered min, over the runs: 0.010 to 0.013
+  dispatched_to_forward_entered max, over the runs: 0.063 to 0.163
+  dispatched_to_forward_entered mean, over the runs: 0.037 to 0.040
+  forward_entered_to_apply_entered min, over the runs: 0.147 to 0.157
+  forward_entered_to_apply_entered max, over the runs: 0.860 to 1.060
+  forward_entered_to_apply_entered mean, over the runs: 0.491 to 0.555
+  apply_entered_to_apply_returned min, over the runs: 0.006 to 0.007
+  apply_entered_to_apply_returned max, over the runs: 0.032 to 0.045
+  apply_entered_to_apply_returned mean, over the runs: 0.017 to 0.019
+  received_to_frame_handed_over min, over the runs: 5.261 to 6.690
+  received_to_frame_handed_over max, over the runs: 25.289 to 30.929
+  received_to_frame_handed_over mean, over the runs: 15.240 to 16.186
+  g8 typing frames seen=200 of 200
+  g8 typing run characters=200 note_bytes=10240
+== g8-type-large-debug.txt: 5 runs, exit codes 0
+  wall time of a run, ms:            25977 to 26514
+typing, over the runs, ms:        p50 min   p50 median      p50 max   p99 min   p99 median      p99 max
+  received_to_apply_returned            26.843      27.190      28.111      40.275      43.155      47.607
+  received_to_dispatched                 4.200       4.643       5.144      12.631      13.405      14.285
+  dispatched_to_forward_entered          0.040       0.041       0.044       0.059       0.066       0.069
+  forward_entered_to_apply_entered      20.775      21.499      21.983      35.288      36.041      41.100
+  apply_entered_to_apply_returned        0.011       0.011       0.011       0.018       0.021       0.022
+  received_to_frame_handed_over         33.243      34.015      35.270      48.714      50.857      56.593
+  received_to_apply_returned min, over the runs: 15.631 to 17.203
+  received_to_apply_returned max, over the runs: 49.107 to 56.313
+  received_to_apply_returned mean, over the runs: 26.917 to 29.145
+  received_to_dispatched min, over the runs: 0.743 to 0.895
+  received_to_dispatched max, over the runs: 13.015 to 17.537
+  received_to_dispatched mean, over the runs: 5.436 to 5.831
+  dispatched_to_forward_entered min, over the runs: 0.012 to 0.014
+  dispatched_to_forward_entered max, over the runs: 0.066 to 0.256
+  dispatched_to_forward_entered mean, over the runs: 0.040 to 0.044
+  forward_entered_to_apply_entered min, over the runs: 13.985 to 15.230
+  forward_entered_to_apply_entered max, over the runs: 39.962 to 50.979
+  forward_entered_to_apply_entered mean, over the runs: 21.273 to 23.258
+  apply_entered_to_apply_returned min, over the runs: 0.009 to 0.009
+  apply_entered_to_apply_returned max, over the runs: 0.023 to 0.030
+  apply_entered_to_apply_returned mean, over the runs: 0.011 to 0.012
+  received_to_frame_handed_over min, over the runs: 19.720 to 20.925
+  received_to_frame_handed_over max, over the runs: 55.318 to 65.076
+  received_to_frame_handed_over mean, over the runs: 33.324 to 35.921
+  g8 typing frames seen=200 of 200
+  g8 typing run characters=200 note_bytes=1048576
+```
+
+The release build:
+
+```text
+== g8-start-release-warm.txt: 20 starts, exit codes 0
+start, every run (20 runs), ms:      min      median         max
+  exec to main                                    3.62        4.63        7.10
+  main to app built                              10.60       17.76       26.93
+  main to run entered                            11.29       18.89       28.30
+  main to window built                           96.48      117.61      151.74
+  main to frame began                           108.56      129.32      162.58
+  main to first frame handed over               124.04      143.21      175.55
+  exec to first frame handed over               128.36      148.67      180.84
+  stamp late by less than (frame less began)       11.66       14.23       20.81
+  frame gap after the stamp                       9.31       14.29       25.64
+start, without the first run (19 runs), ms:      min      median         max
+  exec to main                                    3.62        4.71        7.10
+  main to app built                              10.60       17.27       26.93
+  main to run entered                            11.29       18.29       28.30
+  main to window built                           96.48      118.13      151.74
+  main to frame began                           108.56      129.55      162.58
+  main to first frame handed over               124.04      143.47      175.55
+  exec to first frame handed over               128.36      149.12      180.84
+  stamp late by less than (frame less began)       11.66       14.27       20.81
+  frame gap after the stamp                       9.31       14.50       25.64
+== g8-start-release-evicted.txt: 20 starts, exit codes 0
+start, every run (20 runs), ms:      min      median         max
+  exec to main                                   11.37       16.01       17.84
+  main to app built                             182.93      191.24      210.25
+  main to run entered                           187.16      196.28      214.86
+  main to window built                          365.93      381.73      401.26
+  main to frame began                           389.34      406.60      427.82
+  main to first frame handed over               401.86      421.40      442.43
+  exec to first frame handed over               419.16      437.82      458.05
+  stamp late by less than (frame less began)       11.83       13.00       15.81
+  frame gap after the stamp                       9.91       15.14       23.01
+start, without the first run (19 runs), ms:      min      median         max
+  exec to main                                   11.37       16.07       17.84
+  main to app built                             182.93      191.26      210.25
+  main to run entered                           187.16      196.37      214.86
+  main to window built                          365.93      382.17      401.26
+  main to frame began                           389.34      407.27      427.82
+  main to first frame handed over               401.86      421.74      442.43
+  exec to first frame handed over               419.16      438.52      458.05
+  stamp late by less than (frame less began)       11.83       12.98       15.81
+  frame gap after the stamp                       9.91       15.13       23.01
+  binary pages                                   16039       16039       16039
+  resident before eviction, pages                 8256        8256       16039
+  resident after eviction, pages                     0           0           0
+  files evicted                                    764         764         764
+  files unreadable                                   0           0           0
+== g8-type-release.txt: 5 runs, exit codes 0
+  wall time of a run, ms:            10636 to 12870
+typing, over the runs, ms:        p50 min   p50 median      p50 max   p99 min   p99 median      p99 max
+  received_to_apply_returned             0.535       0.733       0.755       2.051       2.173       2.357
+  received_to_dispatched                 0.437       0.602       0.666       1.943       2.053       2.263
+  dispatched_to_forward_entered          0.005       0.006       0.006       0.009       0.010       0.024
+  forward_entered_to_apply_entered       0.070       0.080       0.087       0.113       0.126       0.159
+  apply_entered_to_apply_returned        0.003       0.003       0.003       0.005       0.005       0.007
+  received_to_frame_handed_over          6.423       6.673       6.762      11.436      13.135      19.603
+  received_to_apply_returned min, over the runs: 0.135 to 0.226
+  received_to_apply_returned max, over the runs: 2.228 to 2.465
+  received_to_apply_returned mean, over the runs: 0.715 to 0.938
+  received_to_dispatched min, over the runs: 0.107 to 0.194
+  received_to_dispatched max, over the runs: 2.137 to 2.394
+  received_to_dispatched mean, over the runs: 0.640 to 0.848
+  dispatched_to_forward_entered min, over the runs: 0.001 to 0.003
+  dispatched_to_forward_entered max, over the runs: 0.022 to 0.036
+  dispatched_to_forward_entered mean, over the runs: 0.005 to 0.006
+  forward_entered_to_apply_entered min, over the runs: 0.017 to 0.024
+  forward_entered_to_apply_entered max, over the runs: 0.127 to 0.246
+  forward_entered_to_apply_entered mean, over the runs: 0.067 to 0.082
+  apply_entered_to_apply_returned min, over the runs: 0.001 to 0.001
+  apply_entered_to_apply_returned max, over the runs: 0.006 to 0.031
+  apply_entered_to_apply_returned mean, over the runs: 0.003 to 0.003
+  received_to_frame_handed_over min, over the runs: 1.208 to 2.435
+  received_to_frame_handed_over max, over the runs: 15.801 to 26.218
+  received_to_frame_handed_over mean, over the runs: 6.665 to 6.765
+  g8 typing frames seen=200 of 200
+  g8 typing run characters=200 note_bytes=10240
+== g8-type-large-release.txt: 5 runs, exit codes 0
+  wall time of a run, ms:            12989 to 14729
+typing, over the runs, ms:        p50 min   p50 median      p50 max   p99 min   p99 median      p99 max
+  received_to_apply_returned             7.844       8.473       9.003      11.607      11.752      12.321
+  received_to_dispatched                 0.610       0.717       0.779       1.828       1.899       2.118
+  dispatched_to_forward_entered          0.006       0.006       0.006       0.010       0.011       0.015
+  forward_entered_to_apply_entered       7.106       7.526       7.980      10.310      10.461      10.570
+  apply_entered_to_apply_returned        0.004       0.004       0.005       0.006       0.006       0.009
+  received_to_frame_handed_over         13.340      14.018      14.520      19.189      19.782      20.986
+  received_to_apply_returned min, over the runs: 2.256 to 2.804
+  received_to_apply_returned max, over the runs: 11.845 to 12.769
+  received_to_apply_returned mean, over the runs: 8.052 to 8.707
+  received_to_dispatched min, over the runs: 0.128 to 0.180
+  received_to_dispatched max, over the runs: 2.878 to 4.721
+  received_to_dispatched mean, over the runs: 0.758 to 0.837
+  dispatched_to_forward_entered min, over the runs: 0.001 to 0.002
+  dispatched_to_forward_entered max, over the runs: 0.021 to 0.167
+  dispatched_to_forward_entered mean, over the runs: 0.006 to 0.007
+  forward_entered_to_apply_entered min, over the runs: 2.050 to 2.549
+  forward_entered_to_apply_entered max, over the runs: 10.826 to 11.179
+  forward_entered_to_apply_entered mean, over the runs: 7.284 to 7.893
+  apply_entered_to_apply_returned min, over the runs: 0.001 to 0.002
+  apply_entered_to_apply_returned max, over the runs: 0.006 to 0.014
+  apply_entered_to_apply_returned mean, over the runs: 0.004 to 0.005
+  received_to_frame_handed_over min, over the runs: 3.457 to 8.232
+  received_to_frame_handed_over max, over the runs: 20.054 to 25.137
+  received_to_frame_handed_over mean, over the runs: 13.260 to 14.205
+  g8 typing frames seen=200 of 200
+  g8 typing run characters=200 note_bytes=1048576
+```
+
+The medians without the first run of each series, in milliseconds:
+
+| Span | Debug, warm | Debug, evicted | Release, warm | Release, evicted |
+|---|---|---|---|---|
+| `exec` to `main` | 9 | 22 | 5 | 16 |
+| `main` to the app built | 45 | 247 | 17 | 191 |
+| `main` to `run` entered | 46 | 258 | 18 | 196 |
+| `main` to the window built | 272 | 621 | 118 | 382 |
+| `main` to the first frame handed over | 347 | 729 | 143 | 422 |
+| `exec` to the first frame handed over | 358 | 749 | 149 | 439 |
+| the stamp is late by less than | 22.3 | 23.2 | 14.3 | 13.0 |
+| the gap between the frames after | 17.3 | 16.8 | 14.5 | 15.1 |
+
+**The gate's number.** On the release build a start whose binary and fonts
+are in the page cache reaches its first frame in 149 ms (128 to 181 ms
+over 20 starts), and a start with nothing of it in memory in 438 ms (419
+to 458 ms). The debug build takes 358 ms and 749 ms. The first run of a
+series follows the other series' work. In three of the four series it sat
+inside the range of the other 19; in the debug series run evicted it was
+the slowest start, 786 ms against 776 ms at most for the rest.
+
+**What a start opens.** The traced start opened 764 regular files on the
+release build and 770 on the debug build (`evidence/g8-files-<profile>-files.txt`):
+85 shared libraries, 528 font files, 76 other files under `/usr/share`,
+among them the Vulkan driver manifests, 27 under `/etc`, and 48 under
+the home directory, the binary among them (54 on the debug build). The
+eviction drops the binary's pages,
+which `mincore` confirms, and asks the kernel to drop every other file of
+the list. A page that another process has mapped stays, so a library the
+desktop is using remains warm: the evicted number is a floor for a cold
+machine, not its value. After a warm start 8,256 of the release binary's
+16,039 pages were resident at the median, and 20,790 of the debug binary's
+219,903.
+
+**Where the evicted time goes.** On the release build the eviction adds
+about 290 ms at the median: 11 of them before `main`, 174 between `main`
+and the app being built, 90 more before the window is built, and 14 from
+the window built to the first frame. Which of the 764 files costs what
+was not traced.
+
+**The stamp.** The sixth instant is late by less than 14 ms on the release
+build, the distance between two frame requests, and the frames after it
+came 14.5 ms apart at the median. So the true first-frame time is a little
+under the numbers above, and never by more than that.
+
+**What the window is.** The spike's workbench, which builds little
+([G7.9](#g79-in-a-real-window)). A shell that puts more into its first
+frame starts slower, by what this gate cannot say.
+
+### G8.8 The slow first start after an idle gap
+
+None of the series above shows it, because each start follows the one
+before. A start that came after the machine had been left alone for some
+minutes took 1.9 s, and no start after it did. It was first seen while
+the typing run was being written, on binaries built before the final ones:
+2.18 s on the debug build (`g8-start-debug-after-idle.txt`) and 1.97 s on
+the release build (`g8-start-release-after-idle.txt`). Everything below
+was taken again on the final release binary.
+
+**The method.** `g8-after-suspend.sh` polls the kernel's power-state file
+of the discrete GPU until it reads `suspended`, starts the app, and reads
+the file again. This host has two adapters: an Intel UHD Graphics, on
+which the compositor and the app render, and an NVIDIA GeForce RTX 4070
+Laptop GPU, which the kernel suspends by itself some time after its last
+use. The file is `runtime_status` under `/sys/bus/pci/devices/`, and
+`runtime_active_time` beside it counts the milliseconds the GPU has been
+awake.
+
+```text
+date: 2026-12-17T04:28:21+08:00
+gpu state file: /sys/bus/pci/devices/0000:01:00.0/power/runtime_status
+waited 20 s for the GPU to suspend
+gpu before the first start: suspended; active time 2231177 ms
+wrote ~/src/oss/l1br3/itala-gpui-spike/evidence/g8-start-release-suspended.txt
+gpu after the last start: active; active time 2239255 ms
+```
+
+Three starts, the first with the GPU suspended, then the same on the
+release binary with only the Intel Vulkan driver loaded. `g8-summary-gpu.txt`
+holds both series:
+
+```text
+== g8-start-release-suspended.txt: 3 starts, exit codes 0
+start, every run (3 runs), ms:      min      median         max
+  exec to main                                    3.63        4.32        4.97
+  main to app built                              16.03       16.38       18.72
+  main to run entered                            16.81       17.49       19.69
+  main to window built                          105.20      113.95     1923.69
+  main to frame began                           117.11      124.07     1936.20
+  main to first frame handed over               132.75      139.25     1950.81
+  exec to first frame handed over               137.07      144.22     1954.44
+  stamp late by less than (frame less began)       14.61       15.18       15.64
+  frame gap after the stamp                      12.01       16.45       17.54
+start, without the first run (2 runs), ms:      min      median         max
+  exec to main                                    4.32        4.65        4.97
+  main to app built                              16.38       17.55       18.72
+  main to run entered                            17.49       18.59       19.69
+  main to window built                          105.20      109.57      113.95
+  main to frame began                           117.11      120.59      124.07
+  main to first frame handed over               132.75      136.00      139.25
+  exec to first frame handed over               137.07      140.64      144.22
+  stamp late by less than (frame less began)       15.18       15.41       15.64
+  frame gap after the stamp                      12.01       14.23       16.45
+== g8-start-release-suspended-intel-only.txt: 5 starts, exit codes 0
+start, every run (5 runs), ms:      min      median         max
+  exec to main                                    1.85        4.53        6.05
+  main to app built                              13.71       21.15       23.17
+  main to run entered                            14.81       21.76       24.25
+  main to window built                           70.06       80.10       87.36
+  main to frame began                            81.18       92.06       98.88
+  main to first frame handed over                94.88      107.83      112.66
+  exec to first frame handed over               100.92      112.37      114.51
+  stamp late by less than (frame less began)       13.36       13.78       15.77
+  frame gap after the stamp                       9.06       13.00       26.79
+start, without the first run (4 runs), ms:      min      median         max
+  exec to main                                    4.29        5.25        6.05
+  main to app built                              18.21       21.51       23.17
+  main to run entered                            19.24       22.67       24.25
+  main to window built                           70.06       78.47       82.82
+  main to frame began                            81.18       89.85       93.45
+  main to first frame handed over                94.88      104.41      108.45
+  exec to first frame handed over               100.92      108.83      114.41
+  stamp late by less than (frame less began)       13.36       14.35       15.77
+  frame gap after the stamp                       9.06       11.06       14.99
+```
+
+With every driver loaded, the first start took 1,954 ms to its first
+frame and the two after it 137 and 144 ms, and the GPU was awake at the
+end. With the Intel driver alone the first start took 115 ms and the four
+after it 101 to 114 ms, and the GPU's awake time had not moved by a
+millisecond: it was never woken.
+
+**The call.** One start of each kind was traced under strace
+(`g8-run.sh trace`), and `g8-strace-top.py` lists the longest system
+calls. Under strace the two starts took 2.55 s and 604 ms to their first
+frame, against 1.95 s and 115 ms untraced, so the trace says what
+happened and not how long it took. The first eight calls of the start
+with every driver:
+
+```text
+syscalls with a duration in the log: 30650
+time from the app's first stamp to the end of each of the 8 longest:
+     2614.7 ms  04:32:59.178936    2603 ms after main  pid 462450  rt_sigsuspend        <... rt_sigsuspend resumed>) = ? ERESTARTNOHAND (To be restarted if no handler)
+     2467.2 ms  04:32:59.140774    2565 ms after main  pid 462482  futex                <... futex resumed>) = 0
+     2171.1 ms  04:32:58.999547    2423 ms after main  pid 462491  epoll_pwait          <... epoll_pwait resumed>[{events=EPOLLIN, data={u32=3, u64=3}}], 1024, -1, NULL, 0) = 1
+     2152.7 ms  04:32:59.000006    2424 ms after main  pid 462487  futex                <... futex resumed>) = 0
+     1823.3 ms  04:32:58.646975    2071 ms after main  pid 462451  ioctl                <... ioctl resumed>, 0x7ffe3fdcfac0) = 0
+      500.3 ms  04:32:58.201712    1626 ms after main  pid 462488  futex                <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
+      500.3 ms  04:32:57.200909     625 ms after main  pid 462488  futex                <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
+      500.2 ms  04:32:57.701254    1125 ms after main  pid 462488  futex                <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
+```
+
+The fifth line is the app's main thread, 1,823 ms in one `ioctl` on
+`/dev/nvidiactl`, the NVIDIA driver's control device. The first line is
+`timeout`, which the script starts the app under, waiting for it; the
+others are threads of the app, idle in a futex or polling the session
+bus while the main thread waits. The same eight for the start with the
+Intel driver alone:
+
+```text
+syscalls with a duration in the log: 22372
+time from the app's first stamp to the end of each of the 8 longest:
+      633.9 ms  04:33:22.157616     624 ms after main  pid 462652  rt_sigsuspend        <... rt_sigsuspend resumed>) = ? ERESTARTNOHAND (To be restarted if no handler)
+      506.8 ms  04:33:22.137176     603 ms after main  pid 462684  futex                <... futex resumed>) = 0
+      500.1 ms  04:33:22.147577     614 ms after main  pid 462690  futex                <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
+      402.0 ms  04:33:22.097062     563 ms after main  pid 462692  futex                <... futex resumed>) = 0
+      371.5 ms  04:33:22.008301     475 ms after main  pid 462688  futex                <... futex resumed>) = 0
+      329.0 ms  04:33:22.024080     490 ms after main  pid 462689  epoll_pwait          <... epoll_pwait resumed>[{events=EPOLLIN, data={u32=3, u64=3}}], 1024, -1, NULL, 0) = 1
+      280.9 ms  04:33:22.146741     613 ms after main  pid 462694  futex                <... futex resumed>) = 0
+      277.7 ms  04:33:22.144351     611 ms after main  pid 462695  futex                <... futex resumed>) = 0
+```
+
+There is no such call, and nothing else takes its place. In the trace of
+the first start (`g8-trace-release-suspended-strace.log`, the app's main
+thread being 462451), the Vulkan loader read the NVIDIA driver's manifest
+and opened its library, both 181 ms after `main`:
+
+```text
+462451 04:32:56.757044 openat(AT_FDCWD<~/src/oss/l1br3/itala-gpui-spike>, "/usr/share/vulkan/icd.d/nvidia_icd.json", O_RDONLY) = 26</usr/share/vulkan/icd.d/nvidia_icd.json> <0.000008>
+462451 04:32:56.757287 openat(AT_FDCWD<~/src/oss/l1br3/itala-gpui-spike>, "/lib/x86_64-linux-gnu/libGLX_nvidia.so.0", O_RDONLY|O_CLOEXEC) = 26</usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.595.104.02> <0.000007>
+```
+
+The driver mapped its libraries and read its parameters (lines 9024 to
+12446), opened the device at line 12449, and made three short calls. Then
+this, entered 247 ms after `main`:
+
+```text
+462451 04:32:56.823610 ioctl(27</dev/nvidiactl>, _IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x2b, 0x30) <unfinished ...>
+```
+
+The other threads waited (lines 12494 to 12635). The call returned 2,071 ms
+after `main`:
+
+```text
+462451 04:32:58.646975 <... ioctl resumed>, 0x7ffe3fdcfac0) = 0 <1.823349>
+462451 04:32:58.647042 ioctl(27</dev/nvidiactl>, _IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x2a, 0x20), 0x7ffe3fdcf190) = 0 <0.000018>
+```
+
+Forty-four milliseconds later the loader went on to the Intel driver's
+manifest (line 13772). So the order is: the loader takes the drivers one by
+one, initialising each before it reads the next, and the NVIDIA driver's
+initialisation waits 1.8 s for the suspended GPU. When the GPU is already
+awake the same start takes 140 ms. The call's name is not decoded on this
+host: the driver's header (`nv-ioctl-numbers.h` under `/usr/src/`) gives
+`0x46` as the driver's ioctl magic but does not list this number. From
+memory of the open kernel module's sources, not checked here, `0x2b`
+would be `NV_ESC_RM_ALLOC`.
+
+**Why every start can wake it.** The kit's renderer asks the Vulkan loader
+for every adapter there is (gpui_renderer_wgpu 0.3.0, `src/wgpu_context.rs`:
+the instance is created for the Vulkan and the GL backends, and
+`enumerate_adapters` is called over all backends), sorts them and takes the
+first that can configure the surface. The order is: a match of the
+`GPUI_DEVICE_ID` environment variable, then the compositor's own GPU, then
+the adapter type, then the backend. On this host the compositor's hint
+puts the Intel adapter first, and the app renders there. What the kit
+logged, with every driver (`g8-start-release-warm-stderr-first.log`):
+
+```text
+[INFO] [gpui_renderer_wgpu::wgpu_context] Found 4 GPU adapter(s):
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0xa788, backend=Vulkan, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - NVIDIA GeForce RTX 4070 Laptop GPU (vendor=0x10de, device=0x2860, backend=Vulkan, type=DiscreteGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Mesa Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0x0000, backend=Gl, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - llvmpipe (LLVM 20.1.2, 256 bits) (vendor=0x10005, device=0x0000, backend=Vulkan, type=Cpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Testing adapter: Intel(R) Graphics (RPL-S) (Vulkan)...
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU (passed configuration test): Intel(R) Graphics (RPL-S) (Vulkan)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU adapter: "Intel(R) Graphics (RPL-S)" (Vulkan)
+```
+
+The NVIDIA driver is loaded and initialised for one line of that list,
+which the app never uses.
+
+**Two ways to not wake it, tried.** The loader honours `VK_DRIVER_FILES`,
+found with `strings` in `libvulkan.so.1.3.280`. Given the Intel manifest
+alone, the start found two adapters and selected the same one:
+
+```text
+date: 2026-12-17T04:30:47+08:00
+gpu state file: /sys/bus/pci/devices/0000:01:00.0/power/runtime_status
+waited 0 s for the GPU to suspend
+gpu before the first start: suspended; active time 2253435 ms
+wrote ~/src/oss/l1br3/itala-gpui-spike/evidence/g8-start-release-suspended-intel-only.txt
+gpu after the last start: suspended; active time 2253435 ms
+```
+
+```text
+[INFO] [gpui_renderer_wgpu::wgpu_context] Found 2 GPU adapter(s):
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0xa788, backend=Vulkan, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Mesa Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0x0000, backend=Gl, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Testing adapter: Intel(R) Graphics (RPL-S) (Vulkan)...
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU (passed configuration test): Intel(R) Graphics (RPL-S) (Vulkan)
+[INFO] [gpui_renderer_wgpu::wgpu_context] Selected GPU adapter: "Intel(R) Graphics (RPL-S)" (Vulkan)
+```
+
+In that trace the device is never opened: no line mentions `nvidiactl`
+or the driver's files under `/proc/driver/nvidia`, against 204 and 42
+lines in the other. And the start is faster than a warm start with every
+driver: 115 ms, then 101 to 114 ms, against 149 ms at the median of the
+warm series ([G8.7](#g87-cold-start-in-a-real-window)). With the Intel
+manifest alone the loader initialises no other Vulkan driver, the NVIDIA
+driver's and the software rasteriser's among them; what those cost with
+the GPU awake, about 40 ms between the medians, was not counted apart.
+The NVIDIA libraries for EGL are still loaded in that trace
+(`libEGL_nvidia.so.0` among them): the renderer asks for the GL backend
+as well, and `VK_DRIVER_FILES` governs the Vulkan loader alone. They open
+no device.
+
+The kit's own override does not have that effect. With `GPUI_DEVICE_ID`
+set to the Intel device and the GPU suspended, the filter was logged, the
+NVIDIA adapter was still listed among the four, the first start took
+1,957 ms, and the GPU was awake at the end:
+
+```text
+date: 2026-12-17T04:36:28+08:00
+gpu state file: /sys/bus/pci/devices/0000:01:00.0/power/runtime_status
+waited 0 s for the GPU to suspend
+gpu before the first start: suspended; active time 2275687 ms
+wrote ~/src/oss/l1br3/itala-gpui-spike/evidence/g8-start-release-suspended-device-id.txt
+gpu after the last start: active; active time 2283746 ms
+```
+
+```text
+[INFO] [gpui_renderer_wgpu::wgpu_context] GPUI_DEVICE_ID filter: 0xa788
+[INFO] [gpui_renderer_wgpu::wgpu_context] Found 4 GPU adapter(s):
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - Intel(R) Graphics (RPL-S) (vendor=0x8086, device=0xa788, backend=Vulkan, type=IntegratedGpu)
+[INFO] [gpui_renderer_wgpu::wgpu_context]   - NVIDIA GeForce RTX 4070 Laptop GPU (vendor=0x10de, device=0x2860, backend=Vulkan, type=DiscreteGpu)
+```
+
+The filter chooses among the adapters; the loader has initialised every
+driver before there are adapters to choose among.
+
+**What is not known.** Why the driver's call takes 1.8 s: the GPU going
+from suspended to active at the same moment is what the state file shows,
+and nothing here looks inside the driver. Whether other laptops with two
+adapters, other drivers or other compositors behave the same. Whether the
+kit could restrict the drivers it asks the loader for: it passes the
+default backend options and exposes no setting for them.
+
+### G8.9 Keystrokes in a real window
+
+Five runs on each profile typed into each note in a window of their own,
+next to the workbench: 200 characters, all applied in every run, and a
+frame seen after each character. The medians of the runs' p50 and of the
+runs' p99, in milliseconds, into the note of 10 KB:
+
+| Span | Debug p50 | Debug p99 | Release p50 | Release p99 |
+|---|---|---|---|---|
+| received to `apply` returned, the named span | 5.106 | 15.757 | 0.733 | 2.173 |
+| received to dispatched | 4.369 | 15.340 | 0.602 | 2.053 |
+| dispatched to entered | 0.040 | 0.069 | 0.006 | 0.010 |
+| entered to `apply` entered | 0.510 | 0.859 | 0.080 | 0.126 |
+| `apply` entered to `apply` returned | 0.018 | 0.032 | 0.003 | 0.005 |
+| received to the request after the character's frame | 15.906 | 26.376 | 6.673 | 13.135 |
+
+And into the note of a mebibyte:
+
+| Span | Debug p50 | Debug p99 | Release p50 | Release p99 |
+|---|---|---|---|---|
+| received to `apply` returned, the named span | 27.190 | 43.155 | 8.473 | 11.752 |
+| received to dispatched | 4.643 | 13.405 | 0.717 | 1.899 |
+| dispatched to entered | 0.041 | 0.066 | 0.006 | 0.011 |
+| entered to `apply` entered | 21.499 | 36.041 | 7.526 | 10.461 |
+| `apply` entered to `apply` returned | 0.011 | 0.021 | 0.004 | 0.006 |
+| received to the request after the character's frame | 34.015 | 50.857 | 14.018 | 19.782 |
+
+**The gate's numbers.** Into the note of 10 KB a keystroke takes p50
+0.733 ms and p99 2.173 ms from the event received to `apply` returned on
+the release build; over the five runs the p50 lay between 0.535 and 0.755
+ms and the p99 between 2.051 and 2.357 ms. On the debug build p50 5.106 ms
+and p99 15.757 ms (p50 4.562 to 5.175, p99 14.439 to 18.622).
+
+**What the window added.** The same span on the test platform, from a
+debug build, was p50 0.431 ms ([G8.6](#g86-green)). In a window it is
+5.106 ms, and the difference is all in the kit's dispatch: p50 0.238 ms on
+the test platform and 4.369 ms in a window, while the bridge and the
+engine take the same. Over the five debug runs the fastest character of
+a run was dispatched in 0.66 to 0.80 ms, and a run's p99 lay between
+13.7 and 18.1 ms (15.340 ms at the median), close to the length of a
+frame on this display: the frames of
+[G8.7](#g87-cold-start-in-a-real-window) came about 17 ms apart. A draw
+lies before the dispatch when the window is dirty
+([G8.3](#g83-how-a-keystroke-is-timed)); that the p99 is where the draw is
+fits these numbers, and nothing here separates the two.
+
+**The engine and the bridge.** `DocHandle::apply` takes 18 µs at p50 on
+the debug build and 3 µs on the release build, at both sizes of note. The
+bridge's conversion takes 0.510 ms at 10 KB on the debug build and 0.080
+ms on the release build. The conversion costs more in a window than on
+the test platform (0.178 ms there, debug build), and why was not looked
+for.
+
+**The large note.** At a mebibyte the conversion takes 21.499 ms on the
+debug build and 7.526 ms on the release build, and nothing else grows:
+the dispatch, the kit's event and `apply` are where they were at 10 KB.
+So the named span is p50 8.473 ms and p99 11.752 ms on the release build
+(over the runs p50 7.844 to 9.003 ms, p99 11.607 to 12.321 ms), and nine
+tenths of it is the bridge walking two texts of a mebibyte.
+
+**The frame.** The last row does not time the hand-over itself. The run
+stamps the frame after the character with two nested callbacks, as the
+start clock does ([G8.2](#g82-how-a-start-is-timed)): the first runs
+when the platform asks for the frame that carries the character, before
+it is drawn, and the second when it asks for the one after. So the row
+is an upper bound, and the character was handed over between the two
+requests. To see how far apart the two are, one probe was run: a
+temporary print in the two callbacks (`evidence/g8-frame-probe.diff`),
+built once per profile and then reverted, after which both binaries were
+rebuilt and had the digests above again. The print, one character to a
+line, is reduced by `g8-frame-probe.py`. One run on the debug build and
+three on the release build, into the note of 10 KB and then of a
+mebibyte:
+
+```text
+== g8-frame-probe-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          1.192     5.880    18.555    21.507     7.103
+  first request to the stamp             1.914     9.493    16.114    16.697     9.336
+  received to the stamp                  6.108    16.369    28.035    35.581    16.439
+== g8-frame-probe-release-type-1-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          0.188     1.088     5.749    10.899     1.442
+  first request to the stamp             2.254     5.786    12.926    13.300     5.704
+  received to the stamp                  2.484     6.940    14.610    23.825     7.146
+== g8-frame-probe-release-type-2-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          0.142     0.969     5.415     5.703     1.330
+  first request to the stamp             1.158     5.591     8.704     9.345     5.412
+  received to the stamp                  1.588     6.911    11.043    11.710     6.742
+== g8-frame-probe-release-type-3-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          0.204     1.004     5.299     9.865     1.421
+  first request to the stamp             1.620     5.880     9.721    12.180     5.710
+  received to the stamp                  1.824     7.196    11.856    20.315     7.131
+== g8-frame-probe-release-type-large-1-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          2.288     7.791    12.024    12.141     8.002
+  first request to the stamp             1.161     5.437     9.715    10.264     5.396
+  received to the stamp                  3.449    13.453    19.941    20.430    13.398
+== g8-frame-probe-release-type-large-2-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          2.624     8.603    11.625    15.005     8.700
+  first request to the stamp             1.354     5.225    11.458    15.652     5.229
+  received to the stamp                  5.070    14.297    19.790    30.657    13.929
+== g8-frame-probe-release-type-large-3-stderr.log: 200 characters
+ms over the characters:                 min       p50       p99       max      mean
+  received to the first request          2.366     7.877    11.122    11.501     8.104
+  first request to the stamp             1.232     4.888     9.280     9.493     5.072
+  received to the stamp                  3.761    13.121    19.509    20.532    13.176
+```
+
+The probe's change, whole:
+
+```diff
+@@ -284,17 +284,26 @@
+         // requested, before it is drawn (gpui 0.3.0, `src/window.rs`), so the
+         // first one registers a second, which runs after the draw.
+         let frame = Rc::new(RefCell::new(None));
++        let received = Instant::now();
++        let probe = Rc::new(RefCell::new(0u128));
++        let probe_index = index;
+         window.on_next_frame({
+             let frame = Rc::clone(&frame);
++            let probe = Rc::clone(&probe);
+             move |window, _| {
++                *probe.borrow_mut() = received.elapsed().as_nanos();
+                 window.on_next_frame(move |_, _| {
++                    eprintln!(
++                        "g8probe index={probe_index} outer_us={} inner_us={}",
++                        *probe.borrow() / 1000,
++                        received.elapsed().as_nanos() / 1000
++                    );
+                     *frame.borrow_mut() = Some(Instant::now());
+                 });
+             }
+         });
+
+         let rejected = surface.read(cx).stats().rejected;
+-        let received = Instant::now();
+         window.dispatch_keystroke(keystroke(character), cx);
+         let dispatched = Instant::now();
+         self.frames.push(frame);
+```
+
+On the release build at 10 KB the platform asks for the character's
+frame about 1 ms after the key: p50 0.969 to 1.088 ms over the three
+runs, and p99 5.3 to 5.7 ms. At a mebibyte it asks 7.8 to 8.6 ms after
+the key at p50 and 11.1 to 12.0 ms at p99: a frame cannot be asked for
+before the update of the key has ended, and that update holds the
+bridge's conversion of 7.5 ms. The request after follows 4.9 to 5.9 ms
+later at p50, and 12.9 ms later at the p99 at most. So at 10 KB the frame
+with the character is handed to the platform within 14.6 ms of the key in
+99 cases of 100, and at a mebibyte between 12.0 ms and 19.9 ms. On the
+debug build the first request came 5.9 ms after the key at p50 and the
+second 9.5 ms after that. What the compositor does with a frame is
+outside every number here.
+
+### G8.10 Against the design targets
+
+`ARCHITECTURE.md`, section 8, calls its budgets design targets that drive
+architectural choices and not acceptance criteria. Next to each, what
+this gate measured on the release build in a real window:
+
+| Design target | Measured here |
+|---|---|
+| Cold startup to interactive, under 500 ms on the desktop | 149 ms to the first frame handed over, warm, and 438 ms evicted. 1.95 s for a start that wakes the suspended discrete GPU ([G8.8](#g88-the-slow-first-start-after-an-idle-gap)) |
+| Open a 10 KB note, under 50 ms | Not timed |
+| Full-text search over 10 000 notes, under 200 ms | Not this gate |
+| Editor scrolling at 60 fps on large documents | Not measured; only the frames around a keystroke were |
+| Keystroke to screen, under 16 ms | From the event received to `apply` returned on the 10 KB note, 0.733 ms at p50 and 2.173 ms at p99. The platform asks for the character's frame 1.0 ms after the key at p50 and 5.7 ms at p99, and for the next by 14.6 ms at the p99. At a mebibyte 8.473 and 11.752 ms, the frame asked for 7.8 to 8.6 ms after the key at p50 and 11.1 to 12.0 ms at p99, the next by 19.9 ms |
+| Kernel memory, under 20 MB resident | Not measured |
+| Memory of the first-party plugins | Not measured |
+
+Read with four caveats. "Interactive" is taken as the first frame handed
+over: the compositor's part and the first input are outside. The window
+is the spike's workbench, which builds little. Every number is from one
+laptop on one session, with the desktop's own load on it. And the
+keystroke numbers are for keys dispatched inside the app: a key from a
+keyboard is handed over by the compositor first, and that part is not in
+them.
+
+The large note is where the target is at risk. The edit itself is inside
+16 ms at a mebibyte on this machine, at the p99. But the frame with the
+character is handed to the platform somewhere between 12.0 ms and
+19.9 ms after the key at the p99, and nearly all of the difference from
+10 KB is the bridge's conversion. The draw and the present of a frame
+were not timed on their own.
+
+Two of the targets were not measured at all. Memory: no profiler or heap
+tracker is installed on this host, and the spike's process holds the kit,
+the engine and the debug build's runtime together, so a resident size
+would not have been the kernel's. Opening a note: the typing runs open
+their note through the surface without timing it, and the workbench of
+these starts opens none.
+
+**The Editor's accessibility value.** G10 found that on a real platform
+the kit writes the editor's whole text into its accessibility node only
+while accessibility is active. It was not active in these runs: gpui
+logs `Accessibility activated` when the platform turns it on, at a level
+the runs' logs carry, and no run logged it. So the value was never
+written here, its cost on a large note is still not measured, and the
+keystroke numbers above are for a user without assistive technology.
+
+### G8.11 What this means for the adoption decision
+
+1. **The engine is not where a keystroke goes.** `DocHandle::apply` takes
+   3 µs on the release build at either size of note. Of the 16 ms of the
+   design target, the engine asks for none.
+2. **The bridge's conversion is the cost to carry.** It grows with the
+   document, since it walks both texts for every kit event
+   ([G4.4](#g44-costs-the-bridge-carries)): 0.080 ms at 10 KB and 7.526 ms
+   at a mebibyte on the release build. At a mebibyte it is about nine
+   tenths of the named span, and at the p99 the frame with the character
+   reaches the platform between 12 ms and 20 ms after the key, where the
+   target is 16 ms. [G4.6](#g46-what-this-means-for-the-adoption-decision)
+   lists the first candidates to raise with the kit's maintainers; none is
+   about this conversion, and it should join them. Until the kit offers
+   a way, the ADR carries this as a cost of the design.
+3. **The kit's dispatch is small and does not grow with the note**: p50
+   0.602 ms and p99 2.053 ms on the release build. On the debug build it
+   is 4.369 ms and its p99, 15.340 ms, is close to the length of a
+   frame. Whether the draw before the dispatch or the dispatch itself
+   carries it was not separated.
+4. **A start has room, for a window that builds little.** 149 ms warm and
+   438 ms evicted against a target of 500 ms. A shell's first frame will
+   cost more, and the number to trust is the one taken on the shell.
+5. **On a laptop with two graphics adapters, a start can cost 1.9 s.**
+   The app loads every Vulkan driver on the machine and the NVIDIA
+   driver's initialisation waits for the suspended card
+   ([G8.8](#g88-the-slow-first-start-after-an-idle-gap)). The kit's own
+   adapter override does not prevent it; the loader's `VK_DRIVER_FILES`
+   does, and nothing in the kit sets it. For the ADR: a candidate to
+   raise with the kit's maintainers, a way for the drivers it asks the
+   loader for to be restricted, and a candidate for Itala's launcher or
+   desktop entry, the variable itself. Neither is decided here.
+6. **Measure again before promising any of it**: on the real shell, on a
+   machine with one adapter, on macOS and on Windows, with keys from a
+   keyboard and with a screen reader on.
+
+### G8.12 Scratch sources for G8
+
+The four new files and the two that carry the `--g8` argument, whole, as
+they were when the series ran (`evidence/g8-after/` holds the copies).
+`src/editor_bridge.rs` and `src/workbench.rs` changed only in the lines
+[G8.1](#g81-what-the-scratch-crate-gained) and
+[G8.3](#g83-how-a-keystroke-is-timed) quote;
+[G7.11](#g711-scratch-sources-for-g7) has both from before. The two
+binaries the series ran, in the words of `sha256sum`:
+
+```text
+750fd38a00a421d69ebd4a973c977979305e7b6620c4885662fd96f5599bfa2a  target/debug/itala-gpui-spike
+4952beeb70f5ff419aa406eaf3604eddde1c57e491d6d7852c9d5445ab7bb3b7  target/release/itala-gpui-spike
+```
+
+`src/lib.rs`:
+
+```rust
+//! The scratch app's testable half. `main.rs` opens the workbench; this
+//! library target exists so the integration tests under `tests/` can drive
+//! the code the spike measures.
+
+pub mod backend;
+pub mod editor_bridge;
+pub mod latency;
+pub mod start_clock;
+pub mod typing_window;
+pub mod vault_window;
+pub mod workbench;
+```
+
+`src/main.rs`:
+
+```rust
+//! The scratch app's entry point. G1 opened a single label; since G3 it
+//! opens the workbench defined in `workbench.rs`. Since G7 a vault directory
+//! may be named as the first argument: the app then starts a tokio runtime
+//! and opens a second window, `vault_window.rs`, which lists that vault. A
+//! second argument, the word `open`, has that window open the vault as soon
+//! as it is up. Since G8 the first argument may instead be `--g8`, followed
+//! by `start`, `type` or `type-large`: the runs of that gate. The workbench
+//! ends the app once its first frame is on its way, or a typing window
+//! (`typing_window.rs`) types 200 characters into a note, of 10 KB or of a
+//! mebibyte. A `start` run prints the stages of the start, from this
+//! function to the workbench's first frame.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use itala_gpui_spike::backend::Backend;
+use itala_gpui_spike::latency::{large_note, ten_kilobyte_note};
+use itala_gpui_spike::start_clock::StartClock;
+use itala_gpui_spike::{typing_window, vault_window, workbench};
+
+/// The first argument of the G8 runs.
+const G8: &str = "--g8";
+
+/// Prints `log` records of level Info and above to stderr, each with its
+/// level, so a run leaves the kit's own startup and error messages in its
+/// log. GPUI's platform and renderer layers log through `log`, and nothing
+/// else installs a logger in the scratch app.
+struct StderrLogger;
+
+static LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{}] [{}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// What follows `--g8`: which of the gate's runs the app performs. Any other
+/// word, or none, ends the app at once.
+#[derive(Debug, PartialEq, Eq)]
+enum G8Run {
+    /// The workbench ends the app with its first frame.
+    Start,
+    /// A typing window types into the note the gate names, of 10 KB.
+    Type,
+    /// The same into a note a hundred times as long.
+    TypeLarge,
+}
+
+fn g8_run(word: Option<&std::ffi::OsStr>) -> G8Run {
+    match word.and_then(std::ffi::OsStr::to_str) {
+        Some("start") => G8Run::Start,
+        Some("type") => G8Run::Type,
+        Some("type-large") => G8Run::TypeLarge,
+        Some(other) => {
+            eprintln!("unknown --g8 run `{other}`: start, type or type-large");
+            std::process::exit(2);
+        }
+        None => {
+            eprintln!("--g8 needs a run: start, type or type-large");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn main() {
+    // The first instant of the start. Nothing of the app exists before it.
+    let clock = StartClock::begin();
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+
+    // `Assets` bundles the icons components draw; without them they render blank.
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    clock.app_built();
+    // The runtime is built before the first window and outlives them all.
+    let mut arguments = std::env::args_os().skip(1);
+    let first = arguments.next();
+    // Any other first argument is a vault directory.
+    let g8 = match first.as_deref() {
+        Some(word) if word == G8 => Some(g8_run(arguments.next().as_deref())),
+        _ => None,
+    };
+    let vault = if g8.is_some() { None } else { first };
+    let backend = vault.map(|root| {
+        let backend = match Backend::start() {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => {
+                eprintln!("the runtime could not start: {error}");
+                std::process::exit(1);
+            }
+        };
+        (backend, PathBuf::from(root))
+    });
+    if g8.is_none() && backend.is_none() {
+        eprintln!("no vault directory was named: the vault window stays closed");
+    }
+    // The note a typing run opens, built here so that the run itself holds
+    // none of the time building it takes.
+    let typing = match &g8 {
+        Some(G8Run::Type) => Some(ten_kilobyte_note()),
+        Some(G8Run::TypeLarge) => Some(large_note()),
+        Some(G8Run::Start) | None => None,
+    };
+    let open_at_start = arguments.next().is_some_and(|word| word == "open");
+    app.run(move |cx| {
+        clock.run_entered();
+        workbench::init(cx);
+        let clock = typing.is_none().then_some(clock);
+        workbench::open(cx, clock, g8 == Some(G8Run::Start)).detach();
+        if let Some((backend, root)) = &backend {
+            vault_window::open(cx, Arc::clone(backend), root.clone(), open_at_start).detach();
+        }
+        if let Some(note) = typing {
+            typing_window::open(cx, note).detach();
+        }
+    });
+}
+```
+
+`src/start_clock.rs`:
+
+```rust
+//! G8: the stages of a start, from `main` to the window's first frame.
+//!
+//! `main` takes the first instant and hands the clock on; the workbench
+//! window takes the last when its first frame has been handed to the
+//! platform. What a start costs beyond that, the compositor putting the
+//! frame on screen, is not seen from the app.
+
+use std::cell::Cell;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::Window;
+
+/// The instants of one start of the app.
+#[derive(Debug)]
+pub struct StartClock {
+    /// `main` was entered.
+    started: Instant,
+    /// The wall clock at `started`, for a driver that timed the `exec`.
+    started_unix: SystemTime,
+    app_built: Cell<Option<Instant>>,
+    run_entered: Cell<Option<Instant>>,
+    window_built: Cell<Option<Instant>>,
+    /// The frame that was handed over first was asked for.
+    frame_began: Cell<Option<Instant>>,
+}
+
+impl StartClock {
+    /// Takes the first instant. Call it as the first statement of `main`.
+    #[must_use]
+    pub fn begin() -> Self {
+        let started = Instant::now();
+        Self {
+            started,
+            started_unix: SystemTime::now(),
+            app_built: Cell::new(None),
+            run_entered: Cell::new(None),
+            window_built: Cell::new(None),
+            frame_began: Cell::new(None),
+        }
+    }
+
+    /// `gpui_kit::application()` returned: the platform is built.
+    pub fn app_built(&self) {
+        self.app_built.set(Some(Instant::now()));
+    }
+
+    /// The callback of `Application::run` was entered.
+    pub fn run_entered(&self) {
+        self.run_entered.set(Some(Instant::now()));
+    }
+
+    /// The window's root view is being built: the window exists.
+    pub fn window_built(&self) {
+        self.window_built.set(Some(Instant::now()));
+    }
+
+    /// Prints the stages once `window` has handed its first frame to the
+    /// platform, then quits the app when `quit` is set.
+    ///
+    /// A callback asked for the next frame runs when that frame is requested,
+    /// before it is drawn (gpui 0.3.0, `src/window.rs`). So the first
+    /// callback runs before the first draw, and the one it registers runs
+    /// when the next frame is requested, after the first was drawn and handed
+    /// over. Between that hand-over and the second callback lies the time the
+    /// platform took to ask for a frame again, which the first-frame stamp
+    /// includes: the frame was handed over between the two callbacks, so the
+    /// stamp is late by less than their distance, `first_frame_ns` less
+    /// `frame_began_ns`. A third callback, one frame request later, measures
+    /// the pace of the frames after it, which the line reports as
+    /// `frame_gap_ns`.
+    pub fn first_frame(self, window: &mut Window, quit: bool) {
+        window.on_next_frame(move |window, _| {
+            self.frame_began.set(Some(Instant::now()));
+            window.on_next_frame(move |window, _| {
+                let handed_over = (Instant::now(), SystemTime::now());
+                window.on_next_frame(move |_, cx| {
+                    let gap = Instant::now().duration_since(handed_over.0);
+                    println!(
+                        "{} frame_gap_ns={}",
+                        self.line(Some(handed_over)),
+                        gap.as_nanos()
+                    );
+                    if quit {
+                        cx.quit();
+                    }
+                });
+            });
+        });
+    }
+
+    /// One line for a log: the stages in nanoseconds since `main`, `none`
+    /// for a stage not reached, and two wall-clock times in nanoseconds since
+    /// the epoch, at `main` and at the first frame. `frame_began_ns` is when
+    /// the frame that was handed over first was asked for.
+    #[must_use]
+    pub fn line(&self, first_frame: Option<(Instant, SystemTime)>) -> String {
+        let (frame, frame_unix) = match first_frame {
+            Some((instant, unix)) => (self.since(instant), unix_ns(unix).to_string()),
+            None => ("none".to_owned(), "none".to_owned()),
+        };
+        format!(
+            "g8 start main_unix_ns={} app_built_ns={} run_entered_ns={} window_built_ns={} frame_began_ns={} first_frame_ns={} first_frame_unix_ns={}",
+            unix_ns(self.started_unix),
+            self.marked(self.app_built.get()),
+            self.marked(self.run_entered.get()),
+            self.marked(self.window_built.get()),
+            self.marked(self.frame_began.get()),
+            frame,
+            frame_unix,
+        )
+    }
+
+    /// A stage's time since `main`, in nanoseconds.
+    fn marked(&self, mark: Option<Instant>) -> String {
+        mark.map_or_else(|| "none".to_owned(), |mark| self.since(mark))
+    }
+
+    fn since(&self, later: Instant) -> String {
+        later.duration_since(self.started).as_nanos().to_string()
+    }
+}
+
+/// A wall-clock time in nanoseconds since the epoch, or zero before it.
+fn unix_ns(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos())
+}
+```
+
+`src/latency.rs`:
+
+```rust
+//! G8: the time from a key event reaching the window to `DocHandle::apply`
+//! returning, for each character typed into a note.
+//!
+//! The stamps of one character, in order: the window is handed the key-down
+//! event ([`Sample::received`]); `Window::dispatch_keystroke` returns
+//! ([`Sample::dispatched`]); the kit's edit event reaches the bridge
+//! ([`ForwardTimes::entered`]); the delta is built and `DocHandle::apply` is
+//! entered ([`ForwardTimes::apply_entered`]); `apply` returns
+//! ([`ForwardTimes::apply_returned`]). The gate's measurement is the first to
+//! the last. Outside it: the compositor's delivery of the key from the
+//! keyboard; the key up, sent in the next update ([`Sample::key_up`]); and
+//! everything after the edit, the layout, the draw and the present. The run
+//! takes one stamp beyond it, when the frame after the character has been
+//! handed to the platform.
+//!
+//! A run sends what the kit's own test driver sends for a key
+//! (`gpui_kit::test`, gpui-kit 1.0.0, `src/test.rs`): the key down, the
+//! character through the input handler, then the key up. Each in an update
+//! of its own, as the platform delivers the two events: the edit's event
+//! reaches the bridge when the update of the key down ends, before the key
+//! up. And a window that is dirty is drawn before a key is dispatched (gpui
+//! 0.3.0, `src/window.rs`, `dispatch_key_event`), so the first to the second
+//! stamp holds a draw whenever the window was dirty, as it does for a key
+//! from the keyboard.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App, Entity, InputEvent as _, KeyUpEvent, Keystroke, Modifiers, Window};
+
+use crate::editor_bridge::{ForwardTimes, KitEditorSurface};
+
+/// The size of the note the gate names, in bytes.
+pub const NOTE_BYTES: usize = 10_240;
+
+/// The size of the note that stands for a large one, in bytes: a mebibyte,
+/// more than a hundred times [`NOTE_BYTES`].
+///
+/// The bridge walks both texts for every kit event, so what an event costs
+/// grows with the document, and the run types into both notes.
+pub const LARGE_NOTE_BYTES: usize = 1_048_576;
+
+/// How many characters a run types.
+pub const TYPED_CHARS: usize = 200;
+
+/// What a run types: a pangram five times over, then one word.
+///
+/// Lowercase letters, spaces and periods, so that every character is a
+/// keystroke of the same kind. A newline is a command in the kit, not a
+/// character, and an upper-case letter needs a modifier.
+pub const TYPED: &str = "jackdaws love my big sphinx of quartz. jackdaws love my big sphinx of quartz. jackdaws love my big sphinx of quartz. jackdaws love my big sphinx of quartz. jackdaws love my big sphinx of quartz. again";
+
+/// The note the gate names: [`NOTE_BYTES`] bytes, 160 lines of 63 ASCII
+/// characters, each closed by a newline.
+#[must_use]
+pub fn ten_kilobyte_note() -> String {
+    note_of_lines(NOTE_BYTES / 64)
+}
+
+/// The large note: [`LARGE_NOTE_BYTES`] bytes of the same lines, so it opens
+/// with [`ten_kilobyte_note`].
+#[must_use]
+pub fn large_note() -> String {
+    note_of_lines(LARGE_NOTE_BYTES / 64)
+}
+
+/// A note of `lines` lines of 63 ASCII characters, each closed by a newline.
+///
+/// Every sixteenth line is a heading and the others are list items, so the
+/// text looks like a note. The words carry no meaning: the engine's `apply`
+/// edits a rope and parses nothing, so for the measurement only the size
+/// matters.
+fn note_of_lines(lines: usize) -> String {
+    const LINE: usize = 63;
+    const WORDS: [&str; 6] = ["note", "idea", "link", "thought", "garden", "thread"];
+
+    let mut note = String::with_capacity(lines * (LINE + 1));
+    for line in 0..lines {
+        let number = format!("{line:04}");
+        let mut text = if line % 16 == 0 {
+            format!("# {number} ")
+        } else {
+            format!("- {number}: ")
+        };
+        let mut word = line;
+        while {
+            let next = WORDS[word % WORDS.len()];
+            let needed = usize::from(!text.ends_with(' ')) + next.len();
+            text.len() + needed < LINE
+        } {
+            if !text.ends_with(' ') {
+                text.push(' ');
+            }
+            text.push_str(WORDS[word % WORDS.len()]);
+            word += 1;
+        }
+        text.extend(std::iter::repeat_n(' ', LINE - text.len()));
+        note.push_str(&text);
+        note.push('\n');
+    }
+    note
+}
+
+/// One typed character, with the stamps the run and the bridge took for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sample {
+    /// When the window was handed the key-down event. The start of the
+    /// gate's measurement.
+    pub received: Instant,
+    /// When `Window::dispatch_keystroke` returned. The kit has edited its
+    /// text by then; the event it emitted for the edit is still on its way
+    /// to the bridge.
+    pub dispatched: Instant,
+    /// When the key went up again: the step after the key down, in an
+    /// update of its own. The bridge has the character by then.
+    pub key_up: Instant,
+    /// The bridge's stamps for the character's event.
+    pub forwarded: ForwardTimes,
+}
+
+/// The percentiles of one span, by nearest rank: the p-th percentile is the
+/// ceil(p / 100 x n)-th smallest sample, so with 200 samples the p99 is the
+/// 198th, and no value is interpolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percentiles {
+    /// How many samples there are.
+    pub samples: usize,
+    /// The smallest sample.
+    pub min: Duration,
+    /// The median.
+    pub p50: Duration,
+    /// The 99th percentile.
+    pub p99: Duration,
+    /// The largest sample.
+    pub max: Duration,
+    /// The arithmetic mean, in whole nanoseconds.
+    pub mean: Duration,
+}
+
+/// The percentiles of `values`, or `None` when there are none.
+#[must_use]
+pub fn percentiles(values: &[Duration]) -> Option<Percentiles> {
+    values.first()?;
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let total: u128 = sorted.iter().map(Duration::as_nanos).sum();
+    Some(Percentiles {
+        samples: sorted.len(),
+        min: sorted[0],
+        p50: nearest_rank(&sorted, 50),
+        p99: nearest_rank(&sorted, 99),
+        max: sorted[sorted.len() - 1],
+        mean: Duration::from_nanos(mean_nanos(total, sorted.len())),
+    })
+}
+
+/// A mean in whole nanoseconds, which fits in the `u64` a `Duration` keeps.
+fn mean_nanos(total: u128, samples: usize) -> u64 {
+    u64::try_from(total / samples as u128).unwrap_or(u64::MAX)
+}
+
+/// The `percent`-th percentile of `sorted`, by nearest rank.
+fn nearest_rank(sorted: &[Duration], percent: u64) -> Duration {
+    let count = sorted.len() as u64;
+    let rank = ((percent * count).div_ceil(100)).clamp(1, count);
+    sorted[usize::try_from(rank - 1).expect("a rank from one upwards")]
+}
+
+/// Why a run stopped before every character reached the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TypingError {
+    /// The bridge heard nothing about the character before the next step.
+    NotForwarded {
+        /// The character that was not forwarded.
+        character: char,
+        /// Its position in what the run types, from zero.
+        index: usize,
+    },
+    /// The bridge refused the character's event.
+    Refused {
+        /// The character whose event was refused.
+        character: char,
+        /// Its position in what the run types, from zero.
+        index: usize,
+        /// Why, in the bridge's words.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for TypingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotForwarded { character, index } => {
+                write!(
+                    f,
+                    "character {index} ({character:?}) did not reach the engine"
+                )
+            }
+            Self::Refused {
+                character,
+                index,
+                reason,
+            } => write!(f, "character {index} ({character:?}) was refused: {reason}"),
+        }
+    }
+}
+
+/// The character a step sent and is waiting to hear about.
+#[derive(Debug)]
+struct Waiting {
+    index: usize,
+    sample: Sample,
+    /// What the bridge's count of refused events was before the character
+    /// was sent.
+    rejected: usize,
+}
+
+/// Types characters into a bridged editor one key event per step and keeps
+/// the stamps.
+///
+/// Whoever drives it calls [`TypingRun::step`] once more after the last
+/// character, which sends its key up, and leaves a moment between two
+/// steps.
+#[derive(Debug)]
+pub struct TypingRun {
+    characters: Vec<char>,
+    /// How many characters were sent, which is the index of the next one.
+    sent: usize,
+    waiting: Option<Waiting>,
+    samples: Vec<Sample>,
+    /// Where the frame after each character records itself, in order.
+    frames: Vec<Rc<RefCell<Option<Instant>>>>,
+    /// How many key ups were sent.
+    key_ups: usize,
+}
+
+impl TypingRun {
+    /// A run that will type `text`.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self {
+            characters: text.chars().collect(),
+            sent: 0,
+            waiting: None,
+            samples: Vec::new(),
+            frames: Vec::new(),
+            key_ups: 0,
+        }
+    }
+
+    /// Dispatches one key event and returns whether another step is due. A
+    /// step sends the next key down; the step after it takes that character,
+    /// which has reached the bridge by then, and sends its key up. So no
+    /// update holds a key up and the next key down, as none does when the
+    /// platform delivers the two events. Whoever drives the run leaves a
+    /// moment between two steps, long enough for a frame: a window that is
+    /// dirty when a key arrives is drawn before the key is dispatched.
+    ///
+    /// # Errors
+    ///
+    /// [`TypingError::NotForwarded`] when the bridge heard nothing about the
+    /// last character before this step; [`TypingError::Refused`] when the
+    /// bridge refused it.
+    pub fn step(
+        &mut self,
+        surface: &Entity<KitEditorSurface>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<bool, TypingError> {
+        if self.waiting.is_some() {
+            self.settle(surface, window, cx)?;
+            return Ok(self.sent < self.characters.len());
+        }
+        let Some(&character) = self.characters.get(self.sent) else {
+            return Ok(false);
+        };
+        let index = self.sent;
+        self.sent += 1;
+
+        // The frame after the character stamps itself once the platform has
+        // it. A callback asked for the next frame runs when that frame is
+        // requested, before it is drawn (gpui 0.3.0, `src/window.rs`), so the
+        // first one registers a second, which runs after the draw.
+        let frame = Rc::new(RefCell::new(None));
+        window.on_next_frame({
+            let frame = Rc::clone(&frame);
+            move |window, _| {
+                window.on_next_frame(move |_, _| {
+                    *frame.borrow_mut() = Some(Instant::now());
+                });
+            }
+        });
+
+        let rejected = surface.read(cx).stats().rejected;
+        let received = Instant::now();
+        window.dispatch_keystroke(keystroke(character), cx);
+        let dispatched = Instant::now();
+        self.frames.push(frame);
+        self.waiting = Some(Waiting {
+            index,
+            sample: Sample {
+                received,
+                dispatched,
+                // Set when the key goes up.
+                key_up: dispatched,
+                // Set when the character is settled.
+                forwarded: ForwardTimes {
+                    entered: received,
+                    apply_entered: None,
+                    apply_returned: None,
+                },
+            },
+            rejected,
+        });
+        Ok(true)
+    }
+
+    /// Takes the character the last step sent, which has reached the bridge
+    /// by now, and sends its key up.
+    fn settle(
+        &mut self,
+        surface: &Entity<KitEditorSurface>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), TypingError> {
+        let Some(waiting) = self.waiting.take() else {
+            return Ok(());
+        };
+        let Waiting {
+            index,
+            mut sample,
+            rejected,
+        } = waiting;
+        let character = self.characters[index];
+        let forwarded = {
+            let bridge = surface.read(cx);
+            let stats = bridge.stats();
+            if stats.rejected > rejected {
+                return Err(TypingError::Refused {
+                    character,
+                    index,
+                    reason: stats.last_error.unwrap_or_default(),
+                });
+            }
+            bridge
+                .last_times()
+                .filter(|times| times.entered >= sample.received && times.apply_returned.is_some())
+                .ok_or(TypingError::NotForwarded { character, index })?
+        };
+        // The update of the key down is over, and its effects, the edit among
+        // them, have reached the bridge: the key can go up.
+        window.dispatch_event(
+            KeyUpEvent {
+                keystroke: keystroke(character),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        sample.key_up = Instant::now();
+        self.key_ups += 1;
+        sample.forwarded = forwarded;
+        self.samples.push(sample);
+        Ok(())
+    }
+
+    /// The characters that reached the engine, in order.
+    #[must_use]
+    pub fn samples(&self) -> &[Sample] {
+        &self.samples
+    }
+
+    /// How many key downs were sent.
+    #[must_use]
+    pub const fn sent(&self) -> usize {
+        self.sent
+    }
+
+    /// How many key ups were sent.
+    #[must_use]
+    pub const fn key_ups(&self) -> usize {
+        self.key_ups
+    }
+
+    /// For each sample, when the frame after its character was handed to the
+    /// platform, where that was seen.
+    #[must_use]
+    pub fn frames(&self) -> Vec<Option<Instant>> {
+        self.samples
+            .iter()
+            .zip(&self.frames)
+            .map(|(sample, frame)| frame.borrow().filter(|frame| *frame >= sample.received))
+            .collect()
+    }
+
+    /// The run as lines for a log: what was typed, with `note_bytes`, the
+    /// size of the note it went into, then one line per span with its
+    /// percentiles in nanoseconds. The first span is the gate's measurement.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: a sample exists only once its character was
+    /// applied, so the two `expect`s on its stamps are not reached.
+    #[must_use]
+    pub fn report(&self, note_bytes: usize) -> Vec<String> {
+        let mut lines = vec![format!(
+            "g8 typing run characters={} note_bytes={note_bytes}",
+            self.sent
+        )];
+        let mut span = |name: &str, values: Vec<Duration>| {
+            if let Some(found) = percentiles(&values) {
+                lines.push(format!(
+                    "g8 typing {name} n={} min_ns={} p50_ns={} p99_ns={} max_ns={} mean_ns={}",
+                    found.samples,
+                    found.min.as_nanos(),
+                    found.p50.as_nanos(),
+                    found.p99.as_nanos(),
+                    found.max.as_nanos(),
+                    found.mean.as_nanos()
+                ));
+            }
+        };
+        let applied = |sample: &Sample| {
+            sample
+                .forwarded
+                .apply_returned
+                .expect("a sample's character was applied")
+        };
+        let entered = |sample: &Sample| {
+            sample
+                .forwarded
+                .apply_entered
+                .expect("a sample's character was applied")
+        };
+        span(
+            "received_to_apply_returned",
+            self.samples
+                .iter()
+                .map(|sample| applied(sample) - sample.received)
+                .collect(),
+        );
+        span(
+            "received_to_dispatched",
+            self.samples
+                .iter()
+                .map(|sample| sample.dispatched - sample.received)
+                .collect(),
+        );
+        span(
+            "dispatched_to_forward_entered",
+            self.samples
+                .iter()
+                .map(|sample| sample.forwarded.entered - sample.dispatched)
+                .collect(),
+        );
+        span(
+            "forward_entered_to_apply_entered",
+            self.samples
+                .iter()
+                .map(|sample| entered(sample) - sample.forwarded.entered)
+                .collect(),
+        );
+        span(
+            "apply_entered_to_apply_returned",
+            self.samples
+                .iter()
+                .map(|sample| applied(sample) - entered(sample))
+                .collect(),
+        );
+        let frames = self.frames();
+        let seen = frames.iter().filter_map(|frame| *frame).count();
+        span(
+            "received_to_frame_handed_over",
+            self.samples
+                .iter()
+                .zip(frames)
+                .filter_map(|(sample, frame)| frame.map(|frame| frame - sample.received))
+                .collect(),
+        );
+        lines.push(format!(
+            "g8 typing frames seen={seen} of {}",
+            self.samples.len()
+        ));
+        lines
+    }
+}
+
+/// The keystroke a platform builds for `character`: the name of the key,
+/// and the character it types. The space bar is named `space` everywhere.
+fn keystroke(character: char) -> Keystroke {
+    let key = if character == ' ' {
+        "space".to_owned()
+    } else {
+        character.to_string()
+    };
+    Keystroke {
+        modifiers: Modifiers::default(),
+        key,
+        key_char: Some(character.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{nearest_rank, ten_kilobyte_note};
+    use std::time::Duration;
+
+    #[test]
+    fn the_nearest_rank_of_one_sample_is_that_sample() {
+        let only = [Duration::from_nanos(5)];
+
+        assert_eq!(nearest_rank(&only, 99), Duration::from_nanos(5));
+        assert_eq!(nearest_rank(&only, 50), Duration::from_nanos(5));
+    }
+
+    #[test]
+    fn the_note_starts_with_a_heading_and_keeps_its_lines_short_enough() {
+        let note = ten_kilobyte_note();
+
+        assert!(note.starts_with("# 0000 "), "{note}");
+        assert!(
+            note.lines()
+                .nth(1)
+                .expect("a second line")
+                .starts_with("- 0001: ")
+        );
+        assert!(
+            note.lines()
+                .nth(16)
+                .expect("a seventeenth line")
+                .starts_with("# 0016 ")
+        );
+    }
+}
+```
+
+`src/typing_window.rs`:
+
+```rust
+//! G8: a window that types 200 characters into a note, stamps each one from
+//! the key event to `DocHandle::apply` returning, prints the run and ends the
+//! app.
+//!
+//! The note is the gate's, of 10 KB, or one a hundred times as long.
+//!
+//! The characters are sent by [`TypingRun`], the way the kit's own test
+//! driver sends a key, since no keyboard is involved. So the time from the
+//! compositor to the window is not in the numbers; everything from the
+//! window's dispatch of the key event onwards is.
+//!
+//! The run types into a settled window: it waits until the window has
+//! presented a frame and the platform has asked for the next. And it holds
+//! no lease of the view while it dispatches, since a window that is dirty is
+//! drawn inside the dispatch, and that draw renders the view.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::component::input::EditorState;
+use gpui_kit::prelude::{IntoElement, ParentElement, Render, Styled};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Entity, Task, Window, WindowBounds, WindowOptions, div,
+    point, px, size,
+};
+
+use crate::editor_bridge::KitEditorSurface;
+use crate::latency::{TYPED, TypingError, TypingRun};
+use itala_note::buffer::DocBuffer;
+use itala_note::editor::{DocHandle, EditorSurface};
+
+/// How often the run checks whether the window has presented a frame.
+const FRAME_POLL: Duration = Duration::from_millis(10);
+
+/// How many polls the run gives the window to present a frame: five seconds,
+/// after which it types anyway and says so in the stderr.
+const FRAME_POLLS: usize = 500;
+
+/// How long one step of the run waits after the one before it.
+///
+/// A step dispatches one key event and a character takes two steps, so
+/// twenty characters a second, faster than most people type; and between a
+/// key up and the next key down lies the moment a frame needs.
+pub const CADENCE: Duration = Duration::from_millis(25);
+
+/// The root view of the typing window: the bridge's view.
+pub struct TypingView {
+    surface: Entity<KitEditorSurface>,
+    editor: Entity<EditorState>,
+    /// How long the note is, in bytes. The run types at its end, and the
+    /// report says the size.
+    note_len: usize,
+}
+
+impl TypingView {
+    /// Opens a bridged editor over `note` and asks for the keyboard focus.
+    /// The run does not start until [`Self::start`].
+    ///
+    /// # Panics
+    ///
+    /// When the surface refuses to open the document, which a document built
+    /// from a string has no reason to do.
+    pub fn new(note: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        let surface = cx.new(|cx| KitEditorSurface::new(editor.clone(), cx));
+        surface
+            .update(cx, |surface, _| {
+                surface.open(DocHandle::new(DocBuffer::new(note)))
+            })
+            .expect("the surface opens");
+        surface.update(cx, |surface, _| surface.focus());
+        Self {
+            surface,
+            editor,
+            note_len: note.len(),
+        }
+    }
+
+    /// Starts the run. It waits for the frame after the window's first
+    /// present, puts the caret at the end of the note, and dispatches one key
+    /// event every [`CADENCE`] until they are all in.
+    pub fn start(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let surface = self.surface.clone();
+        let editor = self.editor.clone();
+        let note_len = self.note_len;
+        let presented = Rc::new(Cell::new(false));
+        {
+            let presented = Rc::clone(&presented);
+            // The frame after the first present, as in `StartClock::first_frame`.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, _| presented.set(true));
+            });
+        }
+        cx.spawn_in(window, async move |_, cx| {
+            let mut polls = 0;
+            while !presented.get() && polls < FRAME_POLLS {
+                cx.background_executor().timer(FRAME_POLL).await;
+                polls += 1;
+            }
+            if !presented.get() {
+                log::warn!("no frame was presented; typing anyway");
+            }
+            log::info!("frames presented after {polls} polls");
+
+            // The frame that opened the document put the caret at its start.
+            // The run types at the end.
+            if cx
+                .update(|_, cx| place_caret_at_end(&editor, note_len, cx))
+                .is_err()
+            {
+                return;
+            }
+            // Two steps: a frame for the caret.
+            cx.background_executor().timer(CADENCE * 2).await;
+
+            let mut run = TypingRun::new(TYPED);
+            let mut failure: Option<TypingError> = None;
+            loop {
+                let sent = cx.update(|window, cx| run.step(&surface, window, cx));
+                match sent {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => break,
+                    Ok(Err(error)) => {
+                        failure = Some(error);
+                        break;
+                    }
+                    Err(_) => return,
+                }
+                cx.background_executor().timer(CADENCE).await;
+            }
+            // The frame of the last character is still on its way.
+            cx.background_executor().timer(CADENCE * 2).await;
+            let _ = cx.update(|_, cx| finish(&run, &surface, note_len, failure, cx));
+        })
+        .detach();
+    }
+}
+
+impl Render for TypingView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.surface.clone())
+    }
+}
+
+/// Moves the kit's caret to `end`, in bytes, where the run types.
+fn place_caret_at_end(editor: &Entity<EditorState>, end: usize, cx: &mut App) {
+    editor.update(cx, |editor, cx| editor.set_selected_range(end..end, cx));
+}
+
+/// Prints the run and ends the app. `note_len` is the size of the note the
+/// run typed into, in bytes.
+fn finish(
+    run: &TypingRun,
+    surface: &Entity<KitEditorSurface>,
+    note_len: usize,
+    failure: Option<TypingError>,
+    cx: &App,
+) {
+    for line in run.report(note_len) {
+        println!("{line}");
+    }
+    let stats = surface.read(cx).stats();
+    println!(
+        "g8 typing bridge events_received={} forwarded={} rejected={} echoes_ignored={}",
+        stats.events_received, stats.events_forwarded, stats.rejected, stats.echoes_ignored
+    );
+    if let Some(error) = failure {
+        println!("g8 typing stopped: {error}");
+    }
+    cx.quit();
+}
+
+/// Opens the typing window beside the workbench, over `note`, and starts its
+/// run. Closing it does not end the app: the run does, or the workbench
+/// window.
+///
+/// # Panics
+///
+/// When the window cannot be opened or when it does not hold the kit's
+/// `Root`.
+pub fn open(cx: &mut App, note: String) -> Task<()> {
+    // Placed where the G7 window goes, at a corner beside the centered
+    // workbench.
+    let origin = cx
+        .primary_display()
+        .map_or(point(px(40.), px(80.)), |display| {
+            display.bounds().origin + point(px(40.), px(80.))
+        });
+    let bounds = Bounds::new(origin, size(px(800.), px(600.)));
+    log::info!("typing window bounds: {bounds:?}");
+
+    cx.spawn(async move |cx| {
+        // The window's builder has no way to hand the view back: the view
+        // goes through a shared cell the builder fills.
+        let typed: Rc<RefCell<Option<Entity<TypingView>>>> = Rc::new(RefCell::new(None));
+        let (window, _) = cx
+            .update(|cx| {
+                let cell = Rc::clone(&typed);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        let view = cx.new(|cx| TypingView::new(&note, window, cx));
+                        *cell.borrow_mut() = Some(view.clone());
+                        view
+                    },
+                )
+            })
+            .await
+            .expect("the typing window opens");
+        let view = typed
+            .borrow_mut()
+            .take()
+            .expect("the window ran its builder");
+        window
+            .downcast::<gpui_kit::base::Root>()
+            .expect("kit window has a Root")
+            .update(cx, |_, window, cx| {
+                window.set_window_title("Itala spike: G8 typing");
+                view.update(cx, |view, cx| view.start(window, cx));
+            })
+            .expect("failed to start the typing run");
+    })
+}
+```
+
+`tests/budgets.rs`:
+
+```rust
+//! G8: the two numbers of the gate, on the kit's test platform.
+//!
+//! The numbers themselves come from a real window: `--g8 start` prints the
+//! stages of a start once the first frame has been handed to the platform,
+//! and `--g8 type` types 200 characters into a 10 KB note, `--g8 type-large`
+//! into a mebibyte (`typing_window.rs`). A run in a window asserts nothing,
+//! so this file drives the same code here and checks what the numbers rest
+//! on: every character reaches the engine, the stamps of a sample are in
+//! order, the percentiles are taken over every sample, and a character that
+//! does not reach the engine stops the run with its number.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui_kit::base::Root;
+use gpui_kit::component::input::EditorState;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, Window, WindowHandle, div, px, size,
+};
+use itala_gpui_spike::editor_bridge::KitEditorSurface;
+use itala_gpui_spike::latency::{
+    LARGE_NOTE_BYTES, NOTE_BYTES, TYPED, TYPED_CHARS, TypingError, TypingRun, large_note,
+    percentiles, ten_kilobyte_note,
+};
+use itala_gpui_spike::start_clock::StartClock;
+use itala_note::buffer::DocBuffer;
+use itala_note::editor::{DocHandle, EditorSurface as _};
+
+/// The window's root content: the bridge's view.
+struct Host {
+    surface: Entity<KitEditorSurface>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.surface.clone())
+    }
+}
+
+/// A bridged editor that holds `note`, focused when `focus` is set, with its
+/// caret at the end of the note.
+struct Bridged {
+    window: WindowHandle<Root>,
+    surface: Entity<KitEditorSurface>,
+    editor: Entity<EditorState>,
+}
+
+impl Bridged {
+    fn open(cx: &mut TestAppContext, note: &str, focus: bool) -> Self {
+        cx.update(gpui_kit::init);
+        let mut content = None;
+        let window = cx.open_window(size(px(800.), px(480.)), |window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx));
+            let surface = cx.new(|cx| KitEditorSurface::new(editor.clone(), cx));
+            content = Some((surface.clone(), editor.clone()));
+            let view = cx.new(|_cx| Host {
+                surface: surface.clone(),
+            });
+            Root::new(view, window, cx)
+        });
+        let (surface, editor) = content.expect("the window ran its builder");
+        let bridged = Self {
+            window,
+            surface,
+            editor,
+        };
+        bridged
+            .surface
+            .update(cx, |surface, _| {
+                surface.open(DocHandle::new(DocBuffer::new(note)))
+            })
+            .expect("the surface opens");
+        bridged.draw(cx);
+        if focus {
+            bridged.surface.update(cx, |surface, _| surface.focus());
+            bridged.draw(cx);
+        }
+        // The frame that opened the document put the caret at the start.
+        let end = note.len();
+        bridged
+            .editor
+            .update(cx, |editor, cx| editor.set_selected_range(end..end, cx));
+        bridged.draw(cx);
+        bridged
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.update_window(self.window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("the window is open");
+    }
+
+    fn engine_text(&self, cx: &TestAppContext) -> String {
+        cx.update(|cx| {
+            self.surface
+                .read(cx)
+                .doc()
+                .expect("a document is open")
+                .text()
+        })
+    }
+
+    fn kit_text(&self, cx: &TestAppContext) -> String {
+        cx.update(|cx| self.editor.read(cx).text().to_string())
+    }
+
+    /// Types `run`'s characters one by one, letting each event reach the
+    /// bridge before the next is sent.
+    fn type_all(&self, cx: &mut TestAppContext, run: &mut TypingRun) -> Result<(), TypingError> {
+        while cx
+            .update_window(self.window.into(), |_, window, cx| {
+                run.step(&self.surface, window, cx)
+            })
+            .expect("the window is open")?
+        {
+            cx.run_until_parked();
+        }
+        Ok(())
+    }
+}
+
+/// The value of `name` in a report line of the start clock, which prints
+/// every value in nanoseconds.
+fn nanos(line: &str, name: &str) -> u128 {
+    let field = format!("{name}_ns=");
+    line.split(' ')
+        .find_map(|word| word.strip_prefix(&field))
+        .unwrap_or_else(|| panic!("{name} is not in the line: {line}"))
+        .parse()
+        .expect("the value is a number of nanoseconds")
+}
+
+#[gpui_kit::test]
+fn two_hundred_characters_into_a_ten_kilobyte_note_are_timed_from_the_event_to_the_engine(
+    cx: &mut TestAppContext,
+) {
+    let note = ten_kilobyte_note();
+    let bridged = Bridged::open(cx, &note, true);
+    let mut run = TypingRun::new(TYPED);
+
+    bridged
+        .type_all(cx, &mut run)
+        .expect("every character is forwarded");
+
+    let mut expected = note.clone();
+    expected.push_str(TYPED);
+    assert_eq!(bridged.engine_text(cx), expected, "engine text");
+    assert_eq!(bridged.kit_text(cx), expected, "kit text");
+    let stats = cx.update(|cx| bridged.surface.read(cx).stats());
+    assert_eq!(stats.events_forwarded, TYPED_CHARS);
+    assert_eq!(stats.edits_forwarded, TYPED_CHARS);
+    assert_eq!(stats.rejected, 0, "{:?}", stats.last_error);
+
+    let samples = run.samples();
+    assert_eq!(samples.len(), TYPED_CHARS);
+    for (index, sample) in samples.iter().enumerate() {
+        let times = [
+            sample.received,
+            sample.dispatched,
+            sample.forwarded.entered,
+            sample
+                .forwarded
+                .apply_entered
+                .expect("the character was applied"),
+            sample
+                .forwarded
+                .apply_returned
+                .expect("the character was applied"),
+            sample.key_up,
+        ];
+        assert!(
+            times.windows(2).all(|pair| pair[0] <= pair[1]),
+            "the stamps of character {index} are out of order: {times:?}"
+        );
+        // The key goes up only once the engine has the character, as it does
+        // when the platform delivers the two events one update each.
+        assert!(
+            sample.forwarded.apply_returned.expect("applied") <= sample.key_up,
+            "character {index}: the key went up before the engine had it"
+        );
+    }
+
+    // The named measurement, over every sample.
+    let spans: Vec<Duration> = samples
+        .iter()
+        .map(|sample| sample.forwarded.apply_returned.expect("applied") - sample.received)
+        .collect();
+    let percentiles = percentiles(&spans).expect("the run has samples");
+    assert_eq!(percentiles.samples, TYPED_CHARS);
+    assert!(percentiles.min <= percentiles.p50, "{percentiles:?}");
+    assert!(percentiles.p50 <= percentiles.p99, "{percentiles:?}");
+    assert!(percentiles.p99 <= percentiles.max, "{percentiles:?}");
+    assert!(percentiles.min <= percentiles.mean, "{percentiles:?}");
+    assert!(percentiles.mean <= percentiles.max, "{percentiles:?}");
+
+    for line in run.report(NOTE_BYTES) {
+        println!("{line}");
+    }
+}
+
+#[gpui_kit::test]
+fn two_hundred_characters_into_a_large_note_are_timed_the_same_way(cx: &mut TestAppContext) {
+    let note = large_note();
+    let bridged = Bridged::open(cx, &note, true);
+    let mut run = TypingRun::new(TYPED);
+
+    bridged
+        .type_all(cx, &mut run)
+        .expect("every character is forwarded");
+
+    let mut expected = note.clone();
+    expected.push_str(TYPED);
+    assert_eq!(bridged.engine_text(cx), expected, "engine text");
+    let stats = cx.update(|cx| bridged.surface.read(cx).stats());
+    assert_eq!(stats.events_forwarded, TYPED_CHARS);
+    assert_eq!(stats.rejected, 0, "{:?}", stats.last_error);
+
+    let samples = run.samples();
+    assert_eq!(samples.len(), TYPED_CHARS);
+    for (index, sample) in samples.iter().enumerate() {
+        assert!(
+            sample.forwarded.apply_returned.is_some(),
+            "character {index} was not applied"
+        );
+        assert!(
+            sample.received <= sample.dispatched && sample.dispatched <= sample.forwarded.entered,
+            "the stamps of character {index} are out of order"
+        );
+    }
+
+    for line in run.report(LARGE_NOTE_BYTES) {
+        println!("{line}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_key_up_and_the_next_key_down_never_share_an_update(cx: &mut TestAppContext) {
+    let bridged = Bridged::open(cx, &ten_kilobyte_note(), true);
+    let mut run = TypingRun::new(TYPED);
+
+    // The platform delivers a key up and the key down after it as two
+    // events, each in an update of its own. A step dispatches one key event,
+    // so that the update of a key down ends, and its edit reaches the bridge,
+    // before anything else touches the window.
+    let mut steps = 0;
+    loop {
+        let before = (run.sent(), run.key_ups());
+        let again = cx
+            .update_window(bridged.window.into(), |_, window, cx| {
+                run.step(&bridged.surface, window, cx)
+            })
+            .expect("the window is open")
+            .expect("every character is forwarded");
+        let after = (run.sent(), run.key_ups());
+        let events = after.0 - before.0 + after.1 - before.1;
+        assert!(events <= 1, "step {steps} dispatched {events} key events");
+        steps += 1;
+        if !again {
+            break;
+        }
+    }
+
+    assert_eq!(steps, 2 * TYPED_CHARS);
+    assert_eq!(run.sent(), TYPED_CHARS);
+    assert_eq!(run.key_ups(), TYPED_CHARS);
+    assert_eq!(run.samples().len(), TYPED_CHARS);
+}
+
+#[gpui_kit::test]
+fn a_character_that_does_not_reach_the_engine_stops_the_run_with_its_number(
+    cx: &mut TestAppContext,
+) {
+    let bridged = Bridged::open(cx, &ten_kilobyte_note(), false);
+    let mut run = TypingRun::new(TYPED);
+
+    // Nothing has focus, so the kit edits nothing and the bridge hears nothing.
+    let error = bridged
+        .type_all(cx, &mut run)
+        .expect_err("an unfocused editor forwards nothing");
+
+    assert_eq!(
+        error,
+        TypingError::NotForwarded {
+            character: 'j',
+            index: 0
+        }
+    );
+    assert_eq!(run.samples().len(), 0);
+    assert_eq!(
+        bridged.engine_text(cx),
+        ten_kilobyte_note(),
+        "the engine saw nothing"
+    );
+}
+
+#[test]
+fn the_percentiles_are_the_nearest_rank_over_every_sample() {
+    let numbers = |values: &[u64]| -> Vec<Duration> {
+        values
+            .iter()
+            .map(|value| Duration::from_nanos(*value))
+            .collect()
+    };
+
+    // 1 to 200: the median is the 100th value, the 99th percentile the 198th.
+    let ascending: Vec<u64> = (1..=200).collect();
+    let wide = percentiles(&numbers(&ascending)).expect("samples");
+    assert_eq!(wide.p50, Duration::from_nanos(100));
+    assert_eq!(wide.p99, Duration::from_nanos(198));
+    assert_eq!(wide.min, Duration::from_nanos(1));
+    assert_eq!(wide.max, Duration::from_nanos(200));
+    assert_eq!(wide.mean, Duration::from_nanos(100));
+
+    // One sample is every percentile.
+    let one = percentiles(&numbers(&[7])).expect("samples");
+    assert_eq!(
+        (one.p50, one.p99, one.max),
+        (
+            Duration::from_nanos(7),
+            Duration::from_nanos(7),
+            Duration::from_nanos(7)
+        )
+    );
+
+    // 99 percent of two samples rounds up to the second.
+    let two = percentiles(&numbers(&[3, 9])).expect("samples");
+    assert_eq!(
+        (two.p50, two.p99),
+        (Duration::from_nanos(3), Duration::from_nanos(9))
+    );
+
+    assert!(percentiles(&[]).is_none());
+}
+
+#[test]
+fn the_note_is_ten_kilobytes_of_ascii_lines() {
+    let note = ten_kilobyte_note();
+
+    assert_eq!(note.len(), NOTE_BYTES);
+    assert!(note.is_ascii());
+    assert_eq!(note.lines().count(), NOTE_BYTES / 64);
+    assert!(note.ends_with('\n'));
+    assert!(note.lines().all(|line| line.len() == 63));
+}
+
+#[test]
+fn the_large_note_is_the_ten_kilobyte_note_a_hundred_times_longer() {
+    let note = large_note();
+
+    assert_eq!(note.len(), LARGE_NOTE_BYTES);
+    assert!(note.is_ascii());
+    assert_eq!(note.lines().count(), LARGE_NOTE_BYTES / 64);
+    assert!(note.ends_with('\n'));
+    assert!(note.lines().all(|line| line.len() == 63));
+    // The same lines, so the same text opens with the gate's note.
+    assert_eq!(&note[..NOTE_BYTES], ten_kilobyte_note());
+}
+
+#[test]
+fn the_typed_text_is_two_hundred_ordinary_characters() {
+    assert_eq!(TYPED.len(), TYPED_CHARS);
+    assert!(
+        TYPED
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || " .".contains(character))
+    );
+    assert!(TYPED.is_ascii());
+}
+
+#[test]
+fn the_start_clock_reports_each_stage_since_main() {
+    let clock = StartClock::begin();
+
+    let before = clock.line(None);
+    assert!(before.starts_with("g8 start main_unix_ns="), "{before}");
+    assert!(
+        before.ends_with(
+            " app_built_ns=none run_entered_ns=none window_built_ns=none frame_began_ns=none first_frame_ns=none first_frame_unix_ns=none"
+        ),
+        "{before}"
+    );
+
+    clock.app_built();
+    clock.run_entered();
+    clock.window_built();
+    let first_frame = (Instant::now(), SystemTime::now());
+    let after = clock.line(Some(first_frame));
+    // No frame was asked for on the test platform.
+    assert!(after.contains(" frame_began_ns=none "), "{after}");
+    assert_eq!(after.matches("=none").count(), 1, "{after}");
+    let app = nanos(&after, "app_built");
+    let run = nanos(&after, "run_entered");
+    let window = nanos(&after, "window_built");
+    let frame = nanos(&after, "first_frame");
+    assert!(app <= run && run <= window && window <= frame, "{after}");
+    assert!(
+        nanos(&after, "first_frame_unix") > 1_700_000_000_000_000_000,
+        "{after}"
+    );
+}
+```
+
+The scripts under `evidence/`, in the order the gate used them.
+
+`g8-test.sh`, the whole suite:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch crate's tests with the G8 code in it: the start clock, the
+# typing run, and the nine tests of the budgets file that drive them.
+#
+# Usage: g8-test.sh > g8-test.log
+set -u
+cd "$(dirname "$0")/.."
+echo "date: $(date --iso-8601=seconds)"
+echo
+echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"'
+cargo +1.100.0 test --manifest-path Cargo.toml 2>&1
+echo "exit=$?"
+```
+
+`g8-check.sh`, the check from the headless run to the two builds:
+
+```bash
+#!/usr/bin/env bash
+# Check the scratch crate with the G8 code in it and build both profiles,
+# keeping every command's output under evidence/ with its exit code.
+#
+# Usage: g8-check.sh
+#
+# The commands are run in the scratch crate, whose manifest is
+# $SPIKE/Cargo.toml, in this order: the budgets file on the test platform,
+# clippy (the log, then the same run as JSON, counted), the formatting, the
+# whole suite, and the two builds. `cargo test` links the debug binary with
+# the test profile, so the debug build comes after it: the binaries the
+# series run on are the ones the builds leave, and their digests are kept.
+set -u
+cd "$(dirname "$0")/.."
+ev=evidence
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml" --test budgets -- --nocapture'
+  cargo +1.100.0 test --manifest-path Cargo.toml --test budgets -- --nocapture 2>&1
+  echo "exit=$?"
+} > "$ev/g8-headless.log"
+echo "g8-headless.log: $(tail -1 "$ev/g8-headless.log"), $(grep -c -E -e '^test .* \.\.\. ok$' "$ev/g8-headless.log") tests ok"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "clippy: $(cargo +1.100.0 clippy --version)"
+  echo
+  echo '$ cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings'
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets -- -D warnings 2>&1
+  echo "exit=$?"
+  echo
+  # The same run as JSON, for the count: a second run, served from the cache.
+  cargo +1.100.0 clippy --manifest-path Cargo.toml --all-targets --message-format=json > "$ev/g8-clippy.json" 2>/dev/null
+  python3 -I "$ev/g6-count.py" "$ev/g8-clippy.json" > "$ev/g8-clippy.count.txt"
+  cat "$ev/g8-clippy.count.txt"
+} > "$ev/g8-clippy.log"
+echo "g8-clippy.log: $(grep -m 1 -E -e '^exit=' "$ev/g8-clippy.log"), $(head -1 "$ev/g8-clippy.count.txt")"
+
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo
+  echo '$ cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check'
+  cargo +1.100.0 fmt --manifest-path Cargo.toml --check 2>&1
+  echo "exit=$?"
+} > "$ev/g8-fmt.log"
+echo "g8-fmt.log: $(tail -1 "$ev/g8-fmt.log")"
+
+bash "$ev/g8-test.sh" > "$ev/g8-test.log"
+echo "g8-test.log: $(tail -1 "$ev/g8-test.log"), $(grep -c -E -e '^test .* \.\.\. ok$' "$ev/g8-test.log") tests ok, $(grep -c -E -e '^test result: FAILED' "$ev/g8-test.log") failed result lines"
+
+build() {
+  local profile=$1
+  local flag=()
+  local shown='cargo +1.100.0 build --manifest-path "$SPIKE/Cargo.toml"'
+  if [[ $profile == release ]]; then
+    flag=(--release)
+    shown+=' --release'
+  fi
+  {
+    echo "date: $(date --iso-8601=seconds)"
+    echo
+    echo "\$ $shown"
+    cargo +1.100.0 build --manifest-path Cargo.toml ${flag[@]+"${flag[@]}"} 2>&1
+    echo "exit=$?"
+  } > "$ev/g8-build-$profile.log"
+  sha256sum "target/$profile/itala-gpui-spike" > "$ev/g8-binary-$profile.sha256"
+  echo "g8-build-$profile.log: $(tail -1 "$ev/g8-build-$profile.log"); $(cut -c1-16 "$ev/g8-binary-$profile.sha256"), $(stat -c %s "target/$profile/itala-gpui-spike") bytes"
+}
+build debug
+build release
+```
+
+`g8-evict.py`, the eviction before a start:
+
+```python
+"""Evict a binary's pages, and those of the files a start opens, from the
+page cache, without root: `posix_fadvise(POSIX_FADV_DONTNEED)` drops the
+clean pages of a file that no process has mapped. The kernel keeps a page
+that another process maps, so a shared library in use elsewhere stays warm.
+
+The resident count of the binary is read before and after with `mincore`.
+
+Usage: g8-evict.py <binary> [list of files, one a line]
+       prints one line: the binary's pages, resident before and after, and
+       how many of the listed files were evicted
+"""
+import ctypes
+import mmap
+import os
+import sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.restype = ctypes.c_int
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+libc.mincore.restype = ctypes.c_int
+libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte)]
+MAP_FAILED = 2 ** (8 * ctypes.sizeof(ctypes.c_void_p)) - 1
+PAGE = os.sysconf("SC_PAGE_SIZE")
+
+
+def resident(path):
+    """The file's pages, and how many of them are in the page cache."""
+    size = os.path.getsize(path)
+    pages = (size + PAGE - 1) // PAGE
+    length = pages * PAGE
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        # Mapped read-only through libc: `mincore` wants an address, and a
+        # Python `mmap` does not give its own away.
+        address = libc.mmap(None, length, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
+        if address is None or address == MAP_FAILED:
+            raise OSError(ctypes.get_errno(), f"mmap failed on {path}")
+        try:
+            vector = (ctypes.c_ubyte * pages)()
+            if libc.mincore(address, length, vector) != 0:
+                raise OSError(ctypes.get_errno(), f"mincore failed on {path}")
+            count = sum(1 for byte in vector if byte & 1)
+        finally:
+            libc.munmap(address, length)
+    finally:
+        os.close(fd)
+    return pages, count
+
+
+def evict(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
+binary = sys.argv[1]
+pages, before = resident(binary)
+evicted = 0
+missing = 0
+if len(sys.argv) > 2:
+    with open(sys.argv[2], encoding="utf-8") as listed:
+        for path in listed.read().split("\n"):
+            if not path:
+                continue
+            try:
+                evict(path)
+                evicted += 1
+            except OSError:
+                missing += 1
+evict(binary)
+_, after = resident(binary)
+print(
+    f"binary pages={pages} resident_before={before} resident_after={after} "
+    f"files_evicted={evicted} files_unreadable={missing}"
+)
+```
+
+`g8-run.sh`, one series or one traced start:
+
+```bash
+#!/usr/bin/env bash
+# Run the scratch app's two G8 runs on the desktop session and keep what each
+# run printed.
+#
+# Usage: g8-run.sh start <binary> <runs> <name> [<list of files to evict>]
+#        g8-run.sh type <binary> <runs> <name>
+#        g8-run.sh type-large <binary> <runs> <name>
+#        g8-run.sh files <binary> <name>
+#        g8-run.sh trace <binary> <name>
+#        with, after the arguments of `start`, `type`, `type-large` and
+#        `trace`, KEY=VALUE entries that are added to the app's environment
+#
+# `start` runs the app `runs` times with `--g8 start`, which ends the app once
+# the workbench's first frame has been handed to the platform. Each run is
+# exec'd straight from this shell, with the desktop session's environment as
+# g3-run.sh builds it; the time is taken right before the exec. The results
+# file has one line per run: the exit code, the stamp, and the app's line.
+# With a list of files (what `files` writes), g8-evict.py runs before each
+# run and its line is kept too.
+# `type` runs the app `runs` times with `--g8 type`, which types 200
+# characters into a 10 KB note and ends the app, and `type-large` the same
+# with `--g8 type-large`, into a note of a mebibyte; every line of each run
+# is kept, and the stderr of the last run.
+# `files` runs `--g8 start` once under strace and lists the regular files it
+# opened, in the order of first opening, without those of the
+# pseudo-filesystems. g8-evict.py drops the binary's pages whether or not the
+# app opened it.
+#
+# A run that does not end by itself is killed after 120 seconds.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+
+session_env() {
+  systemctl --user show-environment 2>/dev/null | grep -E "^$1=" | head -n 1 | cut -d= -f2-
+}
+from_session() {
+  value=$(session_env "$1")
+  printf '%s' "${value:-${2:-}}"
+}
+
+run_env=(
+  "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "SHELL=${SHELL:-}"
+  "PATH=$(from_session PATH /usr/local/bin:/usr/bin:/bin)"
+  "LANG=$(from_session LANG C.UTF-8)" "TERM=dumb"
+  "XDG_RUNTIME_DIR=$(from_session XDG_RUNTIME_DIR /run/user/$(id -u))"
+  "WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+  "DISPLAY=$(from_session DISPLAY)"
+  "XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE)"
+  "XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP)"
+  "DBUS_SESSION_BUS_ADDRESS=$(from_session DBUS_SESSION_BUS_ADDRESS)"
+  "XDG_DATA_DIRS=$(from_session XDG_DATA_DIRS /usr/local/share:/usr/share)"
+)
+
+header() {
+  local binary=$1 what=$2
+  echo "date: $(date --iso-8601=seconds)"
+  echo "runs: $what"
+  echo "binary: $binary"
+  echo "sha256: $(sha256sum "$binary" | cut -d' ' -f1)"
+  echo "binary bytes: $(stat -c %s "$binary")"
+  echo "session: XDG_SESSION_TYPE=$(from_session XDG_SESSION_TYPE) XDG_CURRENT_DESKTOP=$(from_session XDG_CURRENT_DESKTOP) WAYLAND_DISPLAY=$(from_session WAYLAND_DISPLAY)"
+  echo "kernel: $(uname -r)"
+  echo "cpu: $(grep -m 1 '^model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'); governor of cpu0: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+  echo "load average before the series: $(cut -d' ' -f1-3 /proc/loadavg)"
+  echo "environment given to the app:"
+  printf '  %s\n' "${run_env[@]}"
+}
+
+# Runs the binary once with the session's environment; $1 is the argument
+# after `--g8`. The stamp is taken as the last act before the exec.
+run_once() {
+  local word=$1 stamp=$2 out=$3 err=$4
+  (
+    for variable in $(compgen -e); do unset "$variable" 2>/dev/null; done
+    export "${run_env[@]}" ${extra[@]+"${extra[@]}"}
+    printf '%s\n' "$EPOCHREALTIME" > "$stamp"
+    exec "$binary" --g8 "$word"
+  ) > "$out" 2> "$err" &
+  local pid=$!
+  ( sleep 120; kill -KILL "$pid" 2>/dev/null ) &
+  local watchdog=$!
+  local started=$EPOCHREALTIME
+  wait "$pid"
+  local code=$?
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+  wall=$(python3 -I -c 'import sys; print(round((float(sys.argv[2]) - float(sys.argv[1])) * 1000))' "$started" "$EPOCHREALTIME")
+  return "$code"
+}
+
+case "${1:-}" in
+  start|type|type-large)
+    mode=$1
+    binary=$2
+    runs=$3
+    name=$4
+    list=${5:-}
+    # What follows the positional arguments is added to the app's environment,
+    # KEY=VALUE: an empty list stands in for `start` when there is none.
+    if [[ $mode == start ]]; then shift 5; else shift 4; fi
+    extra=("$@")
+    results=$here/$name.txt
+    scratch=$(mktemp -d "$here/.g8-run-XXXXXX")
+    header "$binary" "$mode, $runs runs${list:+, page cache evicted before each run from $list}${extra:+, with ${extra[*]}}" > "$results"
+    for ((i = 1; i <= runs; i++)); do
+      out=$scratch/$i-stdout.log
+      err=$scratch/$i-stderr.log
+      if [[ $mode == start && -n $list ]]; then
+        echo "run=$i evict $(python3 -I "$here/g8-evict.py" "$binary" "$list")" >> "$results"
+      fi
+      run_once "$mode" "$scratch/$i.stamp" "$out" "$err"
+      code=$?
+      if [[ $mode == start ]]; then
+        echo "run=$i exit=$code stamp_s=$(cat "$scratch/$i.stamp") $(grep -F -e 'g8 start ' "$out")" >> "$results"
+      else
+        echo "run=$i exit=$code wall_ms=$wall" >> "$results"
+        sed 's/^/    /' "$out" >> "$results"
+      fi
+      ((i == 1)) && cp "$err" "$here/$name-stderr-first.log"
+      cp "$err" "$here/$name-stderr-last.log"
+      sleep 2
+    done
+    echo "load average after the series: $(cut -d' ' -f1-3 /proc/loadavg)" >> "$results"
+    rm -rf "$scratch"
+    echo "wrote $results"
+    ;;
+  files)
+    binary=$2
+    name=$3
+    trace=$here/$name-strace.log
+    strace -f -e trace=openat,open,openat2 -o "$trace" \
+      env -i "${run_env[@]}" timeout -s KILL 120 "$binary" --g8 start \
+      > "$here/$name-stdout.log" 2> "$here/$name-stderr.log"
+    echo "exit under strace: $?"
+    python3 -I - "$trace" "$here/$name-files.txt" <<'PY'
+import os
+import re
+import sys
+
+seen = []
+opened = re.compile(r'(?:openat2?|open)\((?:\d+|AT_FDCWD), "([^"]+)"')
+with open(sys.argv[1], encoding="utf-8", errors="replace") as trace:
+    for line in trace:
+        match = opened.search(line)
+        if match:
+            path = os.path.realpath(match.group(1))
+            # The pseudo-filesystems have no pages to evict.
+            if path.startswith(("/proc/", "/sys/", "/dev/")):
+                continue
+            if path not in seen and os.path.isfile(path):
+                seen.append(path)
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write("\n".join(seen) + "\n")
+total = sum(os.path.getsize(path) for path in seen)
+print(f"regular files opened: {len(seen)}, {total} bytes; listed in {sys.argv[2]}")
+PY
+    ;;
+  trace)
+    # One `--g8 start` with every syscall traced: when it happened, how long
+    # it took, and the file behind its descriptor. For a start that took long,
+    # to see what it waited on. The stamp is taken as before an ordinary run.
+    # What follows the name is added to the app's environment, KEY=VALUE.
+    binary=$2
+    name=$3
+    shift 3
+    extra=("$@")
+    trace=$here/$name-strace.log
+    stamp=$here/$name.stamp
+    header "$binary" "one start under strace${extra:+, with ${extra[*]}}" > "$here/$name.txt"
+    started=$EPOCHREALTIME
+    (
+      for variable in $(compgen -e); do unset "$variable" 2>/dev/null; done
+      export "${run_env[@]}" ${extra[@]+"${extra[@]}"}
+      printf '%s\n' "$EPOCHREALTIME" > "$stamp"
+      exec strace -f -tt -T -y -o "$trace" timeout -s KILL 120 "$binary" --g8 start
+    ) > "$here/$name-stdout.log" 2> "$here/$name-stderr.log"
+    code=$?
+    echo "run=1 exit=$code stamp_s=$(cat "$stamp") $(grep -F -e 'g8 start ' "$here/$name-stdout.log")" >> "$here/$name.txt"
+    rm -f "$stamp"
+    echo "exit under strace: $code; trace in $trace"
+    ;;
+  *)
+    echo "usage: g8-run.sh start <binary> <runs> <name> [<list of files to evict>] | type <binary> <runs> <name> | files <binary> <name> | trace <binary> <name>; start, type and trace then take KEY=VALUE entries for the app's environment" >&2
+    exit 2
+    ;;
+esac
+```
+
+`g8-series.sh`, every series in order:
+
+```bash
+#!/usr/bin/env bash
+# Take every G8 series on the desktop session, on both profiles' binaries.
+#
+# Usage: g8-series.sh
+#
+# For each profile, in this order: the list of the files a start opens, 20
+# starts with the page cache as it is, 20 with it evicted before each start,
+# 5 typing runs into the 10 KB note and 5 into the mebibyte note. Then, on
+# the release binary and each after the NVIDIA GPU has suspended itself: 3
+# starts with every Vulkan driver, 5 with the Intel driver alone, and one
+# start of each kind traced. The binaries are the ones `g8-check.sh` built;
+# every results file names the binary's digest.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
+intel=/usr/share/vulkan/icd.d/intel_icd.json
+
+for profile in debug release; do
+  binary=target/$profile/itala-gpui-spike
+  bash "$here/g8-run.sh" files "$binary" "g8-files-$profile"
+  bash "$here/g8-run.sh" start "$binary" 20 "g8-start-$profile-warm" ''
+  bash "$here/g8-run.sh" start "$binary" 20 "g8-start-$profile-evicted" "$here/g8-files-$profile-files.txt"
+  bash "$here/g8-run.sh" type "$binary" 5 "g8-type-$profile"
+  bash "$here/g8-run.sh" type-large "$binary" 5 "g8-type-large-$profile"
+done
+
+release=target/release/itala-gpui-spike
+bash "$here/g8-after-suspend.sh" "$release" g8-start-release-suspended 3
+bash "$here/g8-after-suspend.sh" "$release" g8-start-release-suspended-intel-only 5 "VK_DRIVER_FILES=$intel"
+bash "$here/g8-after-suspend.sh" "$release" g8-trace-release-suspended trace
+bash "$here/g8-after-suspend.sh" "$release" g8-trace-release-suspended-intel-only trace "VK_DRIVER_FILES=$intel"
+```
+
+`g8-after-suspend.sh`, a series that begins with the GPU suspended:
+
+```bash
+#!/usr/bin/env bash
+# Wait until the NVIDIA GPU of this host has suspended itself again, then run
+# one series of starts (`g8-run.sh start` or `g8-run.sh trace`) and keep what
+# the GPU's state was before and after it. The GPU is the one at 01:00.0, the
+# second display controller `lspci` lists; the kernel's power management
+# reports its state.
+#
+# Usage: g8-after-suspend.sh <binary> <name> <runs|trace> [<KEY=VALUE>...]
+#
+# `<runs>` is a number of starts, or the word `trace` for one start with every
+# syscall traced. What follows is added to the app's environment, as for
+# `g8-run.sh`. The GPU suspends itself some time after its last use; the wait
+# gives up after twenty minutes.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+device=/sys/bus/pci/devices/0000:01:00.0/power
+binary=$1
+name=$2
+runs=$3
+shift 3
+{
+  echo "date: $(date --iso-8601=seconds)"
+  echo "gpu state file: $device/runtime_status"
+  started=$SECONDS
+  while [[ $(cat "$device/runtime_status") != suspended && $((SECONDS - started)) -lt 1200 ]]; do
+    sleep 2
+  done
+  echo "waited $((SECONDS - started)) s for the GPU to suspend"
+  echo "gpu before the first start: $(cat "$device/runtime_status"); active time $(cat "$device/runtime_active_time") ms"
+  if [[ $runs == trace ]]; then
+    bash "$here/g8-run.sh" trace "$binary" "$name" "$@"
+  else
+    # No list of files to evict: the page cache stays as it is.
+    bash "$here/g8-run.sh" start "$binary" "$runs" "$name" '' "$@"
+  fi
+  echo "gpu after the last start: $(cat "$device/runtime_status"); active time $(cat "$device/runtime_active_time") ms"
+} 2>&1 | tee "$here/$name-state.txt"
+```
+
+`g8-summarize.py`, the reduction of a results file, and `g8-reduce.sh`,
+which runs it over every file:
+
+```python
+"""Summarise the results files g8-run.sh writes.
+
+Usage: g8-summarize.py <results.txt>...
+
+A start file gives one line per run. The summary takes, for each span, the
+minimum, the median and the maximum over the runs: once over every run, and
+once without the first of the series, which follows an idle gap.
+A typing file gives the percentiles of each run. The summary takes, for each
+span, the minimum, the median and the maximum of the runs' p50 and of the
+runs' p99; the percentiles are over the 200 characters of one run.
+Times in milliseconds: two decimals for a start, three for typing.
+"""
+import re
+import statistics
+import sys
+
+START = re.compile(
+    r"run=(\d+) exit=(\d+) stamp_s=([\d.]+) g8 start main_unix_ns=(\d+)"
+    r" app_built_ns=(\w+) run_entered_ns=(\w+) window_built_ns=(\w+)"
+    r" frame_began_ns=(\w+) first_frame_ns=(\w+) first_frame_unix_ns=(\d+) frame_gap_ns=(\d+)"
+)
+EVICT = re.compile(
+    r"run=(\d+) evict binary pages=(\d+) resident_before=(\d+) resident_after=(\d+)"
+    r" files_evicted=(\d+) files_unreadable=(\d+)"
+)
+TYPING = re.compile(
+    r"run=(\d+) exit=(\d+) wall_ms=(\d+)"
+)
+SPAN = re.compile(
+    r"g8 typing (\w+) n=(\d+) min_ns=(\d+) p50_ns=(\d+) p99_ns=(\d+) max_ns=(\d+) mean_ns=(\d+)"
+)
+
+
+def spread(values):
+    """The minimum, the median and the maximum, or nothing without values."""
+    if not values:
+        return None
+    return min(values), statistics.median(values), max(values)
+
+
+def show(name, values, digits):
+    if values is None:
+        return
+    low, middle, high = values
+    print(f"  {name:<40} {low:>11.{digits}f} {middle:>11.{digits}f} {high:>11.{digits}f}")
+
+
+def start(path):
+    runs = []
+    evictions = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            match = START.search(line)
+            if match:
+                runs.append(match)
+            match = EVICT.search(line)
+            if match:
+                evictions.append(match)
+    exits = sorted({run.group(2) for run in runs})
+    print(f"== {path}: {len(runs)} starts, exit codes {', '.join(exits)}")
+
+    columns = [
+        ("exec to main", lambda r: int(r.group(4)) / 1e6 - float(r.group(3)) * 1e3),
+        ("main to app built", lambda r: int(r.group(5)) / 1e6),
+        ("main to run entered", lambda r: int(r.group(6)) / 1e6),
+        ("main to window built", lambda r: int(r.group(7)) / 1e6),
+        ("main to frame began", lambda r: int(r.group(8)) / 1e6),
+        ("main to first frame handed over", lambda r: int(r.group(9)) / 1e6),
+        (
+            "exec to first frame handed over",
+            lambda r: int(r.group(9)) / 1e6 + int(r.group(4)) / 1e6 - float(r.group(3)) * 1e3,
+        ),
+        ("stamp late by less than (frame less began)", lambda r: (int(r.group(9)) - int(r.group(8))) / 1e6),
+        ("frame gap after the stamp", lambda r: int(r.group(11)) / 1e6),
+    ]
+    for title, subset in (("every run", runs), ("without the first run", runs[1:])):
+        print(f"start, {title} ({len(subset)} runs), ms:      min      median         max")
+        for name, value in columns:
+            show(name, spread([value(run) for run in subset]), 2)
+    if evictions:
+        for name, column in (
+            ("binary pages", 2),
+            ("resident before eviction, pages", 3),
+            ("resident after eviction, pages", 4),
+            ("files evicted", 5),
+            ("files unreadable", 6),
+        ):
+            show(name, spread([int(run.group(column)) for run in evictions]), 0)
+
+
+def typing(path):
+    runs = {}
+    current = None
+    seen = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            match = TYPING.match(line)
+            if match:
+                current = int(match.group(1))
+                runs[current] = {"exit": match.group(2), "wall_ms": int(match.group(3)), "spans": {}}
+                continue
+            match = SPAN.search(line)
+            if match and current is not None:
+                runs[current]["spans"][match.group(1)] = tuple(int(match.group(i)) for i in range(2, 8))
+            if "frames seen=" in line or "g8 typing run " in line:
+                seen.append(line.strip())
+    exits = sorted({run["exit"] for run in runs.values()})
+    print(f"== {path}: {len(runs)} runs, exit codes {', '.join(exits)}")
+    print(f"  wall time of a run, ms:            {spread([run['wall_ms'] for run in runs.values()])[0]}"
+          f" to {spread([run['wall_ms'] for run in runs.values()])[2]}")
+    print("typing, over the runs, ms:        p50 min   p50 median      p50 max   p99 min   p99 median      p99 max")
+    names = list(next(iter(runs.values()))["spans"])
+    for name in names:
+        columns = []
+        for index in (2, 3):
+            low, middle, high = spread([run["spans"][name][index] / 1e6 for run in runs.values()])
+            columns.extend((low, middle, high))
+        print(f"  {name:<32}" + "".join(f" {value:>11.3f}" for value in columns))
+    for name in names:
+        for index, label in ((1, "min"), (4, "max"), (5, "mean")):
+            low, _, high = spread([run["spans"][name][index] / 1e6 for run in runs.values()])
+            print(f"  {name} {label}, over the runs: {low:.3f} to {high:.3f}")
+    for line in sorted(set(seen)):
+        print(f"  {line}")
+
+
+for argument in sys.argv[1:]:
+    with open(argument, encoding="utf-8") as f:
+        content = f.read()
+    if " g8 start " in content:
+        start(argument)
+    elif "g8 typing " in content:
+        typing(argument)
+    else:
+        print(f"== {argument}: neither a start file nor a typing file")
+```
+
+```bash
+#!/usr/bin/env bash
+# Reduce the results files of g8-series.sh to the summaries the note quotes:
+# one per profile, one for the starts with the GPU suspended, and the
+# longest syscalls of the two traced starts.
+#
+# Usage: g8-reduce.sh
+set -u
+cd "$(dirname "$0")"
+python3 -I g8-summarize.py g8-start-debug-warm.txt g8-start-debug-evicted.txt g8-type-debug.txt g8-type-large-debug.txt > g8-summary-debug.txt
+python3 -I g8-summarize.py g8-start-release-warm.txt g8-start-release-evicted.txt g8-type-release.txt g8-type-large-release.txt > g8-summary-release.txt
+python3 -I g8-summarize.py g8-start-release-suspended.txt g8-start-release-suspended-intel-only.txt > g8-summary-gpu.txt
+python3 -I g8-strace-top.py g8-trace-release-suspended-strace.log g8-trace-release-suspended-stdout.log 8 > g8-strace-top-suspended.txt
+python3 -I g8-strace-top.py g8-trace-release-suspended-intel-only-strace.log g8-trace-release-suspended-intel-only-stdout.log 8 > g8-strace-top-suspended-intel-only.txt
+wc -l g8-summary-debug.txt g8-summary-release.txt g8-summary-gpu.txt g8-strace-top-suspended.txt g8-strace-top-suspended-intel-only.txt
+```
+
+`g8-strace-top.py`, the longest system calls of a trace:
+
+```python
+#!/usr/bin/env python3
+"""List what a start under strace waited on.
+
+Usage: g8-strace-top.py <strace log> <stdout log> [count]
+
+From the log strace wrote for one start (`g8-run.sh trace`), the `count`
+syscalls that took longest, each with the moment it ended and the time from
+the app's own first stamp (`main_unix_ns`, in the stdout log) to that moment;
+then the time spent in each kind of syscall, most first. A line of strace ends
+with the seconds the syscall took; the moment printed is when strace wrote the
+line, which is when the syscall returned.
+"""
+
+import collections
+import re
+import sys
+import time
+
+LINE = re.compile(r"^(\d+) (\d\d:\d\d:\d\d\.\d+) (.*)<(\d+\.\d+)>$")
+NAME = re.compile(r"^(?:<\.\.\. (\S+) resumed>|\[?\w+|([a-z_0-9]+)\()")
+START = re.compile(r"g8 start main_unix_ns=(\d+)")
+
+
+def main() -> None:
+    trace, stdout = sys.argv[1], sys.argv[2]
+    count = int(sys.argv[3]) if len(sys.argv) > 3 else 25
+    with open(stdout, encoding="utf-8", errors="replace") as stream:
+        found = START.search(stream.read())
+    if not found:
+        sys.exit("no g8 start line in " + stdout)
+    # strace prints the local time of day; the app's first stamp is taken as
+    # the same kind of time in nanoseconds since the epoch.
+    main_ns = int(found.group(1))
+    local = time.localtime(main_ns // 1_000_000_000)
+    main_of_day_ns = (
+        ((local.tm_hour * 60 + local.tm_min) * 60 + local.tm_sec) * 1_000_000_000
+        + main_ns % 1_000_000_000
+    )
+
+    def since_main(stamp: str) -> int:
+        of_day_ns = (
+            (int(stamp[0:2]) * 3600 + int(stamp[3:5]) * 60 + int(stamp[6:8]))
+            * 1_000_000_000
+            + int(stamp[9:]) * 1_000
+        )
+        return round((of_day_ns - main_of_day_ns) / 1_000_000)
+
+    calls = []
+    with open(trace, encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            match = LINE.match(line.rstrip("\n"))
+            if match:
+                calls.append(match.groups())
+
+    print(f"syscalls with a duration in the log: {len(calls)}")
+    print(f"time from the app's first stamp to the end of each of the {count} longest:")
+    for pid, moment, text, duration in sorted(calls, key=lambda call: -float(call[3]))[:count]:
+        name = NAME.match(text)
+        name = (name.group(1) or name.group(2)) if name and (name.group(1) or name.group(2)) else "?"
+        print(
+            f"  {float(duration) * 1000:9.1f} ms  {moment}  {since_main(moment):6d} ms after"
+            f" main  pid {pid}  {name:20s} {text[:110]}"
+        )
+
+    spent = collections.defaultdict(float)
+    for _, _, text, duration in calls:
+        name = NAME.match(text)
+        name = (name.group(1) or name.group(2)) if name and (name.group(1) or name.group(2)) else "?"
+        spent[name] += float(duration)
+    print("time in syscalls, by kind, most first (the rest of the start is the app's own code):")
+    for name, total in sorted(spent.items(), key=lambda item: -item[1])[:15]:
+        print(f"  {total * 1000:9.1f} ms  {name}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`g8-frame-probe.py`, the reduction of the probe's prints:
+
+```python
+"""Reduce the prints of the frame probe to percentiles.
+
+Usage: g8-frame-probe.py <stderr.log>...
+
+The probe is a temporary change to `src/latency.rs` (`g8-frame-probe.diff`),
+built once per profile and then reverted. For every character it prints
+when the platform's first frame request after the key ran its callback and
+when the request after that ran the stamp. Times in milliseconds from the
+key event received, by nearest rank as the run's own percentiles.
+"""
+import re
+import statistics
+import sys
+
+PROBE = re.compile(r"g8probe index=(\d+) outer_us=(\d+) inner_us=(\d+)")
+
+
+def nearest_rank(values, percent):
+    ordered = sorted(values)
+    return ordered[max(0, -(-percent * len(ordered) // 100) - 1)]
+
+
+for path in sys.argv[1:]:
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            match = PROBE.search(line)
+            if match:
+                rows.append(tuple(int(match.group(i)) / 1e3 for i in (2, 3)))
+    print(f"== {path}: {len(rows)} characters")
+    print("ms over the characters:                 min       p50       p99       max      mean")
+    columns = (
+        ("received to the first request", lambda r: r[0]),
+        ("first request to the stamp", lambda r: r[1] - r[0]),
+        ("received to the stamp", lambda r: r[1]),
+    )
+    for name, value in columns:
+        values = [value(row) for row in rows]
+        print(
+            f"  {name:<34}"
+            + "".join(
+                f" {number:>9.3f}"
+                for number in (
+                    min(values),
+                    nearest_rank(values, 50),
+                    nearest_rank(values, 99),
+                    max(values),
+                    statistics.mean(values),
+                )
+            )
+        )
+```
+
 ## G10 Accessibility tree
 
 **Question:** what do the kit `Editor`, the kit `Tree` and a status bar
@@ -11298,7 +14996,8 @@ This is evidence for the owner's decision, not a recommendation.
    bind it. Decide how the tree is reached by keyboard.
 4. The editor's value is its whole text. On a real platform the kit writes
    it only while accessibility is active, and what that costs on a large
-   note is not measured (G8).
+   note is not measured: G8's runs had accessibility off
+   ([G8.10](#g810-against-the-design-targets)).
 5. Candidates to raise with the kit's maintainers, not asked: a builder
    for the `Tree`'s accessible name; names for the dock tab bar's menu
    buttons; a key that leaves the editor; a `StatusBar` with a role and a
@@ -12253,14 +15952,20 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   measured.
 - **Interaction, scale, monitors, the discrete GPU.** G3 opened the window
   and captured it. Nothing was typed, dragged, resized or toggled; the
-  window ran at scale 1 on one monitor, on the Intel adapter only.
+  window ran at scale 1 on one monitor, on the Intel adapter only. G8
+  typed into a window, by keys dispatched inside the app, and found that
+  every start still opens the discrete GPU's device
+  ([G8.8](#g88-the-slow-first-start-after-an-idle-gap)).
 - **G4 in a real window.** Every G4 test ran on the kit's test platform,
   where every drawn frame renders every view. Whether a programmatic delta
   reaches the kit in a real window unless the host marks the surface
   changed was not tested. Nothing in G4 went through a real window.
 - **Large documents in G4.** Every text in the G4 tests is under 10
-  characters. That each kit event costs time in proportion to the size of
-  the document is read from the code; G8 measures it.
+  characters. That each kit event costs time in proportion to the size
+  of the document was read from the code and is measured since
+  ([G8.9](#g89-keystrokes-in-a-real-window)): the bridge's part grows
+  with the note and the engine's does not. G4's own tests still type
+  into tiny texts.
 - **Decorations across an edit.** The bridge keeps an empty decoration set
   and does not rebase it. That overlays survive an edit, as the surface
   trait asks, is not proven.
@@ -12302,8 +16007,9 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   and Escape was tried in the editor.
 - **The Editor's value on a real platform.** On the test platform the
   value is always written. On a real platform the kit writes it only
-  while accessibility is active, and what it costs on a large note is
-  G8's.
+  while accessibility is active. G8's runs had it off, so the value was
+  never written in them and its cost on a large note is still not
+  measured ([G8.10](#g810-against-the-design-targets)).
 - **The Tree by keyboard.** The tree was reached by a click only. Its
   own keyboard navigation was not tried, and no binding that focuses
   it was built.
@@ -12316,10 +16022,11 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
 - **Lints that need more code than the sample has.** No function of
   the sample is over 39 lines, so `too_many_lines` did not fire,
   and nothing was tried that would make it.
-- **Kit code outside the sample.** G6 lists what 2042 lines drew and G7
-  what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)). G8 and
-  G9 add code and are linted at their gates; a real shell uses more of
-  the kit than the spike does.
+- **Kit code outside the sample.** G6 lists what 2042 lines drew, G7
+  what 2781 do ([G7.8](#g78-the-async-test-form-and-one-lint)) and G8
+  what 4196 do ([G8.1](#g81-what-the-scratch-crate-gained)). G9 adds
+  code and is linted at its gate; a real shell uses more of the kit
+  than the spike does.
 - **Another clippy.** Only clippy 0.1.100 judged the scratch crate.
   The workspace's pin, 1.93.0, cannot compile the kit.
 - **A click in the G7 window.** A command-line argument stood in for
@@ -12333,6 +16040,40 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   the time a call takes were not measured.
 - **G7 on macOS and Windows.** The three runs were on the Wayland
   session of this host.
+- **Keys from a keyboard.** G8 dispatched its characters inside the app
+  ([G8.3](#g83-how-a-keystroke-is-timed)); the compositor's part of a
+  key, and of the frame that answers it, is outside the numbers.
+- **The hand-over of a frame.** The first-frame stamp is late by less
+  than one frame request ([G8.2](#g82-how-a-start-is-timed)); the
+  frame of a character was bounded between two requests and never
+  timed on its own ([G8.9](#g89-keystrokes-in-a-real-window)); and
+  nothing saw the compositor put a frame on the display.
+- **One host, one session.** Every number is from the Wayland session
+  of one laptop with two graphics adapters, at a load average near
+  2. A machine with one adapter, macOS and Windows are not measured.
+- **Why the driver's call takes 1.8 s.** The call that waits for the
+  suspended GPU was found and timed, not explained, and its name is
+  not decoded on this host
+  ([G8.8](#g88-the-slow-first-start-after-an-idle-gap)).
+- **The time inside the kit's dispatch.** Whether the draw before
+  the dispatch or the dispatch itself carries its 4.4 ms on the
+  debug build was not separated
+  ([G8.4](#g84-what-the-real-window-taught-the-run)).
+- **The Editor's value with accessibility on.** G8's runs had it
+  off, so the cost of the value on a large note is still not
+  measured ([G8.10](#g810-against-the-design-targets)).
+- **Between the two notes.** 10 KB and a mebibyte were typed into;
+  nothing between them or beyond, nothing but single ASCII
+  characters, and nothing anywhere but at the end of the note.
+- **Memory, and opening a note.** Two design targets of
+  `ARCHITECTURE.md` were not measured at all
+  ([G8.10](#g810-against-the-design-targets)).
+- **Not on record.** The stderr of the first typing run's panic was
+  overwritten ([G8.4](#g84-what-the-real-window-taught-the-run)), and
+  the clippy log of one batch of four findings was lost
+  ([G8.1](#g81-what-the-scratch-crate-gained)).
+- **The machine's pace.** The governor was `powersave`, nothing was
+  pinned to a core, and no profiler was installed.
 
 ## Sources
 
@@ -12423,3 +16164,22 @@ fn the_editor_takes_tab_shift_tab_and_escape_as_editing_keys_and_keeps_the_focus
   the workspace.
 - The scratch crate's logs for G7, and the outputs of the scripts
   under `$SPIKE/evidence/` that G7 names; `tools/make-vault`.
+- gpui 0.3.0 from the cargo registry, for G8: `src/window.rs`
+  (`dispatch_keystroke`, `dispatch_key_event`, `draw`,
+  `on_next_frame` and the platform's frame request) and
+  `src/app/entity_map.rs`.
+- gpui_renderer_wgpu 0.3.0 from the cargo registry, for G8:
+  `src/wgpu_context.rs` (the instance, `GPUI_DEVICE_ID`, and the
+  order of the adapters).
+- gpui-kit 1.0.0 from the cargo registry, for G8: `src/lib.rs`
+  (`open_window`).
+- The NVIDIA driver's header on this host,
+  `/usr/src/nvidia-595.104.02/common/inc/nv-ioctl-numbers.h`; the
+  power-state files of the device under
+  `/sys/bus/pci/devices/0000:01:00.0/power/`; the ICD manifests under
+  `/usr/share/vulkan/icd.d/`; and the strings of
+  `/usr/lib/x86_64-linux-gnu/libvulkan.so.1.3.280`.
+- `ARCHITECTURE.md` of the workspace, section 8, for its design
+  targets.
+- The scratch crate's logs for G8, and the outputs of the scripts
+  under `$SPIKE/evidence/` that G8 names.
