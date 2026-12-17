@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "plugins/*"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.93.0"
+rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]

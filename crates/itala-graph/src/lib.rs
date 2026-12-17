@@ -740,10 +740,7 @@ fn backlinks_of(
     edges: &edges::EdgeMap,
     id: NoteId,
 ) -> Vec<Backlink> {
-    paths
-        .get(&id)
-        .map(|path| edges.backlinks(path))
-        .unwrap_or_default()
+    paths.get(&id).map_or_default(|path| edges.backlinks(path))
 }
 
 /// What one reconciliation pass did — feeds `graph stats` output.

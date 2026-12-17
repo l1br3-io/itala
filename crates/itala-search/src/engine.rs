@@ -98,16 +98,12 @@ pub(crate) struct DocEntry {
 
 impl DocEntry {
     fn new(doc: SearchDoc) -> Self {
-        let title_tokens = doc
-            .title
-            .as_deref()
-            .map(|t| {
-                tokenize(t)
-                    .into_iter()
-                    .map(|token| token.text)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let title_tokens = doc.title.as_deref().map_or_default(|t| {
+            tokenize(t)
+                .into_iter()
+                .map(|token| token.text)
+                .collect::<Vec<_>>()
+        });
         let tags_tokens = doc
             .tags
             .iter()

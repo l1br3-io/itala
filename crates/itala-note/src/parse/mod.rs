@@ -531,8 +531,7 @@ fn setext_level(node: Node<'_>) -> Option<u8> {
 fn info_string(node: Node<'_>, body: &str) -> SmolStr {
     named_children(node)
         .find(|c| c.kind() == "info_string")
-        .map(|c| SmolStr::from(&body[c.start_byte()..c.end_byte()]))
-        .unwrap_or_default()
+        .map_or_default(|c| SmolStr::from(&body[c.start_byte()..c.end_byte()]))
 }
 
 /// Whether a list item uses an ordered marker (`.` or `)` after digits).
