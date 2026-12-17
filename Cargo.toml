@@ -49,9 +49,10 @@ semver        = { version = "1", features = ["serde"] }
 wit-bindgen   = "0.57.1"
 # Host-side engine adapter only (crates/itala-wasmtime): the component
 # runtime for itala:plugin guests. Never a kernel dependency (ADR-0008).
-# Branch 36: the maintained line whose MSRV (1.86) fits the workspace
-# toolchain (1.93) — 48+ need rustc ≥1.95 and a toolchain bump is
-# ask-first. Feature set is deliberately minimal: components + cranelift +
+# Branch 36: kept as it was when the workspace moved to Rust 1.100.0
+# (ADR-0010); 48+ need rustc ≥1.95, which the toolchain now satisfies,
+# so the MSRV no longer rules them out, and a move is a decision of its
+# own. Feature set is deliberately minimal: components + cranelift +
 # async; no cache, no pooling allocator, no profiling machinery.
 wasmtime      = { version = "36", default-features = false, features = ["component-model", "cranelift", "runtime", "async", "std", "demangle"] }
 # Local package trust (ext-pkg, plugin-host): ed25519 identity+integrity

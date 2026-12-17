@@ -588,6 +588,16 @@ Before the closing, `cargo deny check` on the workspace lock ended in
 18 errors (`deny-before.log`, advisory database as fetched on
 2026-12-17): the 17 advisories and the yanked crate of G1.4.
 
+**Addendum, `ui-found` FD-1 (2026-12-17).** Declaring `rust-version =
+"1.100.0"`, which the pin does, let three more findings fire, all
+`map_unwrap_or` on `.map(..).unwrap_or_default()`, in `itala-graph`,
+`itala-note` and `itala-search`. clippy reads the declared version as
+its MSRV and holds that lint back below 1.98.0, where
+`Option::map_or_default` became stable (measured in a probe crate: a
+compile error on 1.93.0 and 1.95, accepted on 1.98.1 and 1.100.0). So
+the bump costs 69 findings in all, not 66. They are closed in code, in
+the same commit as the pin, `221e9e5`.
+
 ## G2 Dependency policy
 
 **Question:** does the kit's whole dependency tree pass the workspace's
@@ -21299,7 +21309,12 @@ commits on `feature/ui-spike`:
 | `734c147` | `deny.toml`: the seven entries of G2.5 | G2 |
 
 The pin of D-1 is not among them. It is FD-1, the first task of
-`ui-found`, which commits the two manifests alone.
+`ui-found`, committed as `221e9e5` on `feature/ui-found`. The chunk
+asked for the two manifests alone; the commit carries the two manifests
+and three source files, because the declared `rust-version` let three
+clippy findings fire, which are closed in code
+([G1.7](#g17-closing-g1-on-2026-12-17), the addendum). `Cargo.lock` did
+not move.
 
 ### How the record stands against the rule for GO
 

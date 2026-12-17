@@ -30,8 +30,9 @@
 //! The epoch ticker is a dedicated OS thread per runtime incrementing the
 //! engine epoch every 50 ms — it must fire even if the async runtime is
 //! starved, and one sleeping thread is cheaper than the failure mode it
-//! prevents. wasmtime branch 36 is pinned by the workspace MSRV (see the
-//! workspace `Cargo.toml`).
+//! prevents. wasmtime branch 36 is kept as it was when the workspace moved
+//! to Rust 1.100.0; the MSRV no longer rules out 48+ (see the workspace
+//! `Cargo.toml`).
 
 #![warn(missing_docs)]
 // `unsafe_code` is allowed at the crate level via `[lints]` in Cargo.toml
