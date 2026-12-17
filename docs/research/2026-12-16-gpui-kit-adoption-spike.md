@@ -8,9 +8,10 @@
   that cannot be exercised on this machine is listed under
   [Not verified here](#not-verified-here) and is never marked green.
 - **Handover:** [What the spike hands over](#what-the-spike-hands-over)
-  says what is proposed, how the record stands against the rule for GO,
-  and what is open. The decision is
-  [ADR-0010](../adrs/0010-desktop-renderer-gpui-kit.md), Proposed.
+  says what was proposed and how the record stood at the end of the run.
+  [Closing the record](#closing-the-record) holds the owner's decisions
+  of 2026-12-17 and what followed them. The decision is
+  [ADR-0010](../adrs/0010-desktop-renderer-gpui-kit.md), Accepted.
 - **Kit:** `gpui-kit = "=1.0.0"` with default features (`gpui-pre`,
   `component`, `assets`, `x11`, `web-threads`), which select the official
   `gpui = "=0.3.0"` backend.
@@ -27,8 +28,8 @@
 
 | Gate | Question | Status | Evidence |
 |---|---|---|---|
-| G1 | Toolchain | Red as specified. Kit minimum measured: 1.100.0 | [G1](#g1-toolchain) |
-| G2 | Dependency policy | Red on a short list: 2 license ids and 5 unmaintained advisories; `bans` and `sources` pass. Exceptions proposed for D-8, none applied | [G2](#g2-dependency-policy) |
+| G1 | Toolchain | Green since 2026-12-17, after the 66 clippy findings were closed in code and the lock updated in range: `just ci` exits 0 on 1.100.0 with no file changed. Red as specified when measured; kit minimum measured: 1.100.0 | [G1](#g1-toolchain), [G1.7](#g17-closing-g1-on-2026-12-17) |
+| G2 | Dependency policy | Green since 2026-12-17, with the seven `deny.toml` entries the owner approved (D-8) applied: all four checks pass on the kit-only tree and on the union. Red on a short list when measured: 2 license ids and 5 unmaintained advisories | [G2](#g2-dependency-policy), [G2.6](#g26-closing-g2-on-2026-12-17) |
 | G3 | Linux run | Green on this machine's Wayland session: window captured through the compositor, rendered with Mesa's Intel Vulkan driver over `i915`. The kit's dock example differs from the published crate in three places | [G3](#g3-linux-run) |
 | G4 | Editor contract | Green on the kit's test platform: 18 window tests and 6 unit tests keep engine and kit text equal through typing, programmatic deltas, undo and redo. The kit's own history is the undo stack: private to the kit, on whenever the user can type. The bridge carries costs | [G4](#g4-editor-contract) |
 | G5 | Headless tests | Green: all 39 tests of the scratch crate pass on 1.100.0 in the desktop session's environment, in the harness shell, with `DISPLAY` and `WAYLAND_DISPLAY` unset, and with only `HOME`, `PATH` and `LANG` set. The suite also builds from an empty target directory in that bare environment, offline, and no test executable calls `connect` | [G5](#g5-headless-tests) |
@@ -38,7 +39,7 @@
 | G9 | IME | Green on the kit's test platform: three preedit steps emit no delta and the commit is one event with one edit, held by seven tests that fail when the bridge drops the kit's events. The kit reports the commit as one edit over the whole note, as it does the first character after a cancelled composition and an unmark that keeps the preedit; on a note of a mebibyte the engine takes about 5 ms to apply it, in a debug build. No real IME was driven | [G9](#g9-ime) |
 | G10 | Accessibility tree | Observed from a headless query: the Editor is a multiline text input whose value is its whole text and whose name the application must give it; Tree rows carry name, selected and expanded; the kit `StatusBar` is layout with no role, and a string in it is not in the tree; once focused, the Editor keeps focus against Tab, Shift-Tab and Escape. Seven gaps listed | [G10](#g10-accessibility-tree) |
 | G11 | Native dialogs | On the desktop's own session the call reached the portal and its COSMIC backend, and no answer came in two runs of 20 s, so a path from the desktop's own dialog is not verified. Against a stand-in portal on a private bus the same call returned a folder, `Ok(Some(["/tmp/g11-folder-T4gVB7"]))`, and returned `Ok(None)` for a dismissal and for a failure alike; with no portal on the bus it failed in 3 ms with a zbus error inside "Portal request failed", not with the kit's message for a missing portal | [G11](#g11-native-dialogs) |
-| G12 | Note round-trip | Measured over the engine's fixtures and 70 probes; the owner's vault not censused when the record was made. A save that edits nothing keeps every value the engine read and every body, and from the second save on the bytes; of 14 fixtures 12 stay and 2 change, both a `tags` sequence in flow style, and of the probes 18 stay, 43 change (form, comments, delimiters) and 9 are refused. One loss is at the read: a block scalar that keeps its empty lines loses its last one when it ends the frontmatter | [G12](#g12-note-round-trip) |
+| G12 | Note round-trip | Measured over the engine's fixtures and 70 probes; the owner's vault not censused when the record was made, and the census skipped by the owner's decision on 2026-12-17. A save that edits nothing keeps every value the engine read and every body, and from the second save on the bytes; of 14 fixtures 12 stay and 2 change, both a `tags` sequence in flow style, and of the probes 18 stay, 43 change (form, comments, delimiters) and 9 are refused. One loss is at the read: a block scalar that keeps its empty lines loses its last one when it ends the frontmatter | [G12](#g12-note-round-trip) |
 
 ## Environment
 
@@ -84,6 +85,13 @@ After every command in G1 to G4, and at the end of G5 to G12,
 `git status --short` was diffed against this snapshot and the diff was
 empty.
 
+That is the run. The closing that followed the owner's decisions on
+2026-12-17 is outside it and says so
+([Closing the record](#closing-the-record)): it changed `Cargo.lock` and
+`deny.toml` on purpose, in `c380e19` and `734c147`. The
+`rust-toolchain.toml` line was still a local edit at those commits; the
+channel pin is the first task of `ui-found`.
+
 ## G1 Toolchain
 
 **Question:** does the existing workspace stay green on Rust 1.100.x, and
@@ -101,6 +109,11 @@ is not caused by the toolchain. `just test` and `just doc` pass on 1.100.0.
 No file changed.
 **The kit's minimum is 1.100.0 exactly:** the scratch app builds on 1.100.0
 and fails on 1.99.1, 1.98.1, 1.95 and 1.93.0.
+
+**Closed on 2026-12-17** ([G1.7](#g17-closing-g1-on-2026-12-17)): the 66
+findings are closed in code with no allowance, the lock is updated in
+range, and `just ci` exits 0 on 1.100.0 with no file changed. G1.1 to G1.6
+are the record as it stood when measured.
 
 ### G1.1 The workspace gate on 1.100.0
 
@@ -446,6 +459,135 @@ This is input for the owner's decision D-1, not a recommendation to bump.
 4. The scratch dependency graph has 804 packages, resolved by cargo 1.100.0
    into a lock file of format version 4.
 
+### G1.7 Closing G1 on 2026-12-17
+
+The owner gave the go/no-go on 2026-12-17: GO, on the condition that
+G1 and G2 are green
+([Closing the record](#closing-the-record)). This section closes the two
+counts of the Result: the 66 clippy findings in code, with no allowance,
+and the lock by one in-range update. The workspace manifest did not
+change, and `wasmtime` stays on branch 36.
+
+**The 66 findings, by lint.** The count is clippy's JSON of the run
+before any fix (`$SPIKE/evidence/close-g1/workspace/clippy-1.100.0-before.json`),
+one row per site after the same site reported for a crate's lib and
+lib-test targets is counted once.
+
+| Lint | Sites | Where | Closed by |
+|---|---|---|---|
+| `assert_is_empty` | 34 | 18 files, each site in a test or in a `#[cfg(test)]` module | `assert_eq!(x, [])`, and `assert_ne!` at the three negated sites; the element type named, as `[] as [T; 0]`, where inference left it open |
+| `unused_async_trait_impl` | 18 | `crates/itala-kernel/src/test_support/`, the four in-memory ports | a plain `fn` that returns a finished future |
+| `unnecessary_sort_by` | 6 | 5 in the kernel's test support, 1 in `itala-store-files` | `sort_by_key` |
+| `used_underscore_items` | 4 | the kernel's four port modules, in their tests | the underscore dropped from the item, the `let _ =` kept |
+| `suboptimal_flops` | 1 | `itala-search`, `SearchEngine::score` | the product named; the arithmetic as it was |
+| `useless_format` | 1 | `itala-vault`, a test | the literal |
+| `manual_assert_eq` | 1 | `itala-search`, a test | `assert_eq!` |
+| `missing_const_for_fn` | 1 | `itala-vault`, a test | `const fn` |
+
+Two sites are outside a test module and the test support: the sort in
+`itala-store-files` and the product in `itala-search`. They are commit
+`04aa88b`, checked alone in a worktree on 1.93.0, where fmt, clippy and
+`just test` exit 0 (726 tests and 36 doctests;
+`$SPIKE/evidence/close-g1/workspace/commit-a-isolated-nextest.log`). The
+other 64 are commit `196da1d`, in 30 files. No `#[allow]`, `#[expect]` or
+`cfg_attr` was added anywhere. After both commits clippy 1.100.0 and
+clippy 1.93.0 report 0 findings on the workspace
+(`clippy-1.100.0-after.full`, `clippy-1.93.0-after.full`).
+
+Two of the fixes deserve the reason.
+
+- `suboptimal_flops` wanted `a.mul_add(b, c)` for
+  `rank::weight(field) * rank::bm25(score) + scores[slot]`. `mul_add`
+  rounds once and the separate product and sum round twice, so the two
+  can differ in the last bit; the fix keeps the arithmetic as the tests
+  know it. The speed is not on that side either: in a two-function crate built in
+  release on 1.100.0 (`$SPIKE/evidence/close-g1/workspace/fma-check.rs`),
+  `a.mul_add(b, c)` is a jump to libm's `fma` and `a * b + c` is `mulsd`
+  then `addsd`. The fix names the product,
+  `let weighted = rank::weight(field) * rank::bm25(score); scores[slot] += weighted;`,
+  the arithmetic is what it was, and a comment at the site says why.
+- The four in-memory ports of the kernel's test support carried
+  `#[async_trait]` on traits whose methods are already native `async fn`,
+  which clippy 1.100.0 flags as unused. The macros are gone and the
+  methods are plain `fn`s that return `impl Future<Output = …>` from
+  `std::future::ready`. One behavior changes with it, and a `// GOTCHA`
+  comment at each impl block says so: the work now runs when the method
+  is called, not when the future is first polled. The `Dyn*` shadows keep
+  `#[async_trait]`, which they need to be object-safe.
+
+**The lock.** One `cargo update` with no argument, run on 1.93.0, moved 36
+packages ("Locking 36 packages to latest Rust 1.93.0 compatible
+versions"; `$SPIKE/evidence/close-g1/workspace/update.log`), and cargo
+1.100.0 writes the same bytes for it ("to highest Rust 1.93.0 compatible
+versions"; `update-1.100.0.log`). No package entered or left, and no
+manifest changed. The five crates that carried the 18 errors:
+
+| Crate | Was | Now | What it carried |
+|---|---|---|---|
+| `wasmtime` | 36.0.20 | 36.0.24 | RUSTSEC-2026-0566, -0569, -0571, -0633, -0634, -0637, -0638, -0639, -0640, -0642, -0646, -0648 |
+| `serde_json` | 1.0.150 | 1.0.157 | RUSTSEC-2026-0649, -0650, -0659 |
+| `url` | 2.5.8 | 2.5.9 | RUSTSEC-2026-0592 |
+| `curve25519-dalek` | 5.0.0 | 5.1.0 | RUSTSEC-2026-0620 |
+| `pin-project-lite` | 0.2.17 | 0.2.19 | yanked |
+
+With them 31 more move: 17 companions of `wasmtime` from 36.0.20 to
+36.0.24, 13 `cranelift` crates from 0.123.20 to 0.123.24, and
+`form_urlencoded` from 1.2.2 to 1.2.3. `serde_json 1.0.157` adds an edge
+to `foldhash 0.2.0`, which was already in the lock. The commit is
+`c380e19`.
+
+One move in it is not a version. Four crates whose own versions did not
+change (`errno 0.3.14`, `rustix 1.1.4`, `tempfile 3.27.0`,
+`winapi-util 0.1.11`) moved their Windows-only `windows-sys` edge from
+0.61.2 to 0.52.0. Each declares a range that admits both (`>=0.52,
+<0.62` for the first three, `>=0.48.0, <=0.61.*` for `winapi-util`), and
+both versions stay in the lock, so every requirement is still met. Why
+the resolver now prefers the lower one was not traced. The lines are
+attributed by `$SPIKE/evidence/close-g1/workspace/scripts/lock_edges.py`.
+No build on Windows was run.
+
+**The gate.** `$SPIKE/evidence/close-g1.sh` runs the four recipes of
+`just ci` one at a time and then `just ci` itself, on 1.100.0 and on
+1.93.0, and compares the digests of the four build files and the text of
+`git status --short` before and after. At `734c147`:
+
+```text
+$ $SPIKE/evidence/close-g1.sh
+just lint 1.100.0 exit=0 wall=0s log-lines=6
+just test 1.100.0 exit=0 wall=10s log-lines=6
+just deny 1.100.0 exit=0 wall=2s log-lines=6
+just doc 1.100.0 exit=0 wall=2s log-lines=6
+just ci 1.100.0 exit=0 wall=12s log-lines=6
+just lint 1.93.0 exit=0 wall=1s log-lines=6
+just test 1.93.0 exit=0 wall=13s log-lines=6
+just deny 1.93.0 exit=0 wall=1s log-lines=6
+just doc 1.93.0 exit=0 wall=2s log-lines=6
+just ci 1.93.0 exit=0 wall=15s log-lines=6
+build files, HEAD and git status: unchanged by the runs
+44d391f419373619bd278cbb46c02a738b3caddc9458493f8511e20378a94958  Cargo.toml
+983f83bc10cbf6889dc1d9d52efd2c09ef26f5f7c6883d72f6b02e2cad198675  Cargo.lock
+7f83073481dc0e80492dd8ef51c8798459e85fab8406e8b5b5b0ccea1f333f5d  deny.toml
+4383a65db99e1f692405f55563b1894ac07852e46b068fecf7c6e8611d244932  rust-toolchain.toml
+...
+ M rust-toolchain.toml
+...
+```
+
+Each log holds six lines, the command, the three tool versions and the
+start and end: `just` printed nothing, its `quietly` wrapper being silent
+on success. The `just ci` log on 1.100.0 names `rustc 1.100.0
+(0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)` and
+`just 1.42.4`. The same commands unwrapped, on both toolchains
+(`$SPIKE/evidence/close-g1/workspace/`): clippy with `-D warnings` exits
+0, `cargo deny check` ends in "advisories ok, bans ok, licenses ok,
+sources ok", `cargo nextest run --workspace --no-tests=pass` runs 726
+tests, 726 passed and 1 skipped, and `cargo test --doc --workspace`
+passes 36.
+
+Before the closing, `cargo deny check` on the workspace lock ended in
+18 errors (`deny-before.log`, advisory database as fetched on
+2026-12-17): the 17 advisories and the yanked crate of G1.4.
+
 ## G2 Dependency policy
 
 **Question:** does the kit's whole dependency tree pass the workspace's
@@ -464,6 +606,12 @@ with them leaves the kit-only tree green
 ([G2.5](#g25-proposed-dispositions-for-d-8)). None is applied. Joined with
 our crates, the tree adds the 5 errors of the workspace lock that G1.4
 records.
+
+**Closed on 2026-12-17** ([G2.6](#g26-closing-g2-on-2026-12-17)): the
+owner approved all seven entries (D-8), they are applied in the workspace
+`deny.toml`, and the kit-only tree and the union pass all four checks.
+G2.1 to G2.5 are the record as it stood when measured, with the proposals
+as they were put.
 
 ### G2.1 Method
 
@@ -832,6 +980,65 @@ advisories FAILED, bans ok, licenses ok, sources ok
 With the copy, the kit-only tree passes all four checks, and the union
 keeps exactly the 5 errors of the workspace lock. The duplicate warnings
 stay at 43 and 57.
+
+### G2.6 Closing G2 on 2026-12-17
+
+The owner approved all seven entries of G2.5 (D-8), each with its reason
+and each to be looked at again at every kit upgrade. They are in the
+workspace `deny.toml` since `734c147`: `"0BSD"` and `"BSL-1.0"` in
+`[licenses] allow`, and the five ids in `[advisories] ignore`. Parsed and
+compared, `licenses.allow` and `advisories.ignore` equal those of
+`$SPIKE/evidence/g2-whatif-deny.toml`; `bans`, `sources` and every other
+key are as they were, and the comments differ and name ADR-0010. The
+file's sha256 is
+`7f83073481dc0e80492dd8ef51c8798459e85fab8406e8b5b5b0ccea1f333f5d`.
+
+`$SPIKE/evidence/close-g2.sh` runs the check with that file on three
+trees, each with the workspace lock as `c380e19` has it and cargo-deny
+0.20.2:
+
+```text
+$ $SPIKE/evidence/close-g2.sh
+7f83073481dc0e80492dd8ef51c8798459e85fab8406e8b5b5b0ccea1f333f5d  deny.toml
+workspace-deny-1.100.0: exit=0
+          1 advisories ok, bans ok, licenses ok, sources ok
+    warning lines: 30
+workspace-deny-1.93.0: exit=0
+          1 advisories ok, bans ok, licenses ok, sources ok
+    warning lines: 30
+scratch copy: byte-identical to the workspace deny.toml
+kit-only-deny: exit=0
+          1 advisories ok, bans ok, licenses ok, sources ok
+    warning lines: 52
+    kit-only packages: 873
+union-deny: exit=0
+          1 advisories ok, bans ok, licenses ok, sources ok
+    warning lines: 59
+    union packages: 850
+```
+
+- **The workspace's own lock**, on 1.100.0 and on 1.93.0: all four ok.
+  Its warnings went from 23 lines before the entries to 30, because the
+  kit is not in this tree yet; it is to join with `apps/itala-desktop` at
+  `ui-found` FD-3, which needs D-3. cargo-deny says so
+  five times as `advisory-not-detected`, once per ignored id, and twice
+  as `license-not-encountered`, for `0BSD` and `BSL-1.0`. The other 21
+  are duplicates; the two other licenses not encountered, `MPL-2.0` and
+  `Unicode-DFS-2016`, were not encountered before the closing either.
+- **The kit-only tree**, the scratch app, with a byte-identical copy of
+  the file: all four ok. 50 `duplicate` warnings and 2 licenses not
+  encountered (`CDLA-Permissive-2.0`, `Unicode-DFS-2016`). In G2.1 this
+  tree had 804 packages and 43 duplicates; it has linked four workspace
+  crates by path since G4 and G7, which is the likely reason for the 873
+  and, a guess, for the seven more duplicates.
+- **The union tree**, the kit and six workspace crates by path, its lock
+  a copy of the workspace lock resolved by cargo: all four ok. 57
+  `duplicate` warnings, as in G2.5, and the same 2 licenses not
+  encountered. On 2026-12-16 the same tree failed on 2 license ids, 5
+  unmaintained crates and the stale lock.
+
+An ignore hides the warning and leaves the fact: the five crates are
+unmaintained.
 
 ## G3 Linux run
 
@@ -18640,6 +18847,13 @@ bytes. The 14 files hold 2943 bytes before and 2944 after.
 
 ### G12.6 The owner's vault
 
+**Skipped by the owner's decision on 2026-12-17.** Asked whether to run
+the census over the vault, the owner chose to close G12 on the engine's
+fixtures and the probes, with the census recorded as not run over the
+vault, and left D-4 to be decided at `ui-edit` ED-0 on that record
+([Closing the record](#closing-the-record)). The command below stays as
+it was written, for whoever runs the census later.
+
 Not censused when this was written. The chunk has the census read the
 owner's vault and the spec forbids a write to it, so the path was the
 owner's to give: it was asked for at this gate and had not been given
@@ -20945,7 +21159,8 @@ if __name__ == "__main__":
 
 Written at the end of the run, on 2026-12-17. It says what is proposed,
 how the record stands against the spec's rule for GO, and what is left
-open.
+open. The owner's decisions came after it and are in
+[Closing the record](#closing-the-record).
 
 **The decision proposed.** [ADR-0010](../adrs/0010-desktop-renderer-gpui-kit.md),
 "Desktop renderer: GPUI via gpui-kit", is Proposed: the desktop shell on
@@ -21046,6 +21261,103 @@ this note speaks for or against it.
 ([G12.6](#g126-the-owners-vault)): one command, when the path is given.
 And the go/no-go, D-1 and D-8 are the owner's. `SPEC.md` records them as
 handed over, not decided.
+
+## Closing the record
+
+Written on 2026-12-17, after the owner's decisions. The sections above
+keep the run as it was measured; this one holds what was decided, what
+was changed in the workspace because of it, and how the record stands
+now.
+
+### The owner's decisions
+
+Given on 2026-12-17, each as an answer to a question the build put to
+the owner, with this note and ADR-0010 as the input. `SPEC.md` records
+them; this note and the ADR are their tracked record.
+
+| Question | Decision |
+|---|---|
+| Go/no-go | GO. ADR-0010 Accepted once G1 and G2 are green; `ui-found` starts at FD-1 |
+| D-1, the toolchain pin | 1.100.0 everywhere: `rust-toolchain.toml` names `1.100.0`, and the workspace `rust-version` rises from 1.93.0 to 1.100.0 |
+| D-8, the exceptions | All seven `deny.toml` entries approved: 2 license ids and 5 advisory ignores, each with a reason, to be looked at again at every kit upgrade. No clippy allowance is approved |
+| G12.6, the census of the owner's vault | Skipped. G12 closes on the engine's fixtures and the probes, and D-4 is to be decided at `ui-edit` ED-0 |
+
+### What the decisions changed in the workspace
+
+The run changed no tracked build file
+([above](#workspace-build-files-before-and-after)). Closing G1 and G2
+does. The chunk's convention, that the module changes no tracked build
+configuration, held for the measurement and was departed from here, on
+the owner's go/no-go, which made green gates out of two red ones. Four
+commits on `feature/ui-spike`:
+
+| Commit | Change | Closes |
+|---|---|---|
+| `04aa88b` | The two clippy 1.100.0 findings in production code: `SearchEngine::score` names the product, and `FilesHistoryStore::list` sorts by key | G1, 2 of the 66 findings |
+| `196da1d` | The other 64 findings, in tests and test support; no allowance added | G1 |
+| `c380e19` | `Cargo.lock`: 36 packages moved in range by one `cargo update`; no manifest changed | G1 |
+| `734c147` | `deny.toml`: the seven entries of G2.5 | G2 |
+
+The pin of D-1 is not among them. It is FD-1, the first task of
+`ui-found`, which commits the two manifests alone.
+
+### How the record stands against the rule for GO
+
+The rule is G1 to G4 and G7 green and no unapproved dependency
+exception. G1 ([G1.7](#g17-closing-g1-on-2026-12-17)), G2
+([G2.6](#g26-closing-g2-on-2026-12-17)), G3, G4 and G7 are green, and
+the seven exceptions are approved. The rule is met and the go/no-go is
+GO.
+
+The GO rests on what it rested at the end of the run
+([What the spike hands over](#what-the-spike-hands-over)): one machine's
+Linux evidence, with macOS, Windows, X11, a real input method and a
+screen reader unmeasured ([Not verified here](#not-verified-here)); one
+candidate, since iced was not spiked; and, now, G12 closed without the
+owner's vault.
+
+### The commands run again from the note
+
+The chunk asks that a second reader can reproduce each green gate from
+the note alone. The builder ran the commands again, from the note and
+the chunk, in fresh shells and against the scratch crate as it stands
+after the four commits. That checks that the commands are complete and
+still hold. It is weaker than a reader who did not write the note, and
+it is not claimed as one.
+
+| Gate | Command | Result |
+|---|---|---|
+| G1 | `RUSTUP_TOOLCHAIN=1.100.0 just ci` | exit 0, with the four recipes at exit 0 on 1.100.0 and on 1.93.0 and no file changed ([G1.7](#g17-closing-g1-on-2026-12-17)) |
+| G2 | `cargo deny check`, with the workspace `deny.toml` | exit 0 on the workspace lock, on the kit-only tree and on the union ([G2.6](#g26-closing-g2-on-2026-12-17)) |
+| G4, G7, G9, G10 | `cargo +1.100.0 test --manifest-path "$SPIKE/Cargo.toml"` | exit 0: 89 tests pass and 1 is ignored, the census (per file: 18 in the editor contract, 25 in the census, 14 in accessibility, 9 in budgets, 9 unit, 7 in composition, 6 in the backend, 1 in drawn frames) |
+| G5 | the same under `env -u DISPLAY -u WAYLAND_DISPLAY` | exit 0: 89 pass and 1 ignored, with both variables unset in the test process |
+| G6 | `cargo +1.100.0 clippy --manifest-path "$SPIKE/Cargo.toml" --all-targets -- -D warnings` | exit 0; `cargo +1.100.0 fmt --manifest-path "$SPIKE/Cargo.toml" --check` exit 0 |
+
+The scripts and the logs: `$SPIKE/evidence/close-g1.sh`,
+`close-g2.sh` and `close-second-reader.sh`; `$SPIKE/evidence/close-g1/`,
+`close-g2/` and `close-second-reader/`.
+
+Not reproduced, and so standing on the first run alone: G3, a window on
+the session and its capture; G11, the portal runs; and the numbers of
+G8, which were taken on the release build in a real window, where the
+tests of G8 pass on the test platform and measure other things. Not run,
+by the owner's decision: the census of the owner's vault.
+
+### What is open
+
+- For the owner, before the tasks that need them: D-3, the new workspace
+  member `apps/itala-desktop` and its dependencies, at FD-3; D-6, three-OS
+  CI as a required check, at FD-2; D-7, `itala_search::fuzzy::score`, at
+  FD-8.
+- Noticed while closing, and not touched: cargo 1.100.0 prints two
+  warnings on the workspace manifest, `unused workspace dependency` for
+  `comrak` and for `notify-debouncer-full`; cargo 1.93.0 prints none.
+  They fail no gate.
+- The `windows-sys` edge of four crates moved in the lock update, and no
+  build on Windows was run ([G1.7](#g17-closing-g1-on-2026-12-17)).
+- The kit's five unmaintained crates stay in its tree until it replaces
+  them; each kit upgrade is when to look
+  ([G2.6](#g26-closing-g2-on-2026-12-17)).
 
 ## Not verified here
 
@@ -21399,3 +21711,11 @@ handed over, not decided.
   chooses a toolchain), the README of `dtolnay/rust-toolchain`, and
   `git diff HEAD -- Cargo.toml Cargo.lock deny.toml rust-toolchain.toml`
   at the end of the run.
+- For [Closing the record](#closing-the-record): the owner's answers of
+  2026-12-17 to the build's questions, recorded in `SPEC.md`; ADR-0010;
+  the four commits the section names (`git show --stat`); the logs under
+  `$SPIKE/evidence/close-g1/` (the `just` recipes on both toolchains,
+  clippy's JSON before and after, the lock update, the unwrapped test
+  runs), `close-g2/` and `close-second-reader/`; and the three scripts
+  that wrote them, `close-g1.sh`, `close-g2.sh` and
+  `close-second-reader.sh`.

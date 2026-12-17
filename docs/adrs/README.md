@@ -38,7 +38,7 @@ ADRs are append-only. To change an accepted decision, write a new ADR that **sup
 | [0007](0007-best-effort-event-delivery.md) | Bounded best-effort events with explicit reconciliation | Accepted |
 | [0008](0008-pure-rust-platforms-and-mobile-ffi.md) | Pure Rust everywhere; native mobile shells consume the core via UniFFI | Accepted |
 | [0009](0009-tree-sitter-exception.md) | The tree-sitter exception: one C core for incremental markdown parsing | Accepted |
-| [0010](0010-desktop-renderer-gpui-kit.md) | Desktop renderer: GPUI via gpui-kit | Proposed |
+| [0010](0010-desktop-renderer-gpui-kit.md) | Desktop renderer: GPUI via gpui-kit | Accepted |
 
 ## Candidate ADRs (to be written as decisions crystallize)
 
