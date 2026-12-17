@@ -389,7 +389,10 @@ impl SearchEngine {
                 let Some(entry) = self.docs.get(note) else {
                     continue;
                 };
-                scores[slot] += rank::weight(field)
+                // A plain product then sum, not `mul_add`: `mul_add` rounds
+                // once, which moves scores in their last bits, and on x86_64
+                // it is a call into libm for every posting.
+                let weighted = rank::weight(field)
                     * rank::bm25(
                         tf as u64,
                         entry.lens[i],
@@ -397,6 +400,7 @@ impl SearchEngine {
                         doc_count as u64,
                         doc_freq as u64,
                     );
+                scores[slot] += weighted;
             }
         }
     }

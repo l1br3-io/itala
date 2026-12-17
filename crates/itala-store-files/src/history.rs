@@ -130,7 +130,7 @@ impl DynHistoryStore for FilesHistoryStore {
             }
             out.push(parsed);
         }
-        out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        out.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
         Ok(out)
     }
 
