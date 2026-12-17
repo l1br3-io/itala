@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn box_dyn_compiles() {
-        fn _accepts_dyn(_: &dyn DynHistoryStore) {}
-        let _ = _accepts_dyn;
+        fn accepts_dyn(_: &dyn DynHistoryStore) {}
+        let _ = accepts_dyn;
     }
 }

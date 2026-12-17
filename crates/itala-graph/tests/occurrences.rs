@@ -177,5 +177,5 @@ async fn occurrences_are_path_then_span_ordered() {
 async fn unknown_target_yields_empty() {
     let f = fixture().await;
     let unknown = VfsPath::new("Notes/nowhere-01JPTULIDULIDULIDULIDUL.md").unwrap();
-    assert!(f.graph.occurrences_of(&unknown).is_empty());
+    assert_eq!(f.graph.occurrences_of(&unknown), []);
 }

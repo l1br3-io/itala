@@ -5,6 +5,7 @@
 //! port-conformance contract as a real adapter.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use bytes::Bytes;
@@ -68,15 +69,20 @@ impl Default for MemoryVfs {
 }
 
 impl Vfs for MemoryVfs {
-    async fn read(&self, path: &VfsPath) -> Result<Bytes> {
+    // GOTCHA: no body here awaits, so these are plain functions that return a
+    // finished future. An `async fn` without `.await` draws
+    // clippy::unused_async_trait_impl, which the workspace denies.
+    fn read(&self, path: &VfsPath) -> impl Future<Output = Result<Bytes>> {
         let files = read_lock(&self.files);
-        files
-            .get(path)
-            .cloned()
-            .ok_or_else(|| Error::not_found(path.as_str()))
+        std::future::ready(
+            files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| Error::not_found(path.as_str())),
+        )
     }
 
-    async fn write(&self, path: &VfsPath, data: Bytes) -> Result<()> {
+    fn write(&self, path: &VfsPath, data: Bytes) -> impl Future<Output = Result<()>> {
         let was_new = {
             let mut files = write_lock(&self.files);
             let was_new = !files.contains_key(path);
@@ -89,10 +95,10 @@ impl Vfs for MemoryVfs {
             VfsEvent::Changed { path: path.clone() }
         };
         self.emit(&event);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
-    async fn list(&self, dir: &VfsPath) -> Result<Vec<DirEntry>> {
+    fn list(&self, dir: &VfsPath) -> impl Future<Output = Result<Vec<DirEntry>>> {
         // Collect raw (path, len) pairs under the lock, then build entries
         // after releasing it to keep the critical section tight.
         let snapshot: Vec<(VfsPath, u64)> = {
@@ -102,37 +108,10 @@ impl Vfs for MemoryVfs {
                 .filter_map(|(p, b)| relative_under(p, dir).map(|_| (p.clone(), b.len() as u64)))
                 .collect()
         };
-
-        let mut entries = Vec::new();
-        let mut seen_dirs = std::collections::BTreeSet::new();
-        for (path, len) in snapshot {
-            if let Some(rel) = relative_under(&path, dir) {
-                let mut comps = rel.split('/');
-                let first = comps.next().unwrap_or("");
-                if comps.next().is_some() {
-                    if seen_dirs.insert(first.to_string()) {
-                        let dir_path = if dir.as_str().is_empty() {
-                            VfsPath::new(first)?
-                        } else {
-                            dir.join(first)?
-                        };
-                        entries.push(DirEntry {
-                            path: dir_path,
-                            metadata: Metadata::new(0, true, None),
-                        });
-                    }
-                } else {
-                    entries.push(DirEntry {
-                        path,
-                        metadata: Metadata::new(len, false, None),
-                    });
-                }
-            }
-        }
-        Ok(entries)
+        std::future::ready(dir_entries(dir, snapshot))
     }
 
-    async fn stat(&self, path: &VfsPath) -> Result<Metadata> {
+    fn stat(&self, path: &VfsPath) -> impl Future<Output = Result<Metadata>> {
         let (file_len, has_under) = {
             let files = read_lock(&self.files);
             (
@@ -142,7 +121,7 @@ impl Vfs for MemoryVfs {
                     .any(|p| is_directly_or_transitively_under(p, path)),
             )
         };
-        file_len.map_or_else(
+        std::future::ready(file_len.map_or_else(
             || {
                 if has_under {
                     Ok(Metadata::new(0, true, None))
@@ -151,38 +130,40 @@ impl Vfs for MemoryVfs {
                 }
             },
             |len| Ok(Metadata::new(len, false, None)),
-        )
+        ))
     }
 
-    async fn rename(&self, from: &VfsPath, to: &VfsPath) -> Result<()> {
-        let data = {
+    fn rename(&self, from: &VfsPath, to: &VfsPath) -> impl Future<Output = Result<()>> {
+        let removed = {
             let mut files = write_lock(&self.files);
-            files
-                .remove(from)
-                .ok_or_else(|| Error::not_found(from.as_str()))?
+            files.remove(from)
         };
-        {
-            let mut files = write_lock(&self.files);
-            files.insert(to.clone(), data);
-        }
-        self.emit(&VfsEvent::Renamed {
-            from: from.clone(),
-            to: to.clone(),
-        });
-        Ok(())
+        let result = removed
+            .ok_or_else(|| Error::not_found(from.as_str()))
+            .map(|data| {
+                {
+                    let mut files = write_lock(&self.files);
+                    files.insert(to.clone(), data);
+                }
+                self.emit(&VfsEvent::Renamed {
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            });
+        std::future::ready(result)
     }
 
-    async fn remove(&self, path: &VfsPath) -> Result<()> {
+    fn remove(&self, path: &VfsPath) -> impl Future<Output = Result<()>> {
         let existed = {
             let mut files = write_lock(&self.files);
             files.remove(path).is_some()
         };
-        if existed {
+        std::future::ready(if existed {
             self.emit(&VfsEvent::Removed { path: path.clone() });
             Ok(())
         } else {
             Err(Error::not_found(path.as_str()))
-        }
+        })
     }
 
     fn watch(&self, dir: &VfsPath) -> BoxStream<'static, VfsEvent> {
@@ -193,6 +174,39 @@ impl Vfs for MemoryVfs {
         });
         tokio_stream::wrappers::ReceiverStream::new(rx).boxed()
     }
+}
+
+/// Builds the entries `list` returns for `dir` from a snapshot of
+/// `(path, len)` pairs under it: one entry per direct child file, and one
+/// per distinct child directory, however deep its files lie.
+fn dir_entries(dir: &VfsPath, snapshot: Vec<(VfsPath, u64)>) -> Result<Vec<DirEntry>> {
+    let mut entries = Vec::new();
+    let mut seen_dirs = std::collections::BTreeSet::new();
+    for (path, len) in snapshot {
+        if let Some(rel) = relative_under(&path, dir) {
+            let mut comps = rel.split('/');
+            let first = comps.next().unwrap_or("");
+            if comps.next().is_some() {
+                if seen_dirs.insert(first.to_string()) {
+                    let dir_path = if dir.as_str().is_empty() {
+                        VfsPath::new(first)?
+                    } else {
+                        dir.join(first)?
+                    };
+                    entries.push(DirEntry {
+                        path: dir_path,
+                        metadata: Metadata::new(0, true, None),
+                    });
+                }
+            } else {
+                entries.push(DirEntry {
+                    path,
+                    metadata: Metadata::new(len, false, None),
+                });
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// Returns the relative remainder of `path` under `dir`, or `None` if `path`

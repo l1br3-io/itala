@@ -260,7 +260,7 @@ mod tests {
     fn underscores_glue_word_boundaries() {
         let text = "foo_mornings bar";
         let keys = [SmolStr::from("mornings")];
-        assert!(scan(text, &model_of(text), &keys, "").is_empty());
+        assert_eq!(scan(text, &model_of(text), &keys, ""), []);
     }
 
     #[test]
@@ -269,7 +269,7 @@ mod tests {
         let keys = [SmolStr::from("mornings"), SmolStr::from("ab")];
         // Own key dropped; the short key never enters a real census, and
         // scan defends against it anyway.
-        assert!(scan(text, &model_of(text), &keys, "mornings").is_empty());
+        assert_eq!(scan(text, &model_of(text), &keys, "mornings"), []);
         assert_eq!(scan(text, &model_of(text), &keys, "evenings").len(), 1);
     }
 

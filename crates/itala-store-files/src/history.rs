@@ -276,7 +276,7 @@ mod tests {
     async fn list_on_unknown_note_returns_empty() {
         let store = fresh_store();
         let entries = store.list(NoteId::new()).await.unwrap();
-        assert!(entries.is_empty());
+        assert_eq!(entries, []);
     }
 
     #[tokio::test]

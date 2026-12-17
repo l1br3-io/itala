@@ -131,7 +131,7 @@ async fn path_and_stem_layer_links_rewrite_to_the_new_slug() {
     // to the (unique) new slug.
     assert_eq!(
         f.body_of(&referrer_path).await,
-        format!("Path [[tuesday]] and stem [[tuesday]].\n")
+        "Path [[tuesday]] and stem [[tuesday]].\n"
     );
 }
 

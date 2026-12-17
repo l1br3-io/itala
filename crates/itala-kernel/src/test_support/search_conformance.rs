@@ -261,7 +261,7 @@ where
     inject_garbage().await;
 
     let mut loaded = store.load().await.expect("load with garbage present");
-    loaded.sort_by(|x, y| x.note_id.cmp(&y.note_id));
+    loaded.sort_by_key(|x| x.note_id);
     let mut expected = vec![
         StoredSearchDoc {
             note_id: a,
@@ -274,7 +274,7 @@ where
             payload: Bytes::from_static(b"beta"),
         },
     ];
-    expected.sort_by(|x, y| x.note_id.cmp(&y.note_id));
+    expected.sort_by_key(|x| x.note_id);
     assert_eq!(
         loaded, expected,
         "load must skip the garbage record and return the healthy ones"

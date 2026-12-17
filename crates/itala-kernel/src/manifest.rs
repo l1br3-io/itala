@@ -143,7 +143,7 @@ plugin_type = "command"
 "#,
         )
         .unwrap();
-        assert!(m.capabilities.is_empty());
+        assert_eq!(m.capabilities, []);
     }
 
     #[test]

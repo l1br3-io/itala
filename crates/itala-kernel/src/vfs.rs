@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn box_dyn_compiles() {
         // Compile-only check that `Box<dyn DynVfs>` is constructible.
-        fn _accepts_dyn(_: &dyn DynVfs) {}
-        let _ = _accepts_dyn;
+        fn accepts_dyn(_: &dyn DynVfs) {}
+        let _ = accepts_dyn;
     }
 }

@@ -6,6 +6,7 @@
 //! contract as a real adapter.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Mutex;
 
 use bytes::Bytes;
@@ -57,20 +58,23 @@ impl MemoryHistoryStore {
 }
 
 impl HistoryStore for MemoryHistoryStore {
-    async fn snapshot(
+    // GOTCHA: no body here awaits, so these are plain functions that return a
+    // finished future. An `async fn` without `.await` draws
+    // clippy::unused_async_trait_impl, which the workspace denies.
+    fn snapshot(
         &self,
         note_id: NoteId,
         bytes: Bytes,
         checksum: [u8; 32],
-    ) -> Result<HistoryId> {
+    ) -> impl Future<Output = Result<HistoryId>> {
         let id = HistoryId::new();
         let entry = HistoryEntry::new(id, note_id, OffsetDateTime::now_utc(), checksum);
         self.entries.lock().expect("entries lock").insert(id, entry);
         self.bodies.lock().expect("bodies lock").insert(id, bytes);
-        Ok(id)
+        std::future::ready(Ok(id))
     }
 
-    async fn list(&self, note_id: NoteId) -> Result<Vec<HistoryEntry>> {
+    fn list(&self, note_id: NoteId) -> impl Future<Output = Result<Vec<HistoryEntry>>> {
         let mut out: Vec<HistoryEntry> = {
             let entries = self.entries.lock().expect("entries lock");
             entries
@@ -79,26 +83,30 @@ impl HistoryStore for MemoryHistoryStore {
                 .cloned()
                 .collect()
         };
-        out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-        Ok(out)
+        out.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+        std::future::ready(Ok(out))
     }
 
-    async fn get(&self, id: HistoryId) -> Result<HistoryEntry> {
-        self.entries
-            .lock()
-            .expect("entries lock")
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| Error::not_found(format!("history:{id}")))
+    fn get(&self, id: HistoryId) -> impl Future<Output = Result<HistoryEntry>> {
+        std::future::ready(
+            self.entries
+                .lock()
+                .expect("entries lock")
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("history:{id}"))),
+        )
     }
 
-    async fn restore(&self, id: HistoryId) -> Result<Bytes> {
-        self.bodies
-            .lock()
-            .expect("bodies lock")
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| Error::not_found(format!("history:{id}")))
+    fn restore(&self, id: HistoryId) -> impl Future<Output = Result<Bytes>> {
+        std::future::ready(
+            self.bodies
+                .lock()
+                .expect("bodies lock")
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("history:{id}"))),
+        )
     }
 }
 

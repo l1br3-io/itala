@@ -7,6 +7,7 @@ use itala_kernel::NoteId;
 use itala_kernel::vfs_types::VfsPath;
 use itala_search::text::{ExtractError, SearchDoc, extract, tokenize};
 use proptest::prelude::*;
+use smol_str::SmolStr;
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
@@ -205,8 +206,8 @@ fn file_field_is_path_without_extension() {
 fn empty_note_falls_back_to_slug_title() {
     let doc = extract(&note_path("empty"), "").unwrap();
     assert_eq!(doc.title.as_deref(), Some("empty"));
-    assert!(doc.body.is_empty());
-    assert!(doc.tags.is_empty());
+    assert_eq!(doc.body, []);
+    assert_eq!(doc.tags, [] as [SmolStr; 0]);
 }
 
 #[test]

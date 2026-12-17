@@ -484,14 +484,14 @@ async fn unrelated_events_are_no_ops() {
         .handle_event(KernelEvent::NoteChanged { id: alpha_id })
         .await
         .expect("handled");
-    assert!(ids.is_empty());
+    assert_eq!(ids, []);
     let ids = search
         .handle_event(KernelEvent::ConfigChanged {
             key: "editor.tab_width".to_owned(),
         })
         .await
         .expect("handled");
-    assert!(ids.is_empty());
+    assert_eq!(ids, []);
     assert_eq!(snapshot(&handle).await, before, "no store writes");
 }
 
@@ -528,12 +528,12 @@ async fn index_rebuild_requested_re_derives_every_note() {
     let snap = snapshot(&handle).await;
     assert_eq!(snap.len(), 2, "the torn record is gone");
     for (id, payload) in snap {
-        assert!(
+        assert_eq!(
             SearchDocRecord::decode(&payload)
                 .expect("record decodes")
                 .doc
-                .note_id
-                == id
+                .note_id,
+            id
         );
     }
 

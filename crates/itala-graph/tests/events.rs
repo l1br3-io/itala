@@ -56,7 +56,7 @@ async fn note_saved_re_extracts_and_publishes_links_updated() {
     let (alpha_id, alpha_path) = common::write_note(&vfs, "Alpha", "Starts empty.\n").await;
 
     let (graph, _handle) = opened(&vault).await;
-    assert!(graph.outgoing(alpha_id).is_empty());
+    assert_eq!(graph.outgoing(alpha_id), []);
 
     let bus = EventBus::new();
     let mut sub = bus.subscribe();
@@ -133,7 +133,7 @@ async fn rename_evicts_old_id_discovers_new_and_reresolves_others() {
     );
 
     // Old id gone, new id present.
-    assert!(graph.outgoing(beta_id).is_empty());
+    assert_eq!(graph.outgoing(beta_id), []);
     assert_eq!(graph.resolver().note_id_for(&moved_path), Some(moved_id));
     assert_eq!(graph.note_count(), 2);
     // Alpha's [[beta]] no longer resolves (the slug changed).
@@ -188,7 +188,7 @@ async fn note_deleted_rebuilds_census_and_unwraps_ambiguity() {
             .count(),
         1
     );
-    assert!(graph.outgoing(tuesday1).is_empty());
+    assert_eq!(graph.outgoing(tuesday1), []);
     assert_eq!(handle.len(), 2, "tuesday-1's projection evicted");
     let _ = tuesday1_path;
 

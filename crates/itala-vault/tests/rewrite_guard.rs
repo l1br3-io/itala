@@ -124,7 +124,7 @@ mod legacy {
         out
     }
 
-    fn is_at_line_start(bytes: &[u8], i: usize) -> bool {
+    const fn is_at_line_start(bytes: &[u8], i: usize) -> bool {
         i == 0 || bytes[i - 1] == b'\n'
     }
 

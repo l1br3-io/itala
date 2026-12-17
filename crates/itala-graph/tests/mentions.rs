@@ -517,12 +517,12 @@ async fn burst_of_creates_costs_no_eager_scans_then_one_rescan() {
 
     // The next query pays exactly one re-scan over the whole vault.
     let mentions = graph.mentions(mornings).await.expect("mentions");
-    assert!(mentions.is_empty());
+    assert_eq!(mentions, []);
     assert_eq!(reads.reads(), 10, "one full re-scan of 5 notes");
     assert_eq!(puts.puts(), 10, "the re-scan re-stamps every projection");
 
     let again = graph.mentions(mornings).await.expect("mentions again");
-    assert!(again.is_empty());
+    assert_eq!(again, []);
     assert_eq!(reads.reads(), 10);
 }
 

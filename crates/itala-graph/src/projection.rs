@@ -291,7 +291,7 @@ mod tests {
             NoteProjection::decode(&serde_json::to_vec(&v1).expect("v1 json")).expect("decode");
         assert_eq!(decoded.version, 1);
         assert_eq!(decoded.key, None);
-        assert!(decoded.mentions.is_empty());
+        assert_eq!(decoded.mentions, []);
         assert_eq!(decoded.mention_scan, None);
     }
 

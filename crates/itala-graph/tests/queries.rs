@@ -223,7 +223,7 @@ async fn census_change_recomputes_other_notes_resolutions() {
     // gamma now, whose only incoming edge lived in the deleted note.
     // The deleted note's queries are empty.
     assert_eq!(f.graph.orphans(), vec![f.delta, f.gamma]);
-    assert!(f.graph.outgoing(f.tuesday1).is_empty());
+    assert_eq!(f.graph.outgoing(f.tuesday1), []);
 }
 
 /// Compile-time pin: the query API stays synchronous (guards never cross

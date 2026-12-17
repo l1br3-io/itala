@@ -21,7 +21,7 @@ fn hit_ids(hits: &[SearchHit]) -> Vec<NoteId> {
 async fn saved_new_note_becomes_queryable() {
     let files = Arc::new(MemoryVfs::new());
     let (search, _handle) = common::opened(&files).await;
-    assert!(search.search("quartz").expect("query").is_empty());
+    assert_eq!(search.search("quartz").expect("query"), []);
 
     let (id, _path) = common::write_note(&files, "gem", "quartz crystals\n").await;
     search
@@ -185,7 +185,7 @@ async fn query_surface_delegation_happy_paths_and_typed_errors() {
     assert_eq!(opens.len(), 1, "one hit: {opens:?}");
     assert_eq!(opens[0].note_id, alpha_id);
     assert_eq!(opens[0].title.as_deref(), Some("Alpha Note"));
-    assert!(search.find("zzzz").is_empty());
+    assert_eq!(search.find("zzzz"), []);
 }
 
 #[tokio::test]

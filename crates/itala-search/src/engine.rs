@@ -648,7 +648,7 @@ mod tests {
         // A term present in exactly one field.
         let links = engine.terms.get("links").unwrap();
         assert_eq!(links.get(&nid(1)).unwrap().body, vec![2]);
-        assert!(links.get(&nid(1)).unwrap().title.is_empty());
+        assert_eq!(links.get(&nid(1)).unwrap().title, [] as [u32; 0]);
     }
 
     #[test]
@@ -662,7 +662,7 @@ mod tests {
         )]);
         let some = engine.terms.get("some").unwrap().get(&nid(1)).unwrap();
         assert_eq!(some.title, vec![0]);
-        assert!(some.body.is_empty());
+        assert_eq!(some.body, [] as [u32; 0]);
         let theory = engine.terms.get("theory").unwrap().get(&nid(1)).unwrap();
         assert_eq!(theory.tags, vec![1]);
     }

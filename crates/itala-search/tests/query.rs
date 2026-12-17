@@ -275,7 +275,7 @@ fn every_error_renders_as_a_message() {
         SearchError::EmptyTerm,
         SearchError::UnknownField(SmolStr::new("nope")),
     ] {
-        assert!(!err.to_string().is_empty());
+        assert_ne!(err.to_string(), "");
     }
 }
 

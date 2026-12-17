@@ -9,6 +9,7 @@
 //! kernel and downstream crates.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -95,27 +96,37 @@ impl MemorySearchStore {
 }
 
 impl SearchStore for MemorySearchStore {
-    async fn put(&self, note_id: NoteId, checksum: [u8; 32], payload: Bytes) -> Result<()> {
+    // GOTCHA: no body here awaits, so these are plain functions that return a
+    // finished future. An `async fn` without `.await` draws
+    // clippy::unused_async_trait_impl, which the workspace denies.
+    fn put(
+        &self,
+        note_id: NoteId,
+        checksum: [u8; 32],
+        payload: Bytes,
+    ) -> impl Future<Output = Result<()>> {
         let stored = StoredSearchDoc {
             note_id,
             checksum,
             payload,
         };
-        let raw = serde_json::to_vec(&SearchRecord::from_stored(&stored))
-            .map_err(|e| Error::config(format!("serialize search record: {e}")))?;
-        self.records
-            .lock()
-            .expect("records lock")
-            .insert(note_id, Bytes::from(raw));
-        Ok(())
+        let result = serde_json::to_vec(&SearchRecord::from_stored(&stored))
+            .map(|raw| {
+                self.records
+                    .lock()
+                    .expect("records lock")
+                    .insert(note_id, Bytes::from(raw));
+            })
+            .map_err(|e| Error::config(format!("serialize search record: {e}")));
+        std::future::ready(result)
     }
 
-    async fn remove(&self, note_id: NoteId) -> Result<()> {
+    fn remove(&self, note_id: NoteId) -> impl Future<Output = Result<()>> {
         self.records.lock().expect("records lock").remove(&note_id);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
-    async fn load(&self) -> Result<Vec<StoredSearchDoc>> {
+    fn load(&self) -> impl Future<Output = Result<Vec<StoredSearchDoc>>> {
         let records = self.records.lock().expect("records lock");
         let mut out = Vec::with_capacity(records.len());
         for (key, raw) in records.iter() {
@@ -133,12 +144,12 @@ impl SearchStore for MemorySearchStore {
         }
         // Guard has a significant Drop — release it at last use.
         drop(records);
-        Ok(out)
+        std::future::ready(Ok(out))
     }
 
-    async fn clear(&self) -> Result<()> {
+    fn clear(&self) -> impl Future<Output = Result<()>> {
         self.records.lock().expect("records lock").clear();
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 

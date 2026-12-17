@@ -641,7 +641,7 @@ mod tests {
     async fn list_on_empty_vault_returns_empty() {
         let (_tmp, vault) = fresh_vault().await;
         let notes = vault.list_notes().await.unwrap();
-        assert!(notes.is_empty());
+        assert_eq!(notes, []);
     }
 
     #[tokio::test]
@@ -667,7 +667,7 @@ mod tests {
         let path = created.note.path.clone();
         vault.delete_note(&path).await.unwrap();
         let notes = vault.list_notes().await.unwrap();
-        assert!(notes.is_empty());
+        assert_eq!(notes, []);
         let ev = sub.recv().await.unwrap();
         assert!(matches!(ev, KernelEvent::NoteDeleted { .. }));
     }
@@ -776,7 +776,7 @@ mod tests {
             itala_kernel::vfs_types::VfsPath::new(format!("Notes/lonely-2-{dest_ulid}.md"))
                 .unwrap();
         let report = vault.move_note(&a.note.path, &to_path).await.unwrap();
-        assert!(report.rewritten.is_empty());
+        assert_eq!(report.rewritten, []);
         // Old path gone, new path exists.
         let notes = vault.list_notes().await.unwrap();
         assert!(notes.iter().any(|n| n.path == to_path));

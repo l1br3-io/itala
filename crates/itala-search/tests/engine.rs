@@ -526,7 +526,7 @@ fn find_shorter_target_bonus_orders_shorter_first() {
 
 #[test]
 fn find_no_match_returns_empty() {
-    assert!(corpus().find("zzzqqq").is_empty());
+    assert_eq!(corpus().find("zzzqqq"), []);
 }
 
 #[test]
@@ -586,14 +586,14 @@ fn perf_smoke_10k_docs() {
         let t = std::time::Instant::now();
         let hits = engine.search(q).unwrap();
         let dt = t.elapsed();
-        assert!(!hits.is_empty());
+        assert_ne!(hits, []);
         worst = worst.max(dt);
     }
 
     let t = std::time::Instant::now();
     let opens = engine.find("note");
     let find_dt = t.elapsed();
-    assert!(!opens.is_empty());
+    assert_ne!(opens, []);
 
     println!(
         "perf smoke: build 10k docs = {build:?}, worst query = {worst:?}, find = {find_dt:?} (budget: 200 ms/query)"

@@ -582,8 +582,8 @@ mod tests {
 
     #[test]
     fn punctuation_only_yields_no_tokens() {
-        assert!(tokenize("!!! ??? … —").is_empty());
-        assert!(tokenize("").is_empty());
+        assert_eq!(tokenize("!!! ??? … —"), []);
+        assert_eq!(tokenize(""), []);
     }
 
     #[test]

@@ -111,7 +111,7 @@ fn unsigned_is_refused_by_default_and_allowed_with_the_flag() {
         !plugins.join("test.hello").exists(),
         "refusal must leave nothing behind"
     );
-    assert!(installed(&plugins).unwrap().is_empty());
+    assert_eq!(installed(&plugins).unwrap(), []);
 
     let record = install_package(
         &bytes,
@@ -209,7 +209,7 @@ fn tampered_package_installs_nothing() {
         .is_err()
     );
     assert!(!plugins.join("test.hello").exists());
-    assert!(installed(&plugins).unwrap().is_empty());
+    assert_eq!(installed(&plugins).unwrap(), []);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn uninstall_removes_dir_and_record_and_missing_is_typed() {
 
     uninstall(&PluginId::new("test.hello"), &plugins).unwrap();
     assert!(!plugins.join("test.hello").exists());
-    assert!(installed(&plugins).unwrap().is_empty());
+    assert_eq!(installed(&plugins).unwrap(), []);
 
     let err = uninstall(&PluginId::new("test.hello"), &plugins).unwrap_err();
     assert!(matches!(err, InstallError::NotInstalled(_)));

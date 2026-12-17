@@ -192,7 +192,7 @@ async fn granted_host_read_flows_to_guest_and_is_audited() {
         .expect("granted read succeeds");
     assert_eq!(out.text, "notes/demo.md: 5 words");
     assert_eq!(vault.reads(), vec!["notes/demo.md".to_string()]);
-    assert!(vault.denials().is_empty());
+    assert_eq!(vault.denials(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn denied_host_read_surfaces_as_wit_error_not_trap() {
     assert!(message.contains("host read failed"), "got: {message}");
     // The host audited the denial.
     assert_eq!(vault.denials(), vec!["notes/demo.md".to_string()]);
-    assert!(vault.reads().is_empty());
+    assert_eq!(vault.reads(), [] as [String; 0]);
 }
 
 #[tokio::test]

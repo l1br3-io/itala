@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn dyn_port_is_object_safe() {
-        fn _accepts_dyn(_: &dyn DynGraphStore) {}
-        let _ = _accepts_dyn;
+        fn accepts_dyn(_: &dyn DynGraphStore) {}
+        let _ = accepts_dyn;
     }
 }
