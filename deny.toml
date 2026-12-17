@@ -10,6 +10,10 @@ version = 2
 # CDLA-Permissive-2.0: webpki-roots (ureq's rustls roots, ext-index M5) —
 # Mozilla's packaged root-certificate store. A permissive data license
 # (share freely, keep the notice); the standard bundle for rustls TLS.
+# ADR-0010 (D-8): the two below are for the gpui-kit tree, which joins the
+# workspace with apps/itala-desktop.
+# 0BSD: enum-iterator, enum-iterator-derive (gpui-component 1.0.0 deps) — OSI-approved.
+# BSL-1.0: xxhash-rust (notify 9.0.0 dep, via gpui-component 1.0.0) — OSI-approved, FSF Free/Libre.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -23,6 +27,8 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "CDLA-Permissive-2.0",
+    "0BSD",
+    "BSL-1.0",
 ]
 confidence-threshold = 0.93
 
@@ -36,7 +42,15 @@ deny = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+# ADR-0010 (D-8): unmaintained crates inside the gpui-kit 1.0.0 tree, each
+# without an upgrade. Look at each again at every kit upgrade.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste, dependency of gpui-component" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25, dependency of gpui 0.3.0" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, Linux screen-reader path of gpui_platform_linux" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, Linux screen-reader path of gpui_platform_linux" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, Linux screen-reader path of gpui_platform_linux" },
+]
 
 [sources]
 unknown-registry = "deny"
