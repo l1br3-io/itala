@@ -1,2 +1,6 @@
+# Text files are LF in every checkout, whatever the clone's core.autocrlf:
+# tests read fixtures as text. A rule below overrides this one.
+* text=auto eol=lf
+
 # Prevent git from normalizing the CRLF fixture used to test body preservation.
 apps/itala-cli/tests/fixtures/sample-vault/05-crlf.md binary
