@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # Feature branches run the matrix too: the three-OS evidence (D-6) is
+    # gathered on them, before a pull request exists.
+    branches: [main, "feature/**"]
   pull_request:
   workflow_dispatch:
 
